@@ -1,0 +1,684 @@
+{
+  "state": "specified-not-materialized",
+  "purpose": "Frozen declarative oracle/measurement rules only; no acquired fixture, linguistic gold annotations or comparative outcomes.",
+  "icu_messages": {
+    "nested-retain": {
+      "source_locale": "en",
+      "target_locale": "ja",
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {{count, plural, one {彼は1個だけ} other {彼は#個}}} female {{count, plural, one {彼女は1個だけ} other {彼女は#個}}} other {{count, plural, one {1個だけ} other {#個}}}}",
+      "leaves": {
+        "gender/male/count/one": "彼は1個だけ",
+        "gender/male/count/other": "彼は#個",
+        "gender/female/count/one": "彼女は1個だけ",
+        "gender/female/count/other": "彼女は#個",
+        "gender/other/count/one": "1個だけ",
+        "gender/other/count/other": "#個"
+      },
+      "removed_paths": [],
+      "vectors": [
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 0
+          },
+          "expected": "彼は0個"
+        },
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 1
+          },
+          "expected": "彼は1個"
+        },
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 2
+          },
+          "expected": "彼は2個"
+        },
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 11
+          },
+          "expected": "彼は11個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 0
+          },
+          "expected": "彼女は0個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 1
+          },
+          "expected": "彼女は1個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 2
+          },
+          "expected": "彼女は2個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 11
+          },
+          "expected": "彼女は11個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 0
+          },
+          "expected": "0個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 1
+          },
+          "expected": "1個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 2
+          },
+          "expected": "2個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 11
+          },
+          "expected": "11個"
+        }
+      ],
+      "note": "Target locale ja selects other for every tested count. Retained one leaves are verified exactly in the exported AST, not falsely claimed to execute under Japanese rules.",
+      "initial_target": "{gender, select, male {{count, plural, one {OLD} other {OLD #}}} female {{count, plural, one {OLD} other {OLD #}}} other {{count, plural, one {OLD} other {OLD #}}}}"
+    },
+    "nested-pruned": {
+      "source_locale": "en",
+      "target_locale": "ja",
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {{count, plural, other {彼は#個}}} female {{count, plural, other {彼女は#個}}} other {{count, plural, other {#個}}}}",
+      "leaves": {
+        "gender/male/count/other": "彼は#個",
+        "gender/female/count/other": "彼女は#個",
+        "gender/other/count/other": "#個"
+      },
+      "removed_paths": [
+        "gender/male/count/one",
+        "gender/female/count/one",
+        "gender/other/count/one"
+      ],
+      "vectors": [
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 0
+          },
+          "expected": "彼は0個"
+        },
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 1
+          },
+          "expected": "彼は1個"
+        },
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 2
+          },
+          "expected": "彼は2個"
+        },
+        {
+          "arguments": {
+            "gender": "male",
+            "count": 11
+          },
+          "expected": "彼は11個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 0
+          },
+          "expected": "彼女は0個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 1
+          },
+          "expected": "彼女は1個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 2
+          },
+          "expected": "彼女は2個"
+        },
+        {
+          "arguments": {
+            "gender": "female",
+            "count": 11
+          },
+          "expected": "彼女は11個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 0
+          },
+          "expected": "0個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 1
+          },
+          "expected": "1個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 2
+          },
+          "expected": "2個"
+        },
+        {
+          "arguments": {
+            "gender": "other",
+            "count": 11
+          },
+          "expected": "11個"
+        }
+      ],
+      "note": "Explicitly remove exactly the three one selectors with the variant editor after editing their values. The exported target has three leaves, and source remains six leaves. No completeness error for valid ja selector differences.",
+      "initial_target": "{gender, select, male {{count, plural, one {OLD} other {OLD #}}} female {{count, plural, one {OLD} other {OLD #}}} other {{count, plural, one {OLD} other {OLD #}}}}"
+    },
+    "offset": {
+      "source_locale": "en",
+      "target_locale": "en",
+      "source": "{n, plural, offset:1 =0 {Nobody} =1 {Only {name}} one {{name} and one other} other {{name} and # others}}",
+      "target": "{n, plural, offset:1 =0 {Nobody remains} =1 {Only {name} remains} one {{name} plus one friend} other {{name} plus # friends}}",
+      "leaves": {
+        "n/=0": "Nobody remains",
+        "n/=1": "Only {name} remains",
+        "n/one": "{name} plus one friend",
+        "n/other": "{name} plus # friends"
+      },
+      "removed_paths": [],
+      "vectors": [
+        {
+          "arguments": {
+            "n": 0,
+            "name": "Ada"
+          },
+          "expected": "Nobody remains",
+          "selected_branch": "=0",
+          "adjusted_number": -1
+        },
+        {
+          "arguments": {
+            "n": 1,
+            "name": "Ada"
+          },
+          "expected": "Only Ada remains",
+          "selected_branch": "=1",
+          "adjusted_number": 0
+        },
+        {
+          "arguments": {
+            "n": 2,
+            "name": "Ada"
+          },
+          "expected": "Ada plus one friend",
+          "selected_branch": "one",
+          "adjusted_number": 1
+        },
+        {
+          "arguments": {
+            "n": 3,
+            "name": "Ada"
+          },
+          "expected": "Ada plus 2 friends",
+          "selected_branch": "other",
+          "adjusted_number": 2
+        },
+        {
+          "arguments": {
+            "n": 4,
+            "name": "Ada"
+          },
+          "expected": "Ada plus 3 friends",
+          "selected_branch": "other",
+          "adjusted_number": 3
+        },
+        {
+          "arguments": {
+            "n": 11,
+            "name": "Ada"
+          },
+          "expected": "Ada plus 10 friends",
+          "selected_branch": "other",
+          "adjusted_number": 10
+        },
+        {
+          "arguments": {
+            "n": 21,
+            "name": "Ada"
+          },
+          "expected": "Ada plus 20 friends",
+          "selected_branch": "other",
+          "adjusted_number": 20
+        }
+      ],
+      "note": "An en→en controlled rewording checks offset semantics independently of translation quality. Exact =0/=1 selection precedes offset-adjusted plural category; # renders n-1.",
+      "initial_target": "{n, plural, offset:1 =0 {OLD} =1 {OLD {name}} one {{name} OLD} other {{name} OLD #}}"
+    },
+    "ordinal": {
+      "source_locale": "en",
+      "target_locale": "en",
+      "source": "{rank, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}",
+      "target": "{rank, selectordinal, one {Rank #st} two {Rank #nd} few {Rank #rd} other {Rank #th}}",
+      "leaves": {
+        "rank/one": "Rank #st",
+        "rank/two": "Rank #nd",
+        "rank/few": "Rank #rd",
+        "rank/other": "Rank #th"
+      },
+      "removed_paths": [],
+      "vectors": [
+        {
+          "arguments": {
+            "rank": 0
+          },
+          "expected": "Rank 0th",
+          "selected_branch": "other"
+        },
+        {
+          "arguments": {
+            "rank": 1
+          },
+          "expected": "Rank 1st",
+          "selected_branch": "one"
+        },
+        {
+          "arguments": {
+            "rank": 2
+          },
+          "expected": "Rank 2nd",
+          "selected_branch": "two"
+        },
+        {
+          "arguments": {
+            "rank": 3
+          },
+          "expected": "Rank 3rd",
+          "selected_branch": "few"
+        },
+        {
+          "arguments": {
+            "rank": 4
+          },
+          "expected": "Rank 4th",
+          "selected_branch": "other"
+        },
+        {
+          "arguments": {
+            "rank": 11
+          },
+          "expected": "Rank 11th",
+          "selected_branch": "other"
+        },
+        {
+          "arguments": {
+            "rank": 12
+          },
+          "expected": "Rank 12th",
+          "selected_branch": "other"
+        },
+        {
+          "arguments": {
+            "rank": 13
+          },
+          "expected": "Rank 13th",
+          "selected_branch": "other"
+        },
+        {
+          "arguments": {
+            "rank": 21
+          },
+          "expected": "Rank 21st",
+          "selected_branch": "one"
+        },
+        {
+          "arguments": {
+            "rank": 22
+          },
+          "expected": "Rank 22nd",
+          "selected_branch": "two"
+        },
+        {
+          "arguments": {
+            "rank": 23
+          },
+          "expected": "Rank 23rd",
+          "selected_branch": "few"
+        }
+      ],
+      "note": "English ordinal control; target locale is explicitly en. Never apply these expected suffix/category vectors to Japanese or Arabic.",
+      "initial_target": "{rank, selectordinal, one {OLD #} two {OLD #} few {OLD #} other {OLD #}}"
+    },
+    "literals": {
+      "source_locale": "en",
+      "target_locale": "en",
+      "source": "You're {name}; '{'name'}'; {n, plural, one {'#' item} other {'#' items, actual #}}; ''done''.",
+      "target": "It's {name}; '{'name'}'; {n, plural, one {'#' object} other {'#' objects, actual #}}; ''finished''.",
+      "leaves": {
+        "text/0": "It's ",
+        "name": "{name}",
+        "text/1": "; '{'name'}'; ",
+        "n/one": "'#' object",
+        "n/other": "'#' objects, actual #",
+        "text/2": "; ''finished''."
+      },
+      "removed_paths": [],
+      "vectors": [
+        {
+          "arguments": {
+            "name": "Ada",
+            "n": 1
+          },
+          "expected": "It's Ada; {name}; # object; 'finished'."
+        },
+        {
+          "arguments": {
+            "name": "Ada",
+            "n": 2
+          },
+          "expected": "It's Ada; {name}; # objects, actual 2; 'finished'."
+        }
+      ],
+      "note": "Pin ICU apostrophe-friendly message syntax in both products. Ordinary apostrophe in It's is literal; quoted braces produce literal {name}; quoted # stays # inside plural; doubled apostrophes render single apostrophes. Source and exported target raw code points must match exactly.",
+      "initial_target": "OLD {name}; '{'name'}'; {n, plural, one {'#' OLD} other {'#' OLD, actual #}}; ''OLD''."
+    }
+  },
+  "icu_qa": {
+    "valid-nested": {
+      "message_ids": [
+        "nested-retain"
+      ],
+      "issues": []
+    },
+    "valid-ja-selector-difference": {
+      "message_ids": [
+        "nested-pruned"
+      ],
+      "issues": []
+    },
+    "valid-offset-ordinal": {
+      "message_ids": [
+        "offset",
+        "ordinal"
+      ],
+      "issues": []
+    },
+    "valid-literals": {
+      "message_ids": [
+        "literals"
+      ],
+      "issues": []
+    },
+    "missing-other": {
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {{count, plural, one {彼は1個だけ}}} female {{count, plural, one {彼女は1個だけ} other {彼女は#個}}} other {{count, plural, one {1個だけ} other {#個}}}}",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "issues": [
+        {
+          "code": "ICU_MISSING_OTHER",
+          "branch": "gender/male/count",
+          "argument": "count",
+          "span_unit": "Unicode-scalar",
+          "anchor_start": 23,
+          "anchor_end": 52,
+          "anchor": "{count, plural, one {彼は1個だけ}}"
+        }
+      ]
+    },
+    "argument-type-change": {
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {{count, select, one {彼は1個だけ} other {彼は#個}}} female {{count, plural, one {彼女は1個だけ} other {彼女は#個}}} other {{count, plural, one {1個だけ} other {#個}}}}",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "issues": [
+        {
+          "code": "ICU_ARGUMENT_TYPE",
+          "branch": "gender/male/count",
+          "argument": "count",
+          "span_unit": "Unicode-scalar",
+          "anchor_start": 24,
+          "anchor_end": 37,
+          "anchor": "count, select"
+        }
+      ]
+    },
+    "unbalanced-brace": {
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {{count, plural, one {彼は1個だけ} other {彼は#個}}} female {{count, plural, one {彼女は1個だけ} other {彼女は#個}}} other {{count, plural, one {1個だけ} other {#個}}}",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "issues": [
+        {
+          "code": "ICU_UNBALANCED_BRACE",
+          "branch": "gender",
+          "argument": "gender",
+          "span_unit": "Unicode-scalar",
+          "anchor_start": 167,
+          "anchor_end": 167,
+          "anchor": ""
+        }
+      ]
+    },
+    "placeholder-missing": {
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {彼} female {彼女} other {その人}}",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "issues": [
+        {
+          "code": "ICU_ARGUMENT_MISSING",
+          "branch": "root",
+          "argument": "count",
+          "span_unit": "Unicode-scalar",
+          "anchor_start": 0,
+          "anchor_end": 50,
+          "anchor": "{gender, select, male {彼} female {彼女} other {その人}}"
+        }
+      ]
+    },
+    "placeholder-extra": {
+      "source": "{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}",
+      "target": "{gender, select, male {{count, plural, one {彼は1個だけ} other {彼は#個}}} female {{count, plural, one {彼女は1個だけ} other {彼女は#個}}} other {{count, plural, one {1個だけ} other {#個}}}}{secret}",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "issues": [
+        {
+          "code": "ICU_ARGUMENT_EXTRA",
+          "branch": "root/secret",
+          "argument": "secret",
+          "span_unit": "Unicode-scalar",
+          "anchor_start": 168,
+          "anchor_end": 176,
+          "anchor": "{secret}"
+        }
+      ]
+    }
+  },
+  "input_vectors": {
+    "ime": {
+      "initial": "前後",
+      "selection_scalar": [
+        1,
+        1
+      ],
+      "selection_utf8": [
+        3,
+        3
+      ],
+      "action": "Use actual OS Japanese IME: type nihongo, select 日本語, Enter commits composition once.",
+      "expected": "前日本語後",
+      "caret_scalar": 4,
+      "caret_utf8": 12,
+      "undo_expected": "前後"
+    },
+    "rtl-insert": {
+      "initial": "افتح A12",
+      "selection_scalar": [
+        4,
+        4
+      ],
+      "selection_utf8": [
+        8,
+        8
+      ],
+      "action": "Place logical caret after ح and insert !; do not infer position from visual left/right.",
+      "expected": "افتح! A12",
+      "caret_scalar": 5,
+      "caret_utf8": 9,
+      "undo_expected": "افتح A12"
+    },
+    "rtl-replace": {
+      "initial": "افتح A12",
+      "selection_scalar": [
+        5,
+        8
+      ],
+      "selection_utf8": [
+        9,
+        12
+      ],
+      "action": "Select exactly logical A12, replace with B34, then undo.",
+      "expected": "افتح B34",
+      "caret_scalar": 8,
+      "caret_utf8": 12,
+      "undo_expected": "افتح A12"
+    },
+    "combining-delete": {
+      "initial": "AéB",
+      "selection_scalar": [
+        3,
+        3
+      ],
+      "selection_utf8": [
+        4,
+        4
+      ],
+      "action": "At logical caret after combining acute, press Backspace once; delete the complete e+U+0301 grapheme.",
+      "expected": "AB",
+      "caret_scalar": 1,
+      "caret_utf8": 1,
+      "undo_expected": "AéB"
+    },
+    "combining-select": {
+      "initial": "AéB",
+      "selection_scalar": [
+        1,
+        3
+      ],
+      "selection_utf8": [
+        1,
+        4
+      ],
+      "action": "Select complete e+U+0301, replace with X, then undo; source remains decomposed, not normalized.",
+      "expected": "AXB",
+      "caret_scalar": 2,
+      "caret_utf8": 2,
+      "undo_expected": "AéB"
+    },
+    "emoji-delete": {
+      "initial": "A👩‍💻B",
+      "selection_scalar": [
+        4,
+        4
+      ],
+      "selection_utf8": [
+        12,
+        12
+      ],
+      "action": "At logical caret after laptop, press Backspace once; delete complete woman+ZWJ+laptop grapheme.",
+      "expected": "AB",
+      "caret_scalar": 1,
+      "caret_utf8": 1,
+      "undo_expected": "A👩‍💻B"
+    },
+    "emoji-select": {
+      "initial": "A👩‍💻B",
+      "selection_scalar": [
+        1,
+        4
+      ],
+      "selection_utf8": [
+        1,
+        12
+      ],
+      "action": "Select complete woman+ZWJ+laptop, replace with X, then undo.",
+      "expected": "AXB",
+      "caret_scalar": 2,
+      "caret_utf8": 2,
+      "undo_expected": "A👩‍💻B"
+    }
+  },
+  "resx_typed": {
+    "name": "answer",
+    "xml_type": "System.Int32, mscorlib",
+    "value_text": "42",
+    "runtime_type": "System.Int32",
+    "runtime_value": 42
+  },
+  "properties": {
+    "utf8-reader": {
+      "encoding": "UTF-8",
+      "loader": "Properties.load(Reader) with explicit StandardCharsets.UTF_8; native producer/JDK build pinned",
+      "initial": "# Greeting\nhello=Hello {0}\nkeep=日本語\npath=C:\\\\tmp\ncontinued=first\\\n  second\n",
+      "expected_edit": "# Greeting\nhello=こんにちは {0}\nkeep=日本語\npath=C:\\\\tmp\ncontinued=first\\\n  second\n",
+      "expected_values": {
+        "hello": "こんにちは {0}",
+        "keep": "日本語",
+        "path": "C:\\tmp",
+        "continued": "firstsecond"
+      }
+    },
+    "iso8859-1-escaped": {
+      "encoding": "ISO-8859-1 with Java Unicode escapes",
+      "loader": "Properties.load(InputStream); native producer/JDK build pinned",
+      "initial": "# Greeting\nhello=Hello {0}\nkeep=\\u65e5\\u672c\\u8a9e\npath=C:\\\\tmp\ncontinued=first\\\n  second\n",
+      "expected_edit": "# Greeting\nhello=\\u3053\\u3093\\u306b\\u3061\\u306f {0}\nkeep=\\u65e5\\u672c\\u8a9e\npath=C:\\\\tmp\ncontinued=first\\\n  second\n",
+      "expected_values": {
+        "hello": "こんにちは {0}",
+        "keep": "日本語",
+        "path": "C:\\tmp",
+        "continued": "firstsecond"
+      }
+    }
+  },
+  "linguistic": {
+    "match": "Adequacy/fluency non-inferior with margin<=0.1/5, zero critical errors, no general software-quality regression; full blinded adjudication, provider sameness and cancellation/provenance controls observed. All frozen gold controls and every language/profile cohort are mandatory.",
+    "exceed": "Require MATCH AND (VOICE_GAIN OR VOICE_CEILING) AND (TIME_GAIN OR COST_GAIN), separately for every language/profile stratum. VOICE_GAIN requires rival voice-error count>0, HouseCat/rival voice-error ratio<=0.70 and upper95% ratioCI<1. VOICE_CEILING requires observed rival=0 AND HouseCat=0 voice errors; it supplies parity only. TIME_GAIN requires post-edit-time ratio<=0.80 and upper95% ratioCI<1 with inference cost non-inferior. COST_GAIN requires inference-cost ratio<=0.80 and upper95% ratioCI<1 with post-edit time non-inferior. Thus a cost-only win cannot waive voice improvement when rival errors>0; at the zero-error ceiling a separate measured time or cost advantage remains mandatory. Retain all adequacy, fluency, critical-error and correctness guardrails. Zero/unresolved denominators never become ratios or infinite gains.",
+    "controls": "Freeze a rights-cleared held-out120-line corpus per en-ja and en-ar pair before either product output: IDs SW001..SW060 software/technical; DF001..DF030 formal dialogue; DC001..DC030 casual dialogue. Every record has source, key, speaker, explicit human-assigned phase, terms, permitted lexical variants, adequacy/fluency anchors and voice-error rubric. Include negative controls SW001=Save (no speaker), DF001=Come here (captain/formal), DC001=Come here (child/casual): voice penalties require evidence from the assigned rubric, never automatic punishment for source identity. Source strings for SW002..SW060/DF002..DF030/DC002..DC030 and all adjudicated reference annotations are pending independent acquisition; this proposal is not an acquired human gold corpus. L01 records full corpus and rubric hashes; three qualified raters per pair independently adjudicate gold before outputs and resolve disagreements; blinded raters assess randomized anonymous outputs without changing gold. Freeze same provider/model/prompt/glossary/context/temperature/budget and destination within each local/cloud/voice stratum; absent same-model access stays unresolved. 12 qualified translators per pair post-edit every item including clean negatives in3 reset runs, counterbalanced order, from presentation to final accepted correction; record residual/introduced errors, seconds, tokens and actual inference cost. Sum all120 item times and costs per operator/run, then take per-operator median across3 runs; bootstrap operators for time/cost and paired dialogue items for voice-error counts, retaining matched/zero denominators explicitly. Never discard clean negatives, rejected outputs, failures or a language/profile cohort. Freeze sample expansion for power before comparative results."
+  }
+}

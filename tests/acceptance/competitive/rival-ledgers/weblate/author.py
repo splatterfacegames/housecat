@@ -3,7 +3,10 @@ import csv
 import hashlib
 import itertools
 import json
+import sys
 from pathlib import Path
+sys.dont_write_bytecode = True
+from protocol_data import correct_implementation, correct_metrics, gold
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
@@ -71,7 +74,7 @@ for fmt,(gid,data,key,target,consumer) in FORMATS.items():
 add('S01','Resolve the unenumerated formats, variants and native producers without dropping scope','L01','L06;L08','formats-unknown','Frozen capability 5 says "and others" and identifies no dedicated ARB/Format.JS/Fluent dispatch; scenario 2 requires every advertised variant. Current concrete manifest includes Chrome/JSON/i18next-v3/v4/ARB/FormatJS/Android/RESX/YAML/Properties/XLIFF1.2/2.x/Fluent/PO.','Acquire dated complete Weblate format list and actual advertised HouseCat dialect list through lawful documentation/install access; record each additional format, native producer/build, plural/metadata behaviors, entitlement and concrete fixture; add stable child gates before closing this obligation.','A reviewed exhaustive source-to-format inventory exists, every identified relevant variant has implementation and native consumer cases, unknown producer/entitlement entries are resolved with evidence; currently listed formats alone cannot close the unenumerated remainder.',kind='scope-resolution',metrics=())
 
 ICU='{gender, select, male {{count, plural, one {He has one file} other {He has # files}}} female {{count, plural, one {She has one file} other {She has # files}}} other {{count, plural, one {They have one file} other {They have # files}}}}'
-ICU_VARIANTS=['valid-nested','missing-other','argument-type-change','unbalanced-brace','valid-ja-selector-difference','valid-offset-ordinal','placeholder-missing','placeholder-extra']
+ICU_VARIANTS=['valid-nested','missing-other','argument-type-change','unbalanced-brace','valid-ja-selector-difference','valid-offset-ordinal','placeholder-missing','placeholder-extra','valid-literals']
 icu_data='Source ICU='+ICU+'. Mutations: missing-other removes innermost other branch; argument-type-change changes count plural to count select with string keys; unbalanced-brace removes final }; placeholder-missing removes all count references; placeholder-extra appends {secret}. Valid Japanese target: {gender, select, male {{count, plural, other {彼は#個}}} female {{count, plural, other {彼女は#個}}} other {{count, plural, other {#個}}}}. Valid offset/ordinal source and target retain {n, plural, offset:1 =0 {Nobody} one {One other} other {# others}} and {rank, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}. Pin independent ICU/FormatJS grammar and locale versions.'
 add('Q01','Diagnose ICU syntax and argument incompatibility while allowing target locale selectors','L03','L08;L11','self-hosted',icu_data,'Load case mutation as draft with ICU check enabled, run QA through selected adapter and open each diagnostic at its offending span; reset and validate the clean controls.','Invalid mutations report stable rule, unit/branch, argument name and actionable source span without crash; valid nested, Japanese selector differences and valid offset/ordinal produce no ICU error. Removing target English one in Japanese is allowed; argument type changes or missing/extra arguments are not silently accepted. Saving drafts remains possible; configured approval/delivery blocks remain enforced.',rows(format=['ICU-generic','ARB','FormatJS'],variant=ICU_VARIANTS,adapter=TEAM_ROUTES),metrics=('qa','software'))
 add('Q02','Honor explicit ICU flags and automatically activate checks for ARB and FormatJS','L03','L08;L10','self-hosted',icu_data+' Use unbalanced-brace as invalid target in each component; record exact per-format check defaults and explicit rule policy.','For generic ICU component exercise flag off→on→off from reset; separately create ARB and FormatJS components without manually setting an ICU flag and run approval/QA.','Generic ICU issue appears only in enabled state and disappears when disabled; ARB and FormatJS automatically report invalid ICU in their default configuration and configured review gate rejects approval; behavior and any explicit override policy are attributable. ARB/FormatJS applicability is implementation scope.',rows(format=['ICU-generic','ARB','FormatJS'],adapter=TEAM_ROUTES),deps=('Q01','F05','F06'),metrics=('qa','software'))
@@ -127,6 +130,7 @@ for c in cases:
     elif c['gate_id'] in ['WL-Q01','WL-Q02','WL-Q03'] and v.get('format') in ['ARB','FormatJS']: c['applicability_id']='format-'+v['format']
     elif c['gate_id']=='WL-O04': c['applicability_id']='cloud-mt' if v['endpoint']=='consented-cloud' else 'local-mt'
 
+correct_implementation(gates,cases,schemas)
 # Quantitative gates use the accepted v2.1 state/case schema, with Weblate workloads.
 CONTROL='Protocol must be reviewed and locked by L00/L15 before comparative outcomes. Pin identical corpus/gold hashes, product/native producer versions, locale/rules, operator preparation, cache policy and selected model/provider/destination; no debug/release mismatch. Reference desktop: isolated 8-logical-core/16GiB/NVMe per native OS; on-prem pair: same 8-core/32GiB server and controlled LAN, browser and HouseCat client on same machine. Record actual models/OS/firmware before timing; separate each OS/deployment/format/route/size. 12 qualified operators, equal 30-minute preparation, counterbalanced product order, 3 reset repetitions (30 independent blocks for machine measurements). Human statistic: per-operator median of 3, median of paired ratios; bootstrap independent operators with 10000 paired resamples seed20260908 and 95% interval. Machine timings use monotonic start/stop and paired blocks, nearest-rank p50/p95/p99 within each block. Keep failed runs and zero denominators invalid. Pilot before comparative results determines sample increase for 80% power alpha0.05 with multiplicity correction; insufficient power remains unverified. Gains must exceed measured noise; never pool strata or substitute feature counts.'
 metric_jobs={
@@ -175,6 +179,7 @@ for name,(job,deps,action,match,exceed) in metric_jobs.items():
                 c.update(case_id=f'{g["gate_id"]}-case-{i:05}',gate_id=g['gate_id'],source_gate_id=source['gate_id'],source_case_id=source['case_id'],measurement=name,variation_setup=json.dumps(v,ensure_ascii=False,sort_keys=True))
                 cases.append(c)
 
+correct_metrics(gates,cases)
 # Bind typed prerequisites to actual exact case evidence; edges gate certification only.
 def edge(target, required='matched', state='matched', branch='always', selected=None):
     return dict(for_state=state,branch=branch,gate_id='WL-'+target,required_state=required,case_ids=selected or [c['case_id'] for c in cases if c['gate_id']=='WL-'+target])
@@ -235,5 +240,8 @@ lock=dict(base_commit='30bca26',schema_version='2.1',inventory_rows=len(inventor
 for name, data in [('gates.csv',gates),('cases.csv',cases),('applicability.csv',profiles),('source-map.csv',mapping)]:
     with (HERE/name).open('w',encoding='utf-8',newline='') as f:
         w=csv.DictWriter(f,fieldnames=schemas[name]);w.writeheader();w.writerows(data)
+gold_text=json.dumps(gold(),ensure_ascii=False,indent=2)+'\n'
+(HERE/'protocol-gold.json').write_text(gold_text,encoding='utf-8')
+lock['correction_gold_sha256']=hashlib.sha256(gold_text.encode()).hexdigest()
 (HERE/'source-lock.json').write_text(json.dumps(lock,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 print(json.dumps(dict(gates=len(gates),cases=len(cases),profiles=len(profiles),original_ids=len(original),edges=len(mapping))))

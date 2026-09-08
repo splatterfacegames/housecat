@@ -72,7 +72,8 @@
       "valid-ja-selector-difference",
       "valid-offset-ordinal",
       "placeholder-missing",
-      "placeholder-extra"
+      "placeholder-extra",
+      "valid-literals"
     ],
     "permission_actors": [
       "t",
@@ -117,5 +118,6 @@
   "unresolved_scope": [
     "WL-S01",
     "WL-S02"
-  ]
+  ],
+  "correction_gold_sha256": "1e6e6484434abe1377b1205249bda4e3867c2be39fe26b7ca4ab61546a3eaf1c"
 }
