@@ -1,26 +1,33 @@
 # Attack execution status
 
 Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
-Baseline master: `41e233e`. Latest committed production slice before this status update: `5189518`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
+Baseline master: `41e233e`. Latest committed production slice before this status update: `10bfbb6`, plus headless MSRV correction c17f530. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed.
 
 | Lane | Current state | Remaining immediate work |
 |---|---|---|
 | L00 | Active integration and contract review | Approve dependent implementation packets and integrate accepted changes |
-| L01 | Lossless report inventory integrated | Route ownership, expand compound assertions and resolve edition-specific ledger rows |
-| L02 | Core, desktop adapter and dialog store integrated; recovery correction da5a667 independently accepted | Atomic multi-donor grid propagation and durable restart discovery contract underway |
+| L01 | Original report inventory retained; proposed atomic overlay402e01 rejected by independent review | Repair fragmented/compound units, evidence misclassification, routes and edition applicability |
+| L02 | Core, desktop adapter and dialog store integrated; recovery correction da5a667 independently accepted | Grid/restart proposal fd31971 under correction for serialized staging, strict acknowledgement and native recovery authority; migration9 not implemented |
 | L03 | Narrow Unicode QA preview fix integrated; 11 focused tests passed | Terminology and broader QA delivery |
 | L04 | Parser and initial governed TMX service delivery integrated | Concurrent-writer/failure injection, adapter/native and external-consumer gates |
-| L05-L10 | PO corrections integrated; SDL strict preservation series integrated through5189518 after independent review; UniDic trial recorded | New DB round-trip regression exposes missing language projection; correction active. Terminology implementation and broader document/QA gates remain |
+| L05 | Pure recognizer source and pinned local dependencies registered through3d372e3; not yet validated or connected to product callers | Actual core compile/golden tests on isolated target; then repository snapshot/QA/highlight/suggestion integration |
+| L06 | Strict SDL preservation and DB identity correction integrated10bfbb6 after narrow independent review | Desktop persisted-edit regression rerun on warmed target; native/external format gates remain |
+| L07 | DOCX preservation engine L07-02 implementation active | Isolated compile and independent package/edit oracles; adapters/artifact storage/Word gates follow |
+| L08 | PO corrections integrated | Rich variants, JSON/ICU and package fidelity remain |
+| L09 | Boundary engine L09-02 implementation passed11 focused tests in worker | Immutable delivery and independent review; SRX/import/resegmentation/alignment remain |
+| L10 | Review preparation integrated | Atomic transition/QA/attribution contract and implementation |
 | L11 | IME guards and compact layout corrections integrated; native1024x720 passes narrow row/footer checks in both orientations | Actual Windows IME, font/scaling/docking and broader native matrix |
 | L12 | Six routes compile; 26 focused tests and core ownership test pass; native create/phase/restart observed | Broader voice workflows and layout acceptance |
 | L13 | Repository protocol and local Git fixture integrated | Identity/reconciliation/authority contracts |
-| L14 | Shared palette PR33 merged; consumer adoption under verification | Supported-platform operational gates |
+| L14 | Shared palette PR33 merged, adopted and native verified; dictionary build-cache/notices slice active | Supported-platform operational gates |
 | L15 | Dialog batch recovery and strict SDL preservation independently accepted within narrow scope | Database/native adapter gates and eventual rival certification |
 
 Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check subsequently passed at 68520f0 after frontend dist was built; two existing headless dead-code warnings remain.
 
-Build lease: root native build is terminal and copied; warmed `B:\housecat\target-replay` is reserved for L06's database identity correction checks, with explicit acquisition required before Cargo starts. Any next Cargo owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+Build lease: L09 released its terminal run; L06 explicitly acquired warmed `B:\housecat\target-replay` for database identity correction tests. L05 uses isolated `B:\housecat\artifacts\attack\l05-terms-algorithm\target`; L07 uses isolated `B:\housecat\artifacts\attack\l07-02\target`. Any next warmed-target owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+
+Git worktrees share the repository stash namespace. Never use an unqualified stash pop/apply/drop while lanes run: retain and apply the exact stash object ID, or use an explicit per-lane file backup for temporary baseline runs. L09 accidentally applied L06's stash during testing; root preserved the L09 source and conflict evidence under artifacts/attack/l09-stash-recovery, restored only six unrelated parser/adapter paths, and verified only segmentation.rs remained modified. No integration work was lost.
 
 Authoritative assignment details live in `packets/`. Preparation reports and expected fixture results do not establish product acceptance. Outstanding native, external-product, concurrency, operational and comparative gates remain visible in the lane delivery reports.
 
