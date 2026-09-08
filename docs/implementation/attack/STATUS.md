@@ -4,6 +4,36 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## All rival protocols authored; MCP TMX integration under review
+
+Smartcat source `5ec25f9` passed independent narrow authoring review and is
+integrated through `d6cd0e3`. Root validator process 35700 exited 0: 79 gates,
+2,790 cases, 15 profiles and 422 rejected mutations. Evidence is retained at
+`B:\housecat\artifacts\attack\smartcat-integrated-validation.json`.
+OmegaT source `d803122` passed independent review of the remaining delayed-reply
+and local-transport recovery cases; integrated through `6710527`. Root validator
+process 39028 is running; its output is `omegat-integrated-validation.json` in
+the same artifact directory. All eleven rival protocols now have authoring
+acceptance. This does not establish native execution, parity, superiority or
+completion of the global requirement denominator; successful observations remain zero.
+
+MCP TMX source `4f1a3c4` is integrated as `3a563f6`. Independent review accepts
+the thin adapter boundary but found inherited core defects: empty import into
+an unknown TM can falsely succeed, and an unclosed XML document can import a
+completed prefix. The TMX lane owns corrections and actual dispatch regressions.
+Root test runs 92663 and 15971 exited 101 because new fixtures lacked the
+required client ownership. Corrections `999928c` and `cc99767` now seed that
+client and include the Master denial test in the TMX filter. Process 54501 is
+running against this corrected tree; four focused tests have passed, with the
+100,001-unit round trip still pending. Log: `mcp-tmx-client-fixture-tests.log`.
+No packet acceptance is claimed until the core findings and tests are resolved.
+
+Grid-store lane still owns the frontend verification lease and is finishing
+its final commit after reported focused passing checks. Root UI and direct/undo
+lease branches remain unintegrated pending that contract. The target-presence
+lane is preparing the all-writer persistence/service cutover proposal; no new
+migration number or present-empty product behavior has been enabled.
+
 ## Accepted target model and prepared remaining batch leases
 
 Target correction8838e05 is independently source-accepted and integratedd34011f.
