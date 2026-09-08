@@ -145,11 +145,93 @@ fn contains_matching_returns_overlapping_original_spans() {
 }
 
 #[test]
-fn fixture_file_has_all_eighteen_contract_cases() {
+fn fixture_file_executes_all_eighteen_source_expectations() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/acceptance/competitive/terminology/recognition-v1.json"
     ))
     .unwrap();
     assert_eq!(fixture["fixture_version"], "1.1");
-    assert_eq!(fixture["cases"].as_array().unwrap().len(), 18);
+    let mut entries = Vec::new();
+    for (index, value) in fixture["entries"].as_array().unwrap().iter().enumerate() {
+        let mut item = entry(
+            (100 + index) as u128,
+            value["source_term"].as_str().unwrap(),
+            value["target_term"].as_str().unwrap(),
+        );
+        item.case_sensitive = value["case_sensitive"].as_bool().unwrap();
+        item.exact_match = value["exact_match"].as_bool().unwrap();
+        item.source_synonyms = value["source_synonyms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        item.target_synonyms = value["target_synonyms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        item.forbidden_terms = value["forbidden_terms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        entries.push((
+            value["id"].as_str().unwrap().to_owned(),
+            value["source_locale"].as_str().unwrap().to_owned(),
+            item,
+        ));
+    }
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 18);
+    for case in cases {
+        let expected = case["expected"]["highlighting"]["source_hits"]
+            .as_array()
+            .unwrap();
+        let locale = expected
+            .first()
+            .and_then(|hit| {
+                entries
+                    .iter()
+                    .find(|(id, _, _)| id == hit["entry_id"].as_str().unwrap())
+                    .map(|(_, locale, _)| locale.as_str())
+            })
+            .unwrap_or("en");
+        let snapshot = GlossarySnapshot::new(
+            "fixture-v1.1",
+            entries.iter().map(|(_, _, entry)| entry.clone()).collect(),
+        )
+        .unwrap();
+        let result = TerminologyRecognizer::recognize(TerminologyRecognitionRequest {
+            source: case["source"].as_str().unwrap(),
+            target: case["target"].as_str(),
+            source_locale: locale,
+            target_locale: "en",
+            snapshot: &snapshot,
+        })
+        .unwrap();
+        assert_eq!(
+            result.source_hits.len(),
+            expected.len(),
+            "{}",
+            case["id"].as_str().unwrap()
+        );
+        for (hit, expected) in result.source_hits.iter().zip(expected) {
+            let (_, _, entry) = entries
+                .iter()
+                .find(|(id, _, _)| id == expected["entry_id"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(hit.entry_id, entry.id, "{}", case["id"].as_str().unwrap());
+            assert_eq!(hit.matched_text, expected["text"].as_str().unwrap());
+            assert_eq!(
+                [hit.span.start, hit.span.end],
+                [
+                    expected["utf8"][0].as_u64().unwrap() as usize,
+                    expected["utf8"][1].as_u64().unwrap() as usize
+                ]
+            );
+        }
+    }
 }
