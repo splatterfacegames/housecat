@@ -728,6 +728,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Select segment by index
       selectSegment: async (index) => {
+        if (!canEditEditor()) return null;
         const { filteredSegments, isDirty, navigationHistory, currentSegment } = get();
         const selectionOwnerBeforeSave = get().selectionOwnerToken;
         const editingTargetBeforeSave = get().editingTarget;
@@ -1068,7 +1069,7 @@ export const useEditorStore = create<EditorState>()(
         await reconcileCommittedSegments(false, set, get);
       },
 
-      discardConflictedDraft: async () => reconcileCommittedSegments(true, set, get),
+      discardConflictedDraft: async () => canEditEditor() && reconcileCommittedSegments(true, set, get),
 
       // Confirm segment (mark as reviewed)
       confirmSegment: () => trackConfirmation(async () => {
@@ -1232,6 +1233,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Insert all missing tags at the end of target
       insertAllMissingTags: () => {
+        if (!canEditEditor()) return;
         const { currentSegment, editingTarget } = get();
         if (!currentSegment || !isActiveSegment(currentSegment)) return;
         
@@ -1249,6 +1251,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Lock/unlock segment
       lockSegment: async (locked) => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
         const activeProject = useProjectStore.getState().currentProject;
@@ -1285,6 +1288,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set segment status
       setSegmentStatus: async (segmentId, status, owner) => {
+        if (!canEditEditor()) return;
         const { segments, currentSegment } = get();
         const activeProjectId = useProjectStore.getState().currentProject?.id;
         const activeFileId = useProjectStore.getState().currentFile?.id;
@@ -2231,6 +2235,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate back in history
       historyBack: async () => {
+        if (!canEditEditor()) return;
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
         
         if (navigationHistory.length === 0) return;
@@ -2307,6 +2312,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate forward in history
       historyForward: async () => {
+        if (!canEditEditor()) return;
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
         
         if (navigationHistoryIndex === -1 || navigationHistoryIndex >= navigationHistory.length - 1) {
