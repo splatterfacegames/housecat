@@ -99,7 +99,7 @@ describe('BatchRecoveryStatus', () => {
     expect(region.textContent).toContain('2 applied operations (3 changed of 4 targets)');
     expect(region.textContent).toContain('1 conflict (2 segments)');
     expect(region.textContent).toContain('1 rejection');
-    expect(region.textContent).toContain('3 acknowledged · 1 acknowledgement timestamp unavailable');
+    expect(region.textContent).toContain('4 acknowledged · 1 acknowledgement timestamp unavailable');
     expect(region.textContent).toContain('The latest recovered propagation was undone.');
 
     const disclosure = within(region).getByText('Show technical details').closest('details')!;
@@ -112,6 +112,19 @@ describe('BatchRecoveryStatus', () => {
     ]) expect(disclosure.textContent).toContain(exact);
     expect(disclosure.textContent).toContain('Acknowledgement timestamp: unavailable');
     expect(disclosure.querySelector('div')!.style.maxHeight).toBe('144px');
+  });
+
+  it('counts a recovered notice as acknowledged when its exact timestamp is unavailable', () => {
+    render(<BatchRecoveryStatus recovery={{
+      phase: 'ready', projectId: 'p1', projectSessionToken: 8,
+      notices: [notice('lost-ack-response', 'direct', {
+        applied: { operation_id: 'lost-ack-response', value: { changes: [change('segment-a')] } },
+      }, null)],
+      latestUndo: null,
+    }} onRetry={vi.fn()} />);
+    const status = screen.getByRole('region', { name: 'Batch recovery status' });
+    expect(status.textContent).toContain('1 acknowledged · 1 acknowledgement timestamp unavailable');
+    expect(status.textContent).not.toContain('0 acknowledged');
   });
 
   it('dismisses only the summary and keeps historical exact undo context available', () => {

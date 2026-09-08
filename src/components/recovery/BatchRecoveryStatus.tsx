@@ -103,7 +103,7 @@ function recoverySummary(notices: RecoveredBatchNotice[]): string {
   let conflicts = 0;
   let conflictedSegments = 0;
   let rejected = 0;
-  let acknowledged = 0;
+  let unavailableTimestamps = 0;
   for (const notice of notices) {
     if ('applied' in notice.outcome) {
       applied++;
@@ -114,17 +114,16 @@ function recoverySummary(notices: RecoveredBatchNotice[]): string {
       conflictedSegments += notice.outcome.conflict.entity_ids.length;
     }
     else rejected++;
-    if (notice.acknowledgedAt) acknowledged++;
+    if (!notice.acknowledgedAt) unavailableTimestamps++;
   }
   const outcomes = [
     applied ? `${plural(applied, 'applied operation')} (${changed} changed of ${totalTargets} targets)` : null,
     conflicts ? `${plural(conflicts, 'conflict')} (${plural(conflictedSegments, 'segment')})` : null,
     rejected ? plural(rejected, 'rejection') : null,
   ].filter(Boolean).join(' · ');
-  const pending = notices.length - acknowledged;
-  const acknowledgement = pending
-    ? `${acknowledged} acknowledged · ${plural(pending, 'acknowledgement timestamp')} unavailable`
-    : `${acknowledged} acknowledged`;
+  const acknowledgement = unavailableTimestamps
+    ? `${notices.length} acknowledged · ${plural(unavailableTimestamps, 'acknowledgement timestamp')} unavailable`
+    : `${notices.length} acknowledged`;
   return `${outcomes} · ${acknowledgement}`;
 }
 
