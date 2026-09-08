@@ -4,6 +4,33 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Integrated desktop grid wire through790f673
+
+L02-04C source9a29815 independently accepted and integrated asc8f7595; root
+registered apply_grid_propagation_batch and discover_batch_recovery in790f673.
+Root33512 completed successfully: all eight desktop batch adapter tests passed
+and the locked offline workspace check passed (two existing headless warnings).
+Root16070 completed successfully: frontend typecheck and all six batch API tests
+passed. Retained logs under B:\housecat\artifacts\attack:
+grid-wire-desktop-tests.log, grid-wire-workspace-check.log,
+grid-wire-typecheck.log, grid-wire-frontend-tests.log.
+
+The native command holds the existing shared library lease on the actual
+Tauri-injected window for housecat.workspace across the entire core grid call.
+Helper tests establish wire/core compatibility, not real multi-window ownership.
+The UI still uses per-target writes. Next L02-04D must provide a live binding
+from the native lifecycle and migrate that UI action to one grouped durable
+operation, with exact retry/undo and draft/session protection. Native owner,
+transfer and session tests, existing direct/undo lease retrofit, and automatic
+recovery are still required. No master merge or full delivery claim.
+
+Root also confirmed JSON absent-versus-empty target collapse in parser, shared
+model, snapshots and editable-state equality. A full cross-adapter trace is being
+retained before the model/migration contract is frozen. Existing format syntax
+proof is not automatically proof of intentional empty translation; legacy
+canonical request/receipt bytes must retain their semantics. No new migration
+number has been assigned for this work. DOCX product wiring is preparing its
+immutable package/manifest and backup-storage contract against the same seam.
 ## Integration update: grid authority and three rival protocols
 
 L02-04C's original panel literal was incorrect: product registration and native

@@ -12,10 +12,10 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 | OmegaT | 6f50691f1068417f2296417219b612bb66e4cee9 | Six independent findings; author correcting workflow/tails/authority/rollback/query/context bindings |
 | Wordfast | 2e561dc2835071a113885e360bbc4ebf44fb733b | Corrective17e95f4 independently accepted; integrated7e9c761/e1905e4; root33072 passed306 mutations |
 | Transit | b5f20c825d2cb23330df0cde8abf6f18c19f9199 | Six independent findings; author correcting recovery/tails/quality/corpora/input/reference prerequisites |
-| Swordfish | 6fa563eeefaff9c2b47f7f3cbc949cc3b316c025 | Phrase author independently reviewing |
+| Swordfish | 6fa563eeefaff9c2b47f7f3cbc949cc3b316c025 | Five independent findings; author correcting team/native/Git/linguistic/recovery protocols |
 | Weblate | a0125e6b222038da9d2599c4f9873baffe13a261 | Corrective a253544 independently accepted; integrated47451b8/676ccda/1532b1a; root35785 passed549 mutations/17 policy checks |
 | Phrase | 1d03690ea74ca618a8393fe3039bada712ed5432 | Corrective ccd1e5e independently accepted; integrated30e2e10/516adb3; root71879 passed689 mutations |
-| Smartcat | f7cdffab15c61a847d9f0440f72d0154f350b03e | Weblate author independently reviewing |
+| Smartcat | f7cdffab15c61a847d9f0440f72d0154f350b03e | Eight independent findings; author correcting conflict/team/recovery/Office/input/linguistic/fallback/vendor bindings |
 | Crowdin | 24b9c2ce313e39e65eb6e2cbf5ca74dd47c0533c | Corrective428fd69 independently accepted; integrated231256b/bdc40fd; root79400 passed2770 mutations |
 
 memoQ blockers: automation metrics omit promised workflow/adapter/interruption
