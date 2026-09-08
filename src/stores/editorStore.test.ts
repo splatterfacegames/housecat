@@ -2561,6 +2561,129 @@ describe('editor store', () => {
     expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request, uncertain: true });
   });
 
+  it.each([
+    ['a changed-false no-op', (change: SegmentChangeReceipt) => ({ ...change, changed: false, after: change.before })],
+    ['the wrong restored target and status', (change: SegmentChangeReceipt) => ({
+      ...change,
+      after: { ...change.after, target: 'wrong restoration', status: 'approved' as const },
+    })],
+  ])('rejects undo receipt entry with %s', async (_label, corrupt) => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const propagatedRows = useEditorStore.getState().segments;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => {
+      const response = appliedUndoResponse(request);
+      response.outcome.applied.value.changes[0] = corrupt(response.outcome.applied.value.changes[0]!) as never;
+      return response;
+    });
+
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const request = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+
+    expect(useEditorStore.getState().segments).toEqual(propagatedRows);
+    expect(useEditorStore.getState().lastPropagation).toMatchObject({
+      operationId: propagation.operationId,
+      undoOperationId: request.operation_id,
+    });
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request, uncertain: true });
+  });
+
+  it('undoes exactly the changed subset of a mixed changed and no-op propagation receipt', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const changedTarget = { ...seg('s2'), source: 'Shared' };
+    const noOpTarget = { ...seg('s3', 'shared translation'), source: 'Shared', status: 'draft' as const };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, changedTarget, noOpTarget], filteredSegments: [source, changedTarget, noOpTarget],
+      currentSegment: source, editingTarget: source.target, isDirty: false });
+
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2', 's3']);
+    expect(propagation).toMatchObject({ count: 1, targetSegmentIds: ['s2', 's3'], changedTargetIdentities: [toIdentityForTest(changedTarget)] });
+    await useEditorStore.getState().undoLastPropagation(propagation);
+
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 's2')).toMatchObject({ target: '', revision: 2 });
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 's3')).toMatchObject({ target: 'shared translation', revision: 0 });
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('deduplicates queued and in-flight retries of one uncertain direct request', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const exactRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    let finishRetry!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+
+    const retry = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const queuedDuplicate = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(queuedDuplicate).toMatchObject({ count: 0, failed: 1 });
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(2));
+    const inFlightDuplicate = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(inFlightDuplicate).toMatchObject({ count: 0, failed: 1 });
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(exactRequest);
+    finishRetry(appliedBatchResponse(exactRequest, [source, target]));
+    await retry;
+    expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('deduplicates queued and in-flight retries of one uncertain undo request', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const exactRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    let finishRetry!: (response: ReturnType<typeof appliedUndoResponse>) => void;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+
+    const retry = useEditorStore.getState().undoLastPropagation(propagation);
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    await vi.waitFor(() => expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(2));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(exactRequest);
+    finishRetry(appliedUndoResponse(exactRequest));
+    await retry;
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores direct and undo uncertainty when an explicit retry also loses transport', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch)
+      .mockRejectedValueOnce(new Error('lost initial response'))
+      .mockRejectedValueOnce(new Error('lost retry response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const directRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(directRequest);
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ request: directRequest, uncertain: true });
+
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => appliedBatchResponse(request, [source, target]));
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch)
+      .mockRejectedValueOnce(new Error('lost initial undo response'))
+      .mockRejectedValueOnce(new Error('lost undo retry response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const undoRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(undoRequest);
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request: undoRequest, uncertain: true });
+  });
+
   it('does not rewind a refreshed row when direct retry returns a historic receipt', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared', revision: 4 };
     const target = { ...seg('s2'), source: 'Shared' };
