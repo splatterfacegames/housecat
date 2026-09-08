@@ -10,6 +10,8 @@ The grid action may select more than one donor group. For example, donor A suppl
 
 If the database commits but the desktop response is lost, reopening the application finds the exact operation and receipt. If the application stops after durably recording the request but before applying it, reopening finds the exact request and retries the same operation ID. It never substitutes a newly inferred grid plan or an older operation.
 
+The schema/core can discover that state independently. Automatic native replay is released only after the current Tauri window proves live host-session ownership through the shared native registry. With today's pinned host plugin, restart behavior stops at read-only discovery and keeps editing closed.
+
 ## Current path and limitations
 
 The current grid path is:
@@ -27,6 +29,7 @@ The L02-02 core contract cannot represent this aggregate safely:
 - `OperationRepository::find_operation` looks up only a known operation ID. The frontend loses its pending IDs and requests on a full process restart.
 - `operations` contains only terminal outcomes. It has no pre-apply dispatch record or delivery acknowledgement. A latest-history heuristic cannot distinguish a lost response from an application stop before apply, and can incorrectly choose an older operation.
 - The existing frontend `pendingPropagationOperation` and `pendingUndoOperation` make uncertain retry safe only while the JavaScript store remains alive.
+- Native edit authority is not currently enforced by Rust. `src/lib/editorAuthority.ts` and `src/lib/nativeWorkspace.ts` keep renderer-local callbacks; `createNativeWorkspace` derives ownership from `boundHost.ownedPanelIds`. The commands in `src-tauri/src/commands/batch_edit.rs` receive only `State<AppState>` and inject `desktop:local`. At the pinned `tools-frontend-host-tauri` revision `2f7f0aedc6bde6215c0f6db99921a2f8357572f0`, `HostState` and `Registry` are private and the crate publicly exports only `init` and `host_codec`. Actor injection is attribution, not proof that the invoking native window currently owns `housecat.workspace`.
 
 ## Frozen grid request and receipt
 
@@ -179,7 +182,7 @@ It strictly decodes the matching canonical request type, verifies project/actor/
 
 A schema migration is required for exact restart recovery. Merely listing `operations` is insufficient: that table has only terminal operations and the client-generated request identity is otherwise lost if the process stops before a terminal row is committed. Selecting the latest old operation would violate exact retry.
 
-Bump `SCHEMA_VERSION` from 8 to 9 and add this table through `crates/housecat-core/src/db/schema.rs` and `crates/housecat-core/src/db/migrations.rs`:
+Bump `SCHEMA_VERSION` from 8 to 9 and add these objects through `crates/housecat-core/src/db/schema.rs` and `crates/housecat-core/src/db/migrations.rs`:
 
 ```sql
 CREATE TABLE operation_dispatches (
@@ -201,16 +204,30 @@ CREATE TABLE operation_dispatches (
 
 CREATE INDEX idx_operation_dispatches_recovery
     ON operation_dispatches(project_id, actor_id, acknowledged_at, created_at, operation_id);
+
+CREATE TABLE operation_dispatch_legacy (
+    operation_id TEXT PRIMARY KEY,
+    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
+);
+
+CREATE TABLE operation_dispatch_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    installed_schema INTEGER NOT NULL CHECK (installed_schema = 9)
+);
 ```
 
-Do not alter the existing `operations` or `operation_changes` layouts. Existing databases migrate with an empty dispatch ledger; their prior terminal propagation history remains discoverable from `operations`, while no pre-upgrade request is falsely labeled unacknowledged.
+Do not alter the existing `operations` or `operation_changes` layouts. Migration 9 creates all three tables and the index in the same migration transaction, inserts every operation ID that already exists into `operation_dispatch_legacy`, and then inserts `(1, 9)` into `operation_dispatch_meta` before recording schema version 9. A fresh schema has an empty legacy table and the singleton installation row. A known schema-1 batch operation may lack a dispatch row only when its ID is in the migration snapshot. It remains available for strict terminal replay, latest-propagation discovery, and exact undo, but it is already considered delivered and is never returned as pending or acknowledged through the new ledger. A known batch operation created after migration 9 that has neither a matching dispatch row nor a legacy marker is corruption. These explicit markers avoid timestamp and SQLite `rowid` heuristics.
+
+`operation_dispatch_meta` is necessary because `Database::initialize` runs `SCHEMA_SQL` before `migrate`; after that replay, table presence cannot reveal that a v9-stamped database originally lacked the migration. `requires_compatibility_mutation` therefore checks the exact schema-9 table/index shapes and the singleton row in its pre-`SCHEMA_SQL` read-only admission pass. After `SCHEMA_SQL`, a missing singleton is the supported overstamped compatibility case: one repair transaction verifies the newly created empty dispatch/legacy tables, snapshots all operations then present into `operation_dispatch_legacy`, creates the index if needed, and inserts the singleton before commands can run. When the singleton already exists, missing tables/indexes are recreated additively but no operation is newly marked legacy; a subsequently missing dispatch for an unmarked known operation remains corruption. Malformed table/check/foreign-key definitions, extra/invalid singleton rows, or a missing singleton beside nonempty dispatch/legacy tables are ambiguous and fail admission. Tests pin backup-before-repair, supported repair, and these fail-closed cases.
 
 Every direct propagation, grid propagation, and propagation undo follows this lifecycle in the core service, so desktop, CLI, and future MCP adapters cannot bypass it:
 
-1. Canonicalize the request and commit an `operation_dispatches(state='pending')` row in a short transaction before the data transaction. An existing exact pending row is idempotent. The same ID with different metadata or JSON is rejected.
-2. Run the existing immediate data transaction. Terminal applied, conflict, or rejected outcomes insert the immutable `operations` row and set the matching dispatch row to `completed` in that same transaction. A database error rolls back the data transaction and leaves the exact pending request.
+1. Canonicalize the request and open a short `TransactionBehavior::Immediate` staging transaction. Check `operations`, the legacy marker, and `operation_dispatches` in that order. An existing exact pending row is idempotent. An existing terminal operation must have either its exact completed dispatch or its legacy marker; pending-plus-terminal and unmarked terminal-without-dispatch are corruption. If no row exists, insert `operation_dispatches(state='pending')`. Although `IMMEDIATE` serializes writers, a uniqueness error still performs an exact reread and accepts only a pending row whose project, actor, kind, schema, hash, and canonical JSON all match byte for byte. Any mismatch is `operation_id_reused` and no data transaction starts.
+2. Run the existing immediate data transaction. Terminal applied, conflict, or rejected outcomes insert the immutable `operations` row and any outcome-appropriate `operation_changes`, then conditionally complete the dispatch in that same transaction. The completion statement matches `operation_id`, `state='pending'`, project, actor, kind, schema, hash, and canonical request JSON and must affect exactly one row. Zero rows is corruption and rolls back the operation, journals, revision rows, and all segment changes. A database error also rolls back the data transaction and leaves the exact pending request.
 3. Return the canonical outcome. After the store has validated and reconciled it, call `acknowledge_batch_operation`. Acknowledgement sets `acknowledged_at`; it does not delete operation history or remove exact undo availability. Repeated acknowledgement is idempotent.
 4. A transport failure never acknowledges. `settleEditorWrites` continues to refuse handoff while an in-memory uncertain request has not been reconciled. A process restart uses the ledger instead of frontend memory.
+
+Acknowledgement opens a transaction, loads a `completed` dispatch by operation/project/actor, and strictly revalidates its kind, schema, request JSON, checksum, terminal operation outcome, and outcome-specific history before changing the ledger. An `Applied` receipt must match every history row and complete before/after snapshot; `Conflict` and `Rejected` must have no change rows. It then runs an exact conditional update with `acknowledged_at = COALESCE(acknowledged_at, ?)` and requires exactly one matching completed row. A repeated acknowledgement returns the first stored timestamp. Pending, missing-terminal, corrupt, unknown-kind, and legacy-only operations cannot be acknowledged.
 
 Add repository methods in `crates/housecat-core/src/db/operation_repo.rs` to stage/verify a dispatch, mark it completed within the terminal transaction, acknowledge it with project-and-actor checks, list unacknowledged dispatches in `(created_at, operation_id)` order, and enumerate the latest propagation/undo history. All stored JSON and hashes use the same strict canonical verification as operation replay. Corrupt or mismatched dispatch/operation pairs are hard errors, never silently skipped.
 
@@ -238,6 +255,13 @@ pub enum RecoverableBatchOperation {
         operation_id: OperationId,
         request: RecoverableBatchRequest,
         outcome: ApplyOutcome<BatchEditReceipt>,
+    },
+    /// A durable unacknowledged record owned by a newer application version.
+    /// It is surfaced for upgrade/error handling and is never auto-replayed.
+    Unsupported {
+        operation_id: OperationId,
+        kind: String,
+        request_schema: u32,
     },
 }
 
@@ -271,19 +295,79 @@ pub enum RecoveredUndoState {
     Conflicted { entity_ids: Vec<Uuid> },
     Undone { undo_operation_id: OperationId },
 }
+
+pub struct ResumeBatchOperationRequest {
+    pub operation_id: OperationId,
+    pub project_id: Uuid,
+    pub actor_id: ActorId,
+}
 ```
 
-`discover_batch_recovery` runs in one read transaction. It filters by the injected actor and declared project, strictly decodes every returned request/outcome, validates checksums and journals, and never rebuilds a receipt from current segments. Current rows are consulted only to derive/verify composite file identity and `Ready` versus `Conflicted`. A legacy project-wide direct request did not store target file IDs; discovery derives them only when the target still exists and otherwise returns `file_id=None` with a conflict. `latest_propagation` is the newest applied direct or grid propagation in the project; it does not fall back to an older propagation after a newer one was successfully undone. A successfully applied undo yields `Undone`.
+`discover_batch_recovery` runs in one read transaction. It filters by the injected actor and declared project, strictly decodes every returned request/outcome, validates checksums and journals, and never rebuilds a receipt from current segments. Its batch auto-recovery whitelist is exactly `edit_segment_batch` schema 1, `edit_segment_grid_batch` schema 1, and `undo_segment_batch` schema 1. It chooses the exact decoder from kind and schema before parsing JSON. An unacknowledged unknown kind or schema is returned as `Unsupported`, keeps mutation authority closed, and is never decoded by structural resemblance, replayed, or acknowledged as a batch operation. Future operation kinds require their own recovery handler and authority contract.
 
-Desktop commands are `discover_batch_recovery` and `acknowledge_batch_operation`; request structs omit actor and the adapter injects `desktop:local`. The discovery response adapter removes actor fields from nested requests before serialization. Browser calls explicitly report durable batch recovery unavailable.
+Current rows are consulted only to derive/verify composite file identity and `Ready` versus `Conflicted`. A legacy project-wide direct request did not store target file IDs; discovery derives them only when the target still exists and otherwise returns `file_id=None` with a conflict. `latest_propagation` is the newest applied direct or grid propagation in the project; it does not fall back to an older propagation after a newer one was successfully undone. A successfully applied undo yields `Undone`. Before decoding an undo request, recovery and `undo_segment_batch` first match the original terminal operation kind and schema, then invoke that kind's exact request/history verifier; the existing direct schema-1 decoder is not reused for grid JSON.
 
-On desktop project open, after project rows are loaded but before editable native authority is released, the editor store performs recovery for the captured project session:
+Core pending replay is `resume_batch_operation(ResumeBatchOperationRequest)`. It reloads the immutable dispatch request by operation ID, project, and actor and dispatches only through the three-kind whitelist. The desktop never supplies a replacement request body for recovery. Desktop commands are `discover_batch_recovery`, `resume_batch_operation`, and `acknowledge_batch_operation`; request structs omit actor and the adapter injects `desktop:local`. The discovery response adapter removes actor fields from nested requests before serialization. Browser calls explicitly report durable batch recovery unavailable.
 
-1. Process unacknowledged records oldest first. Retry a `Pending` record with its exact stored request and operation ID. Reconcile a `Completed` record from its stored canonical outcome. Never infer replacement donors or targets from the reloaded grid.
+### Native ownership gate
+
+The current pinned host dependency cannot authorize any mutating recovery command: its `HostState` and `Registry` are private, and its only IPC entry point is the host `exchange` command. Therefore the first schema/core recovery slice exposes desktop discovery only. It may display that an exact pending request exists, but `nativeWorkspace` keeps `recovering=true`, `canEditEditor`/`canSaveEditor` false, and does not call resume or acknowledge. A renderer `ownedPanelIds` check alone cannot release this gate.
+
+Automatic recovery requires a separately accepted upstream `tools-frontend-host-tauri` change. Freeze this public Rust interface at the dependency boundary (names may follow upstream conventions, semantics may not weaken):
+
+```rust
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowHostBinding {
+    pub app_id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub window_id: String,
+    pub generation: u32,
+}
+
+pub fn with_owned_panel<R: tauri::Runtime, T>(
+    window: &tauri::WebviewWindow<R>,
+    binding: &WindowHostBinding,
+    panel_id: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String>;
+```
+
+The plugin performs the check against its private live registry, not against renderer state. It requires the invoking Tauri `window.label()` and current registry record to match all binding fields, requires `app_id == "housecat"`, requires the exact project, requires `housecat.workspace` in the record's owned panels, and rejects a pending transfer touching that panel. It holds the registry lock/lease across `operation`, so detach, return, session end, and window-destroy cleanup cannot transfer ownership while the database mutation runs. The closure must not invoke host exchange. This can be implemented inside the plugin without exposing `HostState` or `Registry`.
+
+After that dependency is pinned, each HouseCat mutating batch command receives Tauri's injected `WebviewWindow` plus a desktop-only `WindowHostBinding`, moves both into `spawn_blocking`, and invokes the core service only inside `with_owned_panel(..., "housecat.workspace", ...)`. The binding is stripped before constructing core requests; `desktop:local` remains the core actor. Apply, grid apply, undo, pending resume, and acknowledgement all use the gate. Discovery is read-only, but it also verifies the same current binding before returning project history so a stale/foreign window cannot inspect and reconcile another host's records. The existing renderer `canEditEditor`/`canSaveEditor` checks remain responsive UX guards and are rechecked before IPC; they do not replace the native check.
+
+`src/lib/nativeWorkspace.ts` derives the wire binding only from the current `WindowHostSession.identity`, never from route parameters or project-store state:
+
+```ts
+type NativeWindowHostBinding = {
+  app_id: string;
+  project_id: string;
+  session_id: string;
+  window_id: string;
+  generation: number;
+};
+
+interface NativeWorkspaceDomain {
+  // Existing members omitted.
+  recoverBatchOperations(
+    projectId: string,
+    binding: NativeWindowHostBinding,
+    current: () => boolean,
+  ): Promise<void>;
+}
+```
+
+`createNativeWorkspace` adds a separate `recovered` flag. `connected`, `canEdit`, and `canSave` require it. Binding change, ownership loss, project transition, retry bootstrap, and disposal clear it. `hydrateSelection` still loads committed rows without edit authority. Only after `coordinator.acknowledgeReady()` has completed and the same `boundHost` owns `housecat.workspace` does the workspace call `recoverBatchOperations(host.identity.projectId, bindingFrom(host.identity), current)`. Success for all known records sets `recovered=true`; failure or `Unsupported` leaves it false and publishes an actionable recovery/upgrade error. Every await checks the captured host object, session/generation, project session token, and live ownership before state publication. This registration order gives the native plugin a current accepted owner while keeping application edit/save authority closed until recovery settles.
+
+On desktop project open, after the host session is bound, `housecat.workspace` ownership is accepted, and project rows are loaded, but while the store's explicit `recovering` flag still denies editable authority, the editor store performs recovery for the captured project session:
+
+1. Process unacknowledged records oldest first. Resume a `Pending` record by ID; the core reloads its exact stored request and operation ID. Reconcile a `Completed` record from its stored canonical outcome. Never infer replacement donors or targets from the reloaded grid.
 2. Acknowledge a record only after response identity and receipt validation and session-safe reconciliation. A lost acknowledgement is harmless and repeats on the next open.
 3. Loaded database rows remain the committed row authority after restart; recovery does not paste historical receipt snapshots over them. The receipt supplies operation identity, counts, target membership, and exact undo history.
 4. Publish `lastPropagation` only for the recovered latest propagation when `undo_state=Ready`, the original project session still owns the open project, and all target composite identities match. `Conflicted` produces an actionable non-destructive message and no enabled undo. `Undone` clears matching undo UI. A late discovery result cannot mutate a replacement project/session or clear its error.
-5. Keep native editing authority closed if discovery, strict decoding, or pending replay fails. The user can retry recovery; the store retains the exact recovery record. Graceful close/handoff continues to fail while an in-memory uncertain operation is unresolved. An unexpected process stop is recoverable because schema 9 already holds the exact request; a later policy allowing graceful close in this state needs separate approval.
+5. Keep native editing authority closed if host verification, discovery, strict decoding, pending replay, or acknowledgement fails. The user can retry recovery after the same current owner is reverified; the store retains the exact recovery record. Graceful close/handoff continues to fail while an in-memory uncertain operation is unresolved. An unexpected process stop is recoverable because schema 9 already holds the exact request; a later policy allowing graceful close in this state needs separate approval.
 
 Normal acknowledged propagation is still returned as `latest_propagation` after restart, so exact undo is durable beyond the toast lifetime. `acknowledged_at` records response reconciliation; it does not mean the propagation is no longer undoable.
 
@@ -318,14 +402,22 @@ Preserve pre-fix evidence before implementation.
 | Whole undo conflict | Edit any original receipt target after grid apply | Undo conflicts as a whole and restores none. |
 | SQL failure | Trigger failure on the second group's update and separately on a later history insert | No segment or terminal operation row commits; exact dispatch remains pending for retry. |
 | Exact replay | Retry same ID/request, then same ID with reordered groups or changed donor/target | Same request returns byte-equivalent canonical public outcome; changed request returns `operation_id_reused`. |
+| Concurrent stage | Two connections stage the same ID concurrently, once identically and once with different canonical JSON | `IMMEDIATE` serialization plus exact reread yields one pending row; identical request is idempotent and mismatch rejects. No terminal or segment write occurs during staging. |
+| Conditional completion | Delete/change the pending row or alter any canonical field immediately before terminal completion | The matching update affects zero rows and the entire data transaction rolls back, including targets, `operations`, changes, and revision rows. Pending-plus-terminal cannot be promoted during discovery. |
 | Crash before apply | Stage request, close database before data transaction, reopen and discover | `Pending` returns exact canonical request and ID; retry applies once. |
 | Lost applied response | Apply successfully but drop adapter response before acknowledgement, close/reopen | `Completed` returns the exact stored receipt; loaded rows match DB; acknowledgement is idempotent. |
+| Strict acknowledgement | Ack a pending row; corrupt terminal metadata/outcome/history; ack a valid completed row twice with distinct clocks | Pending/corrupt cases reject. Valid repeat preserves and returns the first `acknowledged_at`; it never rewrites it. |
 | Lost undo response | Undo successfully but drop response, close/reopen | Recovery reports the original as `Undone`; UI does not re-enable it; restored rows remain exact. |
 | Normal restart undo | Apply, reconcile and acknowledge, close/reopen | Latest propagation is still `Ready` and can be undone by its original ID. |
 | Recovery corruption | Alter dispatch hash/JSON/state, terminal metadata/outcome, or journal row | Discovery fails closed with zero writes and no reconstructed receipt. |
+| Pre-v9 compatibility | Migrate a v8 database containing direct applied/conflict/rejected operations | Every old ID is marked legacy; valid terminal replay/latest/undo still work, but none is pending or acknowledgeable. |
+| Post-v9 missing dispatch | Delete the dispatch for a new known batch operation without adding a legacy marker | Replay, discovery, acknowledgement, and undo fail as corruption; the operation is not treated as pre-v9. |
+| Overstamped v9 repair | Open a v9-stamped fixture with no dispatch installation singleton, and another valid v9 fixture with only the recovery index missing | The first is backed up, repairs transactionally, snapshots existing operation IDs as legacy, and writes the singleton; the second recreates only the index. Malformed or ambiguous states fail admission. Reopen is idempotent. |
+| Unknown future kind | Seed an unacknowledged dispatch with an unknown kind or known kind/new schema | Discovery returns `Unsupported`; no structural decode, replay, acknowledgement, or batch publication occurs and edit authority stays closed. |
 | Actor/project isolation | Seed other actor and project operations | Desktop discovery returns only `desktop:local` records for the declared project. |
 | Queue ordering | Pending donor save -> grid batch -> later target save | Grid request uses only acknowledged predecessor revisions/targets; later save starts after the one shared barrier and wins publication. |
-| Authority/session loss | Revoke native authority or replace project before dispatch/response/discovery | No unauthorized dispatch; no stale row/error/undo publication into the replacement session. |
+| Native owner/session loss | Forge a renderer binding; invoke from another Tauri window; begin a panel transfer before or during resume; replace project before response | The plugin denies stale/foreign/non-owner bindings, serializes transfer against an active mutation lease, and no stale row/error/undo publication reaches the replacement session. A renderer-only `ownedPanelIds` assertion cannot make this pass. |
+| Discovery-only fallback | Run against the current pinned host plugin with a durable pending dispatch | The exact record is shown, resume/ack are unavailable, `recovering` keeps edit/save authority closed, and no database mutation occurs. |
 | Draft during await | Edit a selected target draft while grid response is pending | Canonical row and revision advance from receipt; live draft text and dirty state remain. |
 | Browser | Call grid apply or recovery without Tauri | Explicit durable-operation-unavailable result and zero speculative publication. |
 
@@ -335,14 +427,15 @@ The full restart tests must close every `Database` handle before reopening the f
 
 Each slice needs a committed L00 packet pinned to the then-current integration SHA.
 
-1. **L02-04A — schema-9 dispatch ledger and repository lifecycle.** Own `db/schema.rs`, `db/migrations.rs`, and `db/operation_repo.rs` plus migration/repository tests. Add the table, strict stage/complete/ack/list operations, upgrade and compatibility fingerprints, rollback fixture, and pre-v9 open fixture. No frontend changes.
-2. **L02-04B — atomic grid core and generalized exact undo.** Own `models/batch_operation.rs`, `services/batch_edit.rs`, their module exports, and core tests. Add the grid request, one-transaction service, dispatch lifecycle for direct/grid/undo, and strict undo/replay support for both original kinds. Do not add adapters yet.
-3. **L02-04C — desktop and TypeScript wire.** Own `src-tauri/src/commands/batch_edit.rs`, `src/types/batchOperation.ts`, `src/lib/batchEditApi.ts`, their tests, and a shared wire fixture. Add grid apply, recovery, and acknowledgement adapters with injected actor. Root owns `commands/mod.rs` and `main.rs` registration.
-4. **L02-04D — grid store migration.** Own `src/stores/editorStore.ts` and `.test.ts`. Replace per-target `batchPropagate` with one grouped durable request, receipt publication, shared pending authority, and common exact undo record. Preserve current direct propagation behavior and the accepted L02-03 adversarial suite.
-5. **L02-04E — project-open recovery and visible undo.** Core discovery must already be accepted. Wire session-owned recovery before native editing authority is released. L02 owns store/API recovery state; L11 owns `SegmentGrid.tsx` toast/action text and host focus/authority integration; root supplies cross-owner registration glue. Prove a real close/reopen recovery and exact undo.
-6. **L02-04F — cross-adapter publication, if separately authorized.** Reuse the same core request and actor policy in headless CLI/MCP. Do not claim cross-adapter parity from desktop tests alone.
+1. **L02-04A — schema-9 ledger and compatibility boundary.** L00 owns the reserved `SCHEMA_VERSION = 9` and `db/schema.rs`/`db/migrations.rs` patch; L02 owns `db/operation_repo.rs` after that pin. Add dispatch, legacy-marker, and installation-meta tables, the index, legacy snapshot, exact compatibility classifier/repair, serialized stage, conditional completion, strict acknowledgement, and repository tests. Freeze the v9 migration before another lane can claim version 9. No frontend changes.
+2. **L02-04B — atomic grid core and generalized exact undo.** Own `models/batch_operation.rs`, `services/batch_edit.rs`, their module exports, and core tests. Add the separate grid kind/request, one flattened transaction, dispatch lifecycle for direct/grid/undo, kind-first schema-1 verification, and exact undo support for both original kinds. Do not add adapters yet.
+3. **L02-04C — grid wire plus read-only discovery.** Own `src-tauri/src/commands/batch_edit.rs`, `src/types/batchOperation.ts`, `src/lib/batchEditApi.ts`, their tests, and a shared wire fixture. Add grid apply and recovery types, but register only grid apply and read-only discovery while the pinned host has no server-side ownership verifier. Discovery reports pending/completed/unsupported state; it does not resume or acknowledge. Root owns `commands/mod.rs` and `main.rs` registration.
+4. **L02-04D — atomic grid store migration.** Own `src/stores/editorStore.ts` and `.test.ts`. Replace per-target `batchPropagate` with one grouped durable request, receipt publication, shared pending authority, and common exact undo record. Preserve current direct propagation behavior and the accepted L02-03 adversarial suite. This slice does not claim restart replay.
+5. **L02-04E — upstream native mutation lease.** Update `tools-frontend-host-tauri` first, independently, with `WindowHostBinding` and `with_owned_panel`, including real two-window, pending-transfer, stale-session, and lock-duration tests. Pin the accepted dependency revision in `src-tauri/Cargo.toml`. Then retrofit every HouseCat batch mutation adapter to receive `WebviewWindow` and use the lease. Do not substitute a renderer callback or a HouseCat-owned duplicate registry.
+6. **L02-04F — authoritative restart resume and acknowledgement.** Add core `resume_batch_operation`, native-gated resume/ack commands, and store recovery after a current owner is registered but before `recovering` releases edit/save authority. L02 owns core/store/API recovery state; L11 owns host lifecycle/UI integration; root supplies central registrations. Prove real close/reopen pending replay, completed reconciliation, first-ack preservation, unknown-kind refusal, and exact undo. The discovery-only fallback remains the behavior until slice E is pinned.
+7. **L02-04G — cross-adapter publication, if separately authorized.** Reuse the same core request with an adapter-specific authoritative actor/scope policy in headless CLI/MCP. Unknown future repository operations require their own replay contract. Do not claim cross-adapter parity from desktop tests alone.
 
-Do not combine slices 1 and 4 or 2 and 5: the durable store must exist before callers rely on restart recovery, and the core transaction must pass independently before the frontend stops using the legacy loop.
+Do not combine slices 1 and 4, 2 and 6, or 5 and 6: the durable ledger must exist before callers rely on restart recovery, the grid transaction must pass independently before the frontend stops using the legacy loop, and native ownership must be accepted upstream before any pending operation can replay on project open.
 
 ## Verification commands for implementation packets
 
@@ -362,9 +455,9 @@ Record nonzero selected-test counts and exact exit codes. The native restart acc
 ## Ownership and stop conditions
 
 - L02 owns the core batch/recovery services, operation repository changes, batch API/types, and editor-store behavior described above.
-- L00 owns the schema-version and central module/command registration patches and freezes operation kinds, request schemas, rejection codes, and migration order.
-- L11 owns `SegmentGrid.tsx` presentation and native authority/focus integration.
+- L00 owns the reserved schema-9 patch and central module/command registrations and freezes operation kinds, request schemas, rejection codes, and migration order.
+- The shared-host owner owns the `tools-frontend-host-tauri` registry lease API; HouseCat pins the accepted revision. L11 owns `SegmentGrid.tsx` presentation and host lifecycle integration.
 - L15 owns independent integrity acceptance.
 - No new dependency is required. Use existing serde, rusqlite, SHA-256, UUID, and operation-envelope machinery.
 
-Stop and return to L00 if the chosen source normalizer changes, target overwrite policy changes, another lane changes schema 9, operation history gains a different delivery ledger, or native authority cannot remain closed through project-open recovery. Do not weaken the aggregate into separate donor transactions, infer a replacement request after restart, accept caller actor identity, reconstruct receipts from live rows, or claim the lane complete without the real restart oracle.
+Stop and return to L00 if the chosen source normalizer changes, target overwrite policy changes, another lane changes schema 9, operation history gains a different delivery ledger, or native authority cannot remain closed through project-open recovery. Keep the discovery-only fallback if the upstream lease is unavailable. Do not weaken the aggregate into separate donor transactions, infer a replacement request after restart, accept caller actor identity, treat actor injection as authorization, reconstruct receipts from live rows, auto-replay an unknown kind/schema, or claim the lane complete without the real restart oracle.
