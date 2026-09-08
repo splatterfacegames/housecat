@@ -24,6 +24,8 @@ CRITICAL_MATRICES={
  'PH-E03':dict(os=OS,variation_setup=['Tab','Enter','Esc'],applicability_id=EDITORS),
  'PH-E05':dict(os=OS,variation_setup=['popup-open','popup-closed'],applicability_id=EDITORS),
  'PH-R04':dict(adapter=ROUTES,variation_setup=['immediate-undo','restart-undo','later-edit-conflict'],applicability_id=EDITORS),
+ 'PH-R06':dict(variation_setup=['off','propagate-only','propagate-confirm','propagate-lock','propagate-confirm-lock','plural-exclusion'],applicability_id=EDITORS),
+ 'PH-T04':dict(adapter=ROUTES,variation_setup=['TM-only','non-translatable-only','MT-only','mixed-priority'],applicability_id=EDITORS),
  'PH-T01':dict(adapter=ROUTES,variation_setup=['A-B / middle','B-A / middle','A-B / first','B-A / first','A-B / last','B-A / last'],applicability_id=EDITORS),
  'PH-T05':dict(corpus_size=SIZES,adapter=ROUTES),
  'PH-T06':dict(adapter=ROUTES+['shared-service','MXLIFF-handback'],variation_setup=['master-restricted / absent','master-restricted / existing','client-restricted / absent','client-restricted / existing','project-allowed / absent','project-allowed / existing']),
@@ -156,6 +158,22 @@ def check(gates,cases,mapping,profiles,lock):
         text=by.get(gid,{}).get('observable_oracle','')+by.get(gid,{}).get('fixture_setup','')
         for phrase in phrases:need(phrase in text,gid+' lost semantic safeguard '+phrase)
     need('20%' not in by.get('PH-M-interoperability',{}).get('match_criterion',''),'handoff match incorrectly requires gain')
+    # Independent semantic guards for the reviewer-found counterexamples.
+    safeguards={
+      'PH-T04':{'fixture_setup':['TU-C source=Close valve target=弁を閉鎖する','Close valve→弁を閉じる','TM exact > non-translatable copy > MT fallback'],
+                'observable_oracle':['S2=弁を閉鎖する from TU-C','requests exactly2 for [S2,S6]','requests exactly1 for [S6]','replay adds zero requests/revisions']},
+      'PH-R06':{'fixture_setup':['one source=Yes.','other source=Yes.','K singular source=Yes.','same language/context/voice as A'],
+                'observable_oracle':['K=はい confirmed locked','J one=一個 and other=複数','revisions1 with zero propagation receipts']},
+      'PH-M-retrieval':{'fixture_setup':['Override exactly five existing IDs within N (never append)','U(N-4) source=Open target=開く','U(N-3) source=Open target=おう','U(N-2) source=Open target=後期の開店','U(N-1) source=Open target=開店'],
+                'action':['Q05 Close expects U(N)','i=10..44','i=50..79','i=80..108','Q100 Please Open the shop.','No query asks for overwritten Item N-1','Bootstrap paired independent query IDs within family','Average repeats within each query','latency blocks never supply quality uncertainty']},
+      'PH-M-linguistic':{'exceed_criterion':['typed exact AI post-edit-time cases exceeded','post-edit time improves>=20%','A cost-only AI win cannot satisfy this ceiling']},
+      'PH-M-ai':{'exceed_criterion':['post-edit-time cases exceed only when post-edit time improves>=20%','inference-cost case or cost-only win cannot substantiate an exceeded post-edit-time prerequisite']},
+    }
+    for gid,fields_needed in safeguards.items():
+        for field,phrases in fields_needed.items():
+            for phrase in phrases:need(phrase in by.get(gid,{}).get(field,''),gid+' missing reviewed semantic control '+phrase)
+    retrieval_action=by.get('PH-M-retrieval',{}).get('action','')
+    need('bootstrap blocks' not in retrieval_action and 'median paired block-p95 ratios' not in retrieval_action,'retrieval quality uses latency sampling units')
     edge_by={};graph={};fields={'for_state','branch','gate_id','required_state','case_ids'}
     for g in gates:
         gid=g['gate_id']
@@ -183,6 +201,8 @@ def check(gates,cases,mapping,profiles,lock):
             if dep!='none':need(has(gid,dep,selected=[c['case_id'] for c in cases if c['gate_id']==dep]),gid+' untyped/incomplete dependency '+dep)
         if g['gate_kind']=='metric':need(has(gid,gid,state='exceeded',selected=[c['case_id'] for c in cases if c['gate_id']==gid]),gid+' exceed bypasses own matched state')
     for row in CROSS:need(has(*row),row[0]+' missing required typed cross edge')
+    post_edit=[c['case_id'] for c in cases if c['gate_id']=='PH-M-ai' and c['measurement']=='post-edit-time']
+    need(len(post_edit)==4 and has('PH-M-linguistic','PH-M-ai','exceeded','exceeded','ceiling',post_edit),'linguistic ceiling lacks exact post-edit evidence; cost-only gain is insufficient')
     for consumer,subset,branch in [('PH-M-resource-fidelity',{'PH-T05'},'always'),('PH-M-retrieval',{'PH-T01','PH-T02'},'ceiling')]:
         selected=[c['case_id'] for c in cases if c['gate_id']=='PH-M-task-time' and c['source_gate_id'] in subset]
         need(bool(selected) and has(consumer,'PH-M-task-time','exceeded','exceeded',branch,selected),consumer+' wrong exact timed prerequisite subset')
@@ -222,6 +242,21 @@ def main():
         reject('exact undo weakened',lambda x:gate(x,'PH-R04').update(observable_oracle='Clear target on undo.'))
         reject('first boundary ambiguity accepted',lambda x:gate(x,'PH-T01').update(observable_oracle='Boundary may be ambiguous and pass.'))
         reject('plural exclusion missing',lambda x:gate(x,'PH-R06').update(observable_oracle='Ordinary repeats propagate.'))
+        reject('TM candidate absent',lambda x:gate(x,'PH-T04').update(fixture_setup=gate(x,'PH-T04')['fixture_setup'].replace('TU-C source=Close valve target=弁を閉鎖する','No TM candidate')))
+        reject('mixed precedence unspecified',lambda x:gate(x,'PH-T04').update(fixture_setup=gate(x,'PH-T04')['fixture_setup'].replace('TM exact > non-translatable copy > MT fallback','choose any source order')))
+        reject('mixed pretranslation requests MT despite TM hit',lambda x:gate(x,'PH-T04').update(observable_oracle=gate(x,'PH-T04')['observable_oracle'].replace('requests exactly1 for [S6]','requests exactly2 for [S2,S6]')))
+        reject('plural source does not repeat donor',lambda x:gate(x,'PH-R06').update(fixture_setup=gate(x,'PH-R06')['fixture_setup'].replace('one source=Yes.','one source=One item')))
+        reject('plural exclusion lacks positive singular control',lambda x:gate(x,'PH-R06').update(fixture_setup=gate(x,'PH-R06')['fixture_setup'].replace('K singular source=Yes.','K singular source=Different')))
+        reject('Door retrieval unit absent',lambda x:gate(x,'PH-M-retrieval').update(fixture_setup=gate(x,'PH-M-retrieval')['fixture_setup'].replace('U(N-4) source=Open target=開く','U(N-4) source=Unrelated target=別')))
+        reject('wrong-voice retrieval unit absent',lambda x:gate(x,'PH-M-retrieval').update(fixture_setup=gate(x,'PH-M-retrieval')['fixture_setup'].replace('U(N-3) source=Open target=おう','U(N-3) source=Unrelated target=別')))
+        def revised_protocol(x,gid,field,before,after):
+            g=gate(x,gid);g[field]=g[field].replace(before,after);x[4]['metric_protocols'][gid][field]=g[field]
+            if field in ['match_criterion','exceed_criterion']:g['observable_oracle']='MATCH: '+g['match_criterion']+' EXCEED: '+g['exceed_criterion']
+        reject('overwritten Item N-1 queried despite updated lock',lambda x:revised_protocol(x,'PH-M-retrieval','action','Q100 Please Open the shop.','Q100 Please check Item N-1.'))
+        reject('latency blocks substituted for query bootstrap despite updated lock',lambda x:revised_protocol(x,'PH-M-retrieval','action','Bootstrap paired independent query IDs within family','Bootstrap latency blocks within family'))
+        reject('cost-only AI success substitutes for post-edit threshold despite updated lock',lambda x:revised_protocol(x,'PH-M-ai','exceed_criterion','post-edit-time cases exceed only when post-edit time improves>=20%','post-edit-time cases exceed when time or cost improves>=20%'))
+        reject('linguistic ceiling selects inference cost cases',lambda x:change_edge(x,'PH-M-linguistic','PH-M-ai',lambda es,e:e.update(case_ids=[c['case_id'] for c in x[1] if c['gate_id']=='PH-M-ai' and c['measurement']=='inference-cost'])))
+        reject('linguistic ceiling admits all AI cases',lambda x:change_edge(x,'PH-M-linguistic','PH-M-ai',lambda es,e:e.update(case_ids=[c['case_id'] for c in x[1] if c['gate_id']=='PH-M-ai'])))
         # Check every actual critical matrix observation, not only one example.
         for c in data[1]:
             if c['gate_id'] in CRITICAL_MATRICES:
