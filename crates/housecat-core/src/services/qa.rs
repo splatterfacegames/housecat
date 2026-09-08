@@ -137,6 +137,7 @@ where
         terminology_enabled,
     };
     sql(tx.commit())?;
+    drop(conn);
     prepare_owned(loaded)
 }
 
@@ -176,6 +177,7 @@ where
         terminology_enabled,
     };
     sql(tx.commit())?;
+    drop(conn);
     prepare_owned(loaded)
 }
 
@@ -779,8 +781,11 @@ where
         .map_err(|error| corrupt(entity, format!("invalid {column}: {error}")))
 }
 
-fn corrupt(entity: &'static str, detail: String) -> QaServiceError {
-    QaServiceError::CorruptStoredData { entity, detail }
+fn corrupt(entity: &'static str, detail: impl Into<String>) -> QaServiceError {
+    QaServiceError::CorruptStoredData {
+        entity,
+        detail: detail.into(),
+    }
 }
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, QaServiceError> {
