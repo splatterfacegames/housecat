@@ -4,6 +4,33 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Persistent undo and recovery implementation follow-ups
+
+Native evidence in `2026-09-08-native-grid-ownership.md` now includes ordinary
+detach/return with preserved rows. It does not verify adversarial late-owner
+rejection or restart recovery. Fixture executable/process details are in that
+report; the executable predates the latest store return-contract change.
+
+L11-05 (`e16873e`) assigns persistent grid Undo and uncertain-undo Retry controls
+plus a domain helper for root's command-palette registration. Root `bf43d63`
+returns the already validated terminal undo response to callers, including an
+older retained undo whose completion leaves newer disjoint history untouched.
+Undefined still does not prove success. Existing conflict/uncertainty/older-retry
+tests now assert this distinction; execution and independent review are pending.
+The UI worker owns the frontend lease and is consuming this additive contract.
+
+F2 recovery proposal `48e4da1` remains unfrozen while correcting three design
+gaps: final discovery must account for newly arriving dispatches; canonical
+historical requests that legitimately produce business rejections must remain
+recoverable; and exact matched in-memory pending records need terminal
+reconciliation, including already acknowledged older IDs absent from discovery.
+
+Backup proposal correction `ce95da2` (`f4e1e1d`) passed independent design review.
+L06-04A (`c2d2fd0`) now authorizes its source-only DOCX graph implementation;
+target movement, persistence, schema/archive allocation and native DOCX delivery
+remain required. Metrics crosswalk `9e9fe6c` is undergoing independent semantic
+review before adoption. No competitive success or complete denominator is claimed.
+
 ## Ownership review corrections integrated and independently accepted
 
 Correction `45160ef` is integrated as `4a8cd5c`. Direct and undo retries now
