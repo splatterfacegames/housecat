@@ -190,6 +190,9 @@ pub fn import_tmx(
     path: &Path,
     progress: Option<&dyn Fn(ImportProgress)>,
 ) -> Result<usize, TmxIoError> {
+    let repo = TmRepository::new(db);
+    repo.get_tm(&tm_id)?.ok_or(TmxIoError::TmNotFound)?;
+
     report(
         progress,
         ImportProgress {
@@ -243,8 +246,6 @@ pub fn import_tmx(
             message: "Inserting into database...".to_string(),
         },
     );
-
-    let repo = TmRepository::new(db);
 
     // One transaction for the entire parsed import: validation or a late
     // insertion failure must not leave a seemingly successful partial memory.
@@ -415,6 +416,23 @@ mod tests {
             .unwrap()
             .1
             .is_empty());
+    }
+
+    #[test]
+    fn empty_import_rejects_a_missing_destination_memory() {
+        let db = Database::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("empty.tmx");
+        std::fs::write(
+            &input,
+            r#"<tmx version="1.4"><header srclang="en"/><body></body></tmx>"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            import_tmx(&db, Uuid::new_v4(), &input, None),
+            Err(TmxIoError::TmNotFound)
+        ));
     }
 
     #[test]
