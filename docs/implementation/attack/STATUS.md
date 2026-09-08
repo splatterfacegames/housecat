@@ -4,6 +4,26 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Integration update: grid authority and three rival protocols
+
+L02-04C's original panel literal was incorrect: product registration and native
+ownership use housecat.workspace. Contract1de5da6 corrects the lease and requires
+native owner success/post-transfer rejection with the actual product panel.
+The worker has been notified; grid wire and UI migration are not yet accepted.
+The existing upstream WindowHostBinding/with_owned_panel API meets this need;
+no additional shared-library gap has been identified in this adapter slice.
+
+Independent reviewers accepted Trados c227cf7, Wordfast17e95f4 and Weblate a253544
+for protocol authoring only. Integrated source series: Trados1c3b102/6fd6ce8,
+Wordfast7e9c761/e1905e4 and Weblate47451b8/676ccda/1532b1a. Root42290 and33072
+completed successfully: Trados780 cases/392 rejected mutations, Wordfast823
+cohorts/306 rejected mutations. Logs trados-integrated-validation.json and
+wordfast-integrated-validation.json are retained under B:\housecat\artifacts\attack.
+Weblate root35785 completed successfully:3487 cohorts/549 rejected mutations
+and17 policy checks; retained log weblate-integrated-validation.json. All comparative observations remain
+unassessed. Independent reviews of OmegaT, Transit, Swordfish and Smartcat have
+been dispatched to different authors; source scope and acceptance thresholds
+remain mandatory.
 ## Latest integration: repository QA and report visibility
 
 Schema9 and grid/recovery series are now integrated together as32bd6c6,
