@@ -2526,6 +2526,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_empty_tmx_rejects_an_unknown_destination() {
+        let dir = TempDir::new("tmx-empty-unknown");
+        let mcp = tmx_server();
+        let input = dir.path().join("empty.tmx");
+        std::fs::write(
+            &input,
+            r#"<tmx version="1.4"><header srclang="en"/><body></body></tmx>"#,
+        )
+        .expect("write empty TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(Uuid::new_v4(), "file_path", &input),
+            )
+            .await
+            .is_err(),
+            "an empty import must not hide an unknown destination"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_truncated_tmx_after_complete_unit_preserves_destination() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TranslationUnit};
+
+        let dir = TempDir::new("tmx-truncated-import");
+        let mcp = tmx_server();
+        let destination = create_memory(&mcp, "Truncated destination", false);
+        let original = TranslationUnit::new(
+            destination.id,
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            "existing source".to_owned(),
+            "existing target".to_owned(),
+        );
+        let repo = TmRepository::new(&mcp.rt.db);
+        repo.add_tu(&original).expect("seed destination");
+
+        let truncated = dir.path().join("truncated.tmx");
+        std::fs::write(
+            &truncated,
+            r#"<tmx version="1.4"><header srclang="en"/><body>
+              <tu><tuv xml:lang="en"><seg>complete source</seg></tuv><tuv xml:lang="ja"><seg>complete target</seg></tuv></tu>"#,
+        )
+        .expect("write truncated TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(destination.id, "file_path", &truncated),
+            )
+            .await
+            .is_err(),
+            "truncated import must be an MCP error"
+        );
+        let (tm, units) = repo
+            .export_snapshot(&destination.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert_eq!(tm.entry_count, 1);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, original.id);
+        assert_eq!(units[0].source, "existing source");
+        assert_eq!(units[0].target, "existing target");
+    }
+
+    #[tokio::test]
     async fn mcp_malformed_tmx_import_is_atomic() {
         use housecat_core::db::TmRepository;
         use housecat_core::models::{LanguageCode, TranslationUnit};
