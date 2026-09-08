@@ -19,6 +19,10 @@
     "frontend": "the adapter derives half-open UTF-16 code-unit offsets from native byte spans before String.slice or DOM selection",
     "normalisation": "Unicode NFC plus case folding is used only to compare; every emitted span addresses original input"
   },
+  "case_input_contract": {
+    "scope": "Each case explicitly selects source_locale, target_locale, and active_entry_ids. The recognizer receives only those active approved entries; expected hits never determine the snapshot.",
+    "target_expectations": "Every case declares the pure recognizer target hits. An empty array asserts that no target form is returned, including when source activation is absent."
+  },
   "case_inputs": {
     "canonical-preferred":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
     "source-synonym-preferred":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
