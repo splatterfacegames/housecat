@@ -100,7 +100,11 @@ def gold():
 
 def wrapped(fmt, mid, message, locale):
     if fmt=='ICU-generic':return message
-    if fmt=='ARB': return json.dumps({'@@locale':locale,mid:message,'@'+mid:{'description':'keep-description'},'untouched':'KEEP'},ensure_ascii=False,sort_keys=True)
+    if fmt=='ARB':
+        # Internal fixture IDs remain stable; Flutter resource identifiers and
+        # their metadata companions use the explicit consumer-safe binding.
+        key={'nested-retain':'nestedRetain','nested-pruned':'nestedPruned'}.get(mid,mid)
+        return json.dumps({'@@locale':locale,key:message,'@'+key:{'description':'keep-description'},'untouched':'KEEP'},ensure_ascii=False,sort_keys=True)
     return json.dumps({mid:{'defaultMessage':message,'description':'keep-description'},'untouched':{'defaultMessage':'KEEP','description':'keep-untouched'}},ensure_ascii=False,sort_keys=True)
 
 def correct_implementation(gates,cases,schemas):

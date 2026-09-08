@@ -215,7 +215,11 @@ def check(gates,mapping,cases,profiles,lock,gold):
     # never evidence of a materialized file, native execution or human gold corpus.
     def wrapper(fmt,mid,message,locale):
         if fmt=='ICU-generic':return message
-        if fmt=='ARB':return json.dumps({'@@locale':locale,mid:message,'@'+mid:{'description':'keep-description'},'untouched':'KEEP'},ensure_ascii=False,sort_keys=True)
+        if fmt=='ARB':
+            # Independently pin native resource/metadata key bindings. The
+            # internal message ID must not become a hyphenated Dart member.
+            key={'nested-retain':'nestedRetain','nested-pruned':'nestedPruned'}.get(mid,mid)
+            return json.dumps({'@@locale':locale,key:message,'@'+key:{'description':'keep-description'},'untouched':'KEEP'},ensure_ascii=False,sort_keys=True)
         return json.dumps({mid:{'defaultMessage':message,'description':'keep-description'},'untouched':{'defaultMessage':'KEEP','description':'keep-untouched'}},ensure_ascii=False,sort_keys=True)
     for c in grouped['WL-Q01']:
         v=params[c['case_id']]; record=copy.deepcopy(gold['icu_qa'][v['variant']]);fmt=v['format']
@@ -355,6 +359,15 @@ def main():
             reject('altered escaped raw target '+fmt,lambda d,fmt=fmt:change_case(d,'WL-Q03',{'format':fmt,'message':'literals'},lambda v:v['oracle'].update(target=v['oracle']['target'].replace("''finished''","finished"))))
             reject('missing exact initial ICU draft '+fmt,lambda d,fmt=fmt:change_case(d,'WL-Q03',{'format':fmt,'message':'nested-retain'},lambda v:v.pop('initial_target_document')))
             reject('changed wrapped ICU output '+fmt,lambda d,fmt=fmt:change_case(d,'WL-Q03',{'format':fmt,'message':'literals'},lambda v:v.update(expected_target_document='summary of output')))
+        def invalid_arb_binding(document,mid,metadata):
+            doc=json.loads(document);key={'nested-retain':'nestedRetain','nested-pruned':'nestedPruned'}[mid]
+            prefix='@' if metadata else '';doc[prefix+mid]=doc.pop(prefix+key)
+            return json.dumps(doc,ensure_ascii=False,sort_keys=True)
+        for mid,variant in [('nested-retain','valid-nested'),('nested-pruned','valid-ja-selector-difference')]:
+            for metadata in [False,True]:
+                label=('metadata' if metadata else 'resource')+' identifier '+mid
+                reject('Q01 invalid ARB '+label,lambda d,mid=mid,variant=variant,metadata=metadata:change_case(d,'WL-Q01',{'format':'ARB','variant':variant},lambda v:v['oracle']['messages'][mid].update(target_document=invalid_arb_binding(v['oracle']['messages'][mid]['target_document'],mid,metadata))))
+                reject('Q03 invalid ARB '+label,lambda d,mid=mid,metadata=metadata:change_case(d,'WL-Q03',{'format':'ARB','message':mid},lambda v:v.update(expected_target_document=invalid_arb_binding(v['expected_target_document'],mid,metadata))))
         for name in data[5]['input_vectors']:
             for field,value in [('expected','wrong'),('caret_scalar',99),('selection_utf8',[0,0]),('undo_expected','wrong')]:
                 reject('altered native '+name+' '+field,lambda d,name=name,field=field,value=value:change_case(d,'WL-U01',{},lambda v:v['input_vectors'][name].update({field:value})))

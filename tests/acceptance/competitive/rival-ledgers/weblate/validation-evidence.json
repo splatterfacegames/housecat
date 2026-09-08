@@ -16,7 +16,7 @@
     "WL-S02"
   ],
   "successful_observations": 0,
-  "rejected_mutation_count": 541,
+  "rejected_mutation_count": 549,
   "rejected_mutations": [
     "forged source lock",
     "missing original ICU ARB suffix",
@@ -512,6 +512,14 @@
     "altered escaped raw target FormatJS",
     "missing exact initial ICU draft FormatJS",
     "changed wrapped ICU output FormatJS",
+    "Q01 invalid ARB resource identifier nested-retain",
+    "Q03 invalid ARB resource identifier nested-retain",
+    "Q01 invalid ARB metadata identifier nested-retain",
+    "Q03 invalid ARB metadata identifier nested-retain",
+    "Q01 invalid ARB resource identifier nested-pruned",
+    "Q03 invalid ARB resource identifier nested-pruned",
+    "Q01 invalid ARB metadata identifier nested-pruned",
+    "Q03 invalid ARB metadata identifier nested-pruned",
     "altered native ime expected",
     "altered native ime caret_scalar",
     "altered native ime selection_utf8",
