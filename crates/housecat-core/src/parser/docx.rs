@@ -12,11 +12,27 @@ use crate::models::FileFormat;
 #[path = "docx_preserved.rs"]
 mod preserved;
 
-pub use preserved::{
-    DocxArchiveLimits, DocxPackageMember, DocxParagraph, DocxPreservedDocument, DocxSpanEdit,
-    DocxStructureNotice, DocxTextSpan,
-};
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
+pub use preserved::{
+    author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
+    prepare_docx_export_v1, publish_docx_export_v1, render_docx_export_v1,
+    verify_docx_target_coverage_v1, CanonicalDocxTargetFragmentV1, DocxExportLease,
+    DocxStagedOutputV1, TargetState, VerifiedDocxWritePlanV1,
+    encode_docx_target_fragment_v1, project_docx_target_v1, DocxArchiveLimits,
+    CanonicalDocxTargetStateV1, DocxNamespaceDependencyV1, DocxNamespacePrefixV1,
+    DocxNamespaceUseV1, DocxPackageMember, DocxParagraph, DocxPlainTextPlacementV1,
+    DocxPreservedDocument, DocxSourceTargetNodeV1, DocxSpanEdit, DocxStructureNotice,
+    DocxTargetAnchorRoleV1, DocxTargetAnchorV1, DocxTargetAuthoringContextV1,
+    DocxTargetBoundaryIdV1, DocxTargetCapabilityV1, DocxTargetCodecLimitsV1,
+    DocxTargetContainerKindV1, DocxTargetContainerMovementV1, DocxTargetContainerParentV1,
+    DocxTargetContainerV1, TargetContentProjection, DocxTargetDraftNodeV1, DocxTargetError,
+    DocxExportReceiptV1, DocxTargetFixedLocationV1, DocxTargetFixedOccurrenceV1,
+    DocxTargetGraphDraftV1, DocxTargetIntentV1, DocxTargetMovementZoneParentV1,
+    DocxTargetMovementZoneV1, DocxTargetNodeV1, DocxTargetOpaquePlacementV1, DocxTargetOpaqueV1,
+    DocxTargetStateV1, DocxTargetTextIntervalV1, DocxTargetTextTemplateV1,
+    DocxSegmentTargetSnapshotV1, DocxTargetUnitWitnessV1, DocxTextSpan, VerifiedDocxTargetCoverageV1,
+    VerifiedDocxTargetGraphV1, VerifiedDocxTargetSkeletonSetV1, VerifiedDocxTargetSkeletonV1,
+};
 
 /// DOCX parser
 pub struct DocxParser {
@@ -148,7 +164,9 @@ impl BilingualParser for DocxParser {
                 if let Some(start) = content.find("<dc:creator>") {
                     if let Some(end) = content[start..].find("</dc:creator>") {
                         let creator = &content[start + 12..start + end];
-                        metadata.properties.insert("creator".to_string(), creator.to_string());
+                        metadata
+                            .properties
+                            .insert("creator".to_string(), creator.to_string());
                     }
                 }
             }
@@ -185,7 +203,7 @@ impl BilingualParser for DocxParser {
         // DOCX writing requires preserving the original structure
         // This is complex and typically done by modifying the original file
         Err(ParserError::Unsupported(
-            "DOCX writing requires original file. Use export to XLIFF instead.".to_string()
+            "DOCX writing requires original file. Use export to XLIFF instead.".to_string(),
         ))
     }
 

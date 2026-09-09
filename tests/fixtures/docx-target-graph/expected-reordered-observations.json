@@ -1,0 +1,58 @@
+{
+  "paragraph_index": 0,
+  "paragraph_text": "リンク本文",
+  "top_level_sequence": [
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+  ],
+  "hyperlink_relationship_id": "rIdLink",
+  "first_text_style": "bold",
+  "second_text_style": "regular",
+  "footnote_reference_count": 1,
+  "footnote_reference_id": "2",
+  "footnote_reference_style": "italic",
+  "elements": [
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink",
+      "attributes": {
+        "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id": "rIdLink"
+      }
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rPr"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}b"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t",
+      "text": "リンク"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t",
+      "text": "本文"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rPr"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}i"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnoteReference",
+      "attributes": {
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id": "2"
+      }
+    }
+  ]
+}
