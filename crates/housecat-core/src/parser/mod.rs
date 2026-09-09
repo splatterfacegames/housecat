@@ -51,6 +51,13 @@ pub use sillytavern::{
 use crate::models::FileFormat;
 use std::path::Path;
 
+/// File-level metadata key naming the preserved format profile a file was
+/// imported under. Export dispatch reads this explicit binding; nothing is
+/// inferred from bytes, extensions or target strings.
+pub const FORMAT_PROFILE_KEY: &str = "housecat:format-profile";
+/// The only admitted preserved profile today (`archive_store::DOCX_PRESERVED_V1`).
+pub const DOCX_PRESERVED_V1_PROFILE: &str = "docx_preserved_v1";
+
 /// Parse a file from disk using the parser matching `format`.
 ///
 /// The canonical dispatch table. The shell has historically carried its own
