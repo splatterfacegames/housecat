@@ -494,6 +494,148 @@ impl VerifiedDocxTargetGraphV1 {
     }
 }
 
+/// Byte ranges for every element of a strictly parsed XML part.
+///
+/// `roxmltree` is compiled without its `positions` feature, so element byte
+/// ranges are derived from a second bounded `quick_xml` scan over the same
+/// UTF-8 bytes and matched to `roxmltree` nodes by document order.
+#[derive(Debug)]
+struct ElementIndex {
+    by_node: HashMap<roxmltree::NodeId, usize>,
+    elements: Vec<IndexedElement>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedElement {
+    range: Range<usize>,
+    open_end: usize,
+    self_closing: bool,
+    qname: String,
+    attributes: Vec<RawAttribute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawAttribute {
+    qname: String,
+    value: String,
+}
+
+impl ElementIndex {
+    fn build(document: &Document<'_>, text: &str) -> Result<Self, DocxTargetError> {
+        let mut reader = Reader::from_str(text);
+        reader.config_mut().trim_text(false);
+        let mut elements: Vec<IndexedElement> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        loop {
+            let start = reader.buffer_position() as usize;
+            let event = reader.read_event().map_err(|error| {
+                DocxTargetError::SourceCoverageMismatch(format!(
+                    "element index scan failed at byte {start}: {error}"
+                ))
+            })?;
+            let end = reader.buffer_position() as usize;
+            match event {
+                Event::Start(element) => {
+                    elements.push(IndexedElement {
+                        range: start..end,
+                        open_end: end,
+                        self_closing: false,
+                        qname: String::from_utf8_lossy(element.name().as_ref()).into_owned(),
+                        attributes: raw_attributes(&element)?,
+                    });
+                    open.push(elements.len() - 1);
+                }
+                Event::Empty(element) => {
+                    elements.push(IndexedElement {
+                        range: start..end,
+                        open_end: end,
+                        self_closing: true,
+                        qname: String::from_utf8_lossy(element.name().as_ref()).into_owned(),
+                        attributes: raw_attributes(&element)?,
+                    });
+                }
+                Event::End(_) => {
+                    let index = open.pop().ok_or_else(|| {
+                        DocxTargetError::SourceCoverageMismatch(
+                            "element index scan saw an unbalanced end tag".into(),
+                        )
+                    })?;
+                    elements[index].range.end = end;
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        if !open.is_empty() {
+            return Err(DocxTargetError::SourceCoverageMismatch(
+                "element index scan ended with open elements".into(),
+            ));
+        }
+        let mut by_node = HashMap::with_capacity(elements.len());
+        let mut count = 0usize;
+        for (index, node) in document.descendants().filter(Node::is_element).enumerate() {
+            let indexed = elements.get(index).ok_or_else(|| {
+                DocxTargetError::SourceCoverageMismatch(
+                    "element index has fewer elements than the XML tree".into(),
+                )
+            })?;
+            let local = indexed
+                .qname
+                .rsplit_once(':')
+                .map_or(indexed.qname.as_str(), |(_, local)| local);
+            if local != node.tag_name().name() {
+                return Err(DocxTargetError::SourceCoverageMismatch(format!(
+                    "element index misaligned at {}",
+                    expanded_path(node)
+                )));
+            }
+            by_node.insert(node.id(), index);
+            count += 1;
+        }
+        if count != elements.len() {
+            return Err(DocxTargetError::SourceCoverageMismatch(
+                "element index has more elements than the XML tree".into(),
+            ));
+        }
+        Ok(Self { by_node, elements })
+    }
+
+    fn get(&self, node: Node<'_, '_>) -> Result<&IndexedElement, DocxTargetError> {
+        self.by_node
+            .get(&node.id())
+            .and_then(|index| self.elements.get(*index))
+            .ok_or_else(|| {
+                DocxTargetError::SourceCoverageMismatch(format!(
+                    "element {} is not indexed",
+                    expanded_path(node)
+                ))
+            })
+    }
+
+    fn range(&self, node: Node<'_, '_>) -> Result<Range<usize>, DocxTargetError> {
+        Ok(self.get(node)?.range.clone())
+    }
+}
+
+fn raw_attributes(
+    element: &quick_xml::events::BytesStart<'_>,
+) -> Result<Vec<RawAttribute>, DocxTargetError> {
+    let mut attributes = Vec::new();
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|error| {
+            DocxTargetError::SourceCoverageMismatch(format!("attribute scan failed: {error}"))
+        })?;
+        let value = attribute.unescape_value().map_err(|error| {
+            DocxTargetError::SourceCoverageMismatch(format!("attribute decode failed: {error}"))
+        })?;
+        attributes.push(RawAttribute {
+            qname: String::from_utf8_lossy(attribute.key.as_ref()).into_owned(),
+            value: value.into_owned(),
+        });
+    }
+    Ok(attributes)
+}
+
 #[derive(Debug, Clone)]
 struct ContainerTemplate {
     open: Vec<u8>,
@@ -769,6 +911,7 @@ fn build_skeleton(
         },
     )
     .map_err(|error| DocxTargetError::SourceCoverageMismatch(error.to_string()))?;
+    let index = ElementIndex::build(&document, text)?;
     let paragraph = document
         .descendants()
         .filter(Node::is_element)
@@ -779,8 +922,8 @@ fn build_skeleton(
                 manifest.paragraph_path, manifest.part_uri
             ))
         })?;
-    let (paragraph_open, paragraph_close) = wrapper_bytes(bytes, paragraph)?;
-    let paragraph_fixed_prefix = fixed_prefix_bytes(bytes, paragraph);
+    let (paragraph_open, paragraph_close) = wrapper_bytes(bytes, &index, paragraph)?;
+    let paragraph_fixed_prefix = fixed_prefix_bytes(bytes, &index, paragraph)?;
     let source_graph_sha256 = owner
         .source_graph_sha256_v1(manifest)
         .map_err(|error| DocxTargetError::SourceCoverageMismatch(error.to_string()))?;
@@ -789,6 +932,7 @@ fn build_skeleton(
         part_uri: &manifest.part_uri,
         paragraph_path: &manifest.paragraph_path,
         bytes,
+        index: &index,
         spans_by_path: owner
             .spans
             .iter()
@@ -854,7 +998,7 @@ fn build_skeleton(
     } else {
         DocxTargetCapabilityV1::Editable
     };
-    let paragraph_range = paragraph.range();
+    let paragraph_range = index.range(paragraph)?;
     let paragraph_namespaces = namespace_map(paragraph);
     let mut skeleton = VerifiedDocxTargetSkeletonV1 {
         part_uri: manifest.part_uri.clone(),
@@ -894,6 +1038,7 @@ struct SkeletonBuilder<'a> {
     part_uri: &'a str,
     paragraph_path: &'a str,
     bytes: &'a [u8],
+    index: &'a ElementIndex,
     spans_by_path: HashMap<&'a str, &'a DocxTextSpan>,
     opaque_by_path: HashMap<&'a str, (&'a str, DocxOpaqueKindV1, &'a str)>,
     containers: Vec<DocxTargetContainerV1>,
@@ -975,7 +1120,9 @@ impl<'a> SkeletonBuilder<'a> {
     ) -> Result<Option<DocxTargetBoundaryIdV1>, DocxTargetError> {
         let path = expanded_path(node);
         if let Some((code_id, kind, payload)) = self.opaque_by_path.get(path.as_str()) {
-            if !is_movable_point_kind(*kind) || sha256(&self.bytes[node.range()]) != *payload {
+            if !is_movable_point_kind(*kind)
+                || sha256(&self.bytes[self.index.range(node)?]) != *payload
+            {
                 return Ok(Some(DocxTargetBoundaryIdV1::OpaqueCode((*code_id).into())));
             }
             return Ok(None);
@@ -1049,7 +1196,7 @@ impl<'a> SkeletonBuilder<'a> {
         if let Some((code_id, kind, expected_payload)) =
             self.opaque_by_path.get(path.as_str()).copied()
         {
-            let raw = self.bytes[node.range()].to_vec();
+            let raw = self.bytes[self.index.range(node)?].to_vec();
             let exact_node = sha256(&raw) == expected_payload;
             if !exact_node || opaque_has_visible_text(node) {
                 self.locked_visible.push((code_id.into(), kind));
@@ -1108,7 +1255,7 @@ impl<'a> SkeletonBuilder<'a> {
         }
         if let Some((kind, role)) = anchor_description(node) {
             let id = anchor_id(self.package_sha256, self.part_uri, &path)?;
-            let raw = self.bytes[node.range()].to_vec();
+            let raw = self.bytes[self.index.range(node)?].to_vec();
             self.anchors.push(DocxTargetAnchorV1 {
                 anchor_id: id.clone(),
                 node_path: path,
@@ -1132,7 +1279,7 @@ impl<'a> SkeletonBuilder<'a> {
                 &expanded_path(node.parent().unwrap_or(node)),
                 &path,
             )?;
-            let raw = self.bytes[node.range()].to_vec();
+            let raw = self.bytes[self.index.range(node)?].to_vec();
             self.fixed.push(DocxTargetFixedOccurrenceV1 {
                 occurrence_id: id.clone(),
                 source_parent_id: parent_id.map(str::to_owned),
@@ -1149,8 +1296,8 @@ impl<'a> SkeletonBuilder<'a> {
         }
         if let Some(kind) = container_kind(node) {
             let id = container_id(self.package_sha256, self.part_uri, &path)?;
-            let (open, close) = wrapper_bytes(self.bytes, node)?;
-            let fixed_prefix = fixed_prefix_bytes(self.bytes, node);
+            let (open, close) = wrapper_bytes(self.bytes, self.index, node)?;
+            let fixed_prefix = fixed_prefix_bytes(self.bytes, self.index, node)?;
             let movement = if matches!(
                 kind,
                 DocxTargetContainerKindV1::Run | DocxTargetContainerKindV1::Hyperlink
@@ -1164,7 +1311,7 @@ impl<'a> SkeletonBuilder<'a> {
             } else {
                 None
             };
-            let dependencies = namespace_dependencies(node, self.bytes)?;
+            let dependencies = namespace_dependencies(node, self.bytes, self.index)?;
             let template = ContainerTemplate {
                 open: open.clone(),
                 close: close.clone(),
@@ -1172,7 +1319,7 @@ impl<'a> SkeletonBuilder<'a> {
                 content_open: Vec::new(),
                 content_close: Vec::new(),
                 in_scope_namespaces: namespace_map(node),
-                local_namespaces: local_namespace_map(node, self.bytes),
+                local_namespaces: local_namespace_map(node, self.index)?,
             };
             self.containers.push(DocxTargetContainerV1 {
                 container_id: id.clone(),
@@ -1202,7 +1349,8 @@ impl<'a> SkeletonBuilder<'a> {
                 node
             };
             if content != node {
-                let (content_open, content_close) = wrapper_bytes(self.bytes, content)?;
+                let (content_open, content_close) =
+                    wrapper_bytes(self.bytes, self.index, content)?;
                 let template = self.container_templates.get_mut(&id).unwrap();
                 template.content_open = content_open;
                 template.content_close = content_close;
@@ -1225,7 +1373,7 @@ impl<'a> SkeletonBuilder<'a> {
             &expanded_path(node.parent().unwrap_or(node)),
             &path,
         )?;
-        let raw = self.bytes[node.range()].to_vec();
+        let raw = self.bytes[self.index.range(node)?].to_vec();
         self.fixed.push(DocxTargetFixedOccurrenceV1 {
             occurrence_id: id.clone(),
             source_parent_id: parent_id.map(str::to_owned),
@@ -1248,8 +1396,10 @@ fn expanded_path(node: Node<'_, '_>) -> String {
     let mut path = String::new();
     for element in elements {
         let name = expanded_name(element);
+        // `prev_siblings()` starts at the node itself, so skip it.
         let ordinal = element
             .prev_siblings()
+            .skip(1)
             .filter(Node::is_element)
             .filter(|candidate| expanded_name(*candidate) == name)
             .count();
@@ -1414,9 +1564,18 @@ fn clone_safe_run(run: Option<Node<'_, '_>>) -> bool {
         .any(|child| anchor_description(child).is_some())
 }
 
-fn wrapper_bytes(bytes: &[u8], node: Node<'_, '_>) -> Result<(Vec<u8>, Vec<u8>), DocxTargetError> {
-    let range = node.range();
-    let open_end = tag_end(bytes, range.start, range.end)?;
+fn wrapper_bytes(
+    bytes: &[u8],
+    index: &ElementIndex,
+    node: Node<'_, '_>,
+) -> Result<(Vec<u8>, Vec<u8>), DocxTargetError> {
+    let indexed = index.get(node)?;
+    let range = indexed.range.clone();
+    if indexed.self_closing {
+        let open = bytes[range.clone()].to_vec();
+        return Ok((open, format!("</{}>", indexed.qname).into_bytes()));
+    }
+    let open_end = indexed.open_end;
     let close_start = bytes[open_end..range.end]
         .windows(2)
         .rposition(|window| window == b"</")
@@ -1445,12 +1604,20 @@ fn tag_end(bytes: &[u8], start: usize, end: usize) -> Result<usize, DocxTargetEr
     ))
 }
 
-fn fixed_prefix_bytes(bytes: &[u8], node: Node<'_, '_>) -> Vec<u8> {
-    node.children()
+fn fixed_prefix_bytes(
+    bytes: &[u8],
+    index: &ElementIndex,
+    node: Node<'_, '_>,
+) -> Result<Vec<u8>, DocxTargetError> {
+    let mut out = Vec::new();
+    for child in node
+        .children()
         .filter(Node::is_element)
         .filter(|child| is_fixed_prefix_node(node, *child))
-        .flat_map(|child| bytes[child.range()].iter().copied())
-        .collect()
+    {
+        out.extend_from_slice(&bytes[index.range(child)?]);
+    }
+    Ok(out)
 }
 
 fn text_shell_bytes(bytes: &[u8], span: &DocxTextSpan) -> Result<Vec<u8>, DocxTargetError> {
@@ -1470,24 +1637,27 @@ fn namespace_map(node: Node<'_, '_>) -> BTreeMap<Option<String>, String> {
         .collect()
 }
 
-fn local_namespace_map(node: Node<'_, '_>, bytes: &[u8]) -> BTreeMap<Option<String>, String> {
-    let range = node.range();
-    let end = tag_end(bytes, range.start, range.end).unwrap_or(range.start);
-    let raw = String::from_utf8_lossy(&bytes[range.start..end]);
-    namespace_map(node)
-        .into_iter()
-        .filter(|(prefix, _)| match prefix {
-            Some(prefix) => raw.contains(&format!("xmlns:{prefix}")),
-            None => raw.contains("xmlns="),
-        })
-        .collect()
+fn local_namespace_map(
+    node: Node<'_, '_>,
+    index: &ElementIndex,
+) -> Result<BTreeMap<Option<String>, String>, DocxTargetError> {
+    let mut map = BTreeMap::new();
+    for attribute in &index.get(node)?.attributes {
+        if attribute.qname == "xmlns" {
+            map.insert(None, attribute.value.clone());
+        } else if let Some(prefix) = attribute.qname.strip_prefix("xmlns:") {
+            map.insert(Some(prefix.to_owned()), attribute.value.clone());
+        }
+    }
+    Ok(map)
 }
 
 fn namespace_dependencies(
     node: Node<'_, '_>,
     bytes: &[u8],
+    index: &ElementIndex,
 ) -> Result<Vec<DocxNamespaceDependencyV1>, DocxTargetError> {
-    let raw = String::from_utf8_lossy(&bytes[node.range()]);
+    let raw = String::from_utf8_lossy(&bytes[index.range(node)?]);
     let namespaces = namespace_map(node);
     let mut dependencies = Vec::new();
     for (prefix, uri) in &namespaces {
@@ -1495,13 +1665,13 @@ fn namespace_dependencies(
             Some(prefix) => node
                 .descendants()
                 .filter(Node::is_element)
-                .any(|descendant| raw_element_prefix(descendant, bytes).as_deref() == Some(prefix)),
+                .any(|descendant| raw_element_prefix(descendant, index).as_deref() == Some(prefix)),
             None => node
                 .descendants()
                 .filter(Node::is_element)
                 .any(|descendant| {
                     descendant.tag_name().namespace() == Some(uri.as_str())
-                        && raw_element_prefix(descendant, bytes).is_none()
+                        && raw_element_prefix(descendant, index).is_none()
                 }),
         };
         if element_used && uri != XML_NS && uri != XMLNS_NS {
@@ -1564,14 +1734,13 @@ fn namespace_dependencies(
     Ok(dependencies)
 }
 
-fn raw_element_prefix(node: Node<'_, '_>, bytes: &[u8]) -> Option<String> {
-    let start = node.range().start + 1;
-    let end = bytes[start..]
-        .iter()
-        .position(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
-        .map(|offset| start + offset)?;
-    let qname = std::str::from_utf8(&bytes[start..end]).ok()?;
-    qname.split_once(':').map(|(prefix, _)| prefix.to_owned())
+fn raw_element_prefix(node: Node<'_, '_>, index: &ElementIndex) -> Option<String> {
+    index
+        .get(node)
+        .ok()?
+        .qname
+        .split_once(':')
+        .map(|(prefix, _)| prefix.to_owned())
 }
 
 fn framed_id(
@@ -3865,8 +4034,10 @@ mod tests {
                         *destination_text_interval_id = "wrong-interval".into();
                         return true;
                     }
-                    DocxTargetDraftNodeV1::Container { children, .. } if corrupt(children) => {
-                        return true
+                    DocxTargetDraftNodeV1::Container { children, .. } => {
+                        if corrupt(children) {
+                            return true;
+                        }
                     }
                     _ => {}
                 }
