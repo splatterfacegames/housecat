@@ -9,7 +9,7 @@
 //! database, and must not touch a row that convergence has no business with.
 
 use super::*;
-use crate::db::{schema::SCHEMA_SQL, Database};
+use crate::db::Database;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -320,11 +320,55 @@ fn a_dropped_column_is_regained_with_its_declared_default_and_other_rows_are_unt
 }
 
 #[test]
+fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
+    // clients.created_at has a parenthesised default, which ADD COLUMN
+    // refuses. Convergence must say so, by name, rather than skip it quietly;
+    // the open itself proceeds, as it does today for the historical lineages
+    // whose partial tables carry the same gap (a rebuild is a one-off script).
+    let (_dir, path) = load_fixture("real-schema10-both-lineages.sql");
+    {
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("ALTER TABLE clients DROP COLUMN created_at").unwrap();
+        let report = schema_divergence(&raw).unwrap();
+        assert_eq!(
+            report.unconvergeable_columns,
+            vec![UnconvergeableColumn {
+                table: "clients".into(),
+                column: "created_at".into(),
+                reason: "parenthesised DEFAULT expression",
+            }]
+        );
+        assert!(!report.requires_mutation());
+    }
+    let db = Database::new(path.clone()).unwrap();
+    let conn = db.get().unwrap();
+    assert!(!column_exists(&conn, "clients", "created_at").unwrap());
+    assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+}
+
+#[test]
+fn convergence_reports_exactly_what_it_added_and_is_then_a_no_op() {
+    let (_dir, path) = load_fixture("v1.sql");
+    let mut conn = Connection::open(&path).unwrap();
+    let first = converge(&mut conn).unwrap();
+    assert!(first.added_columns.contains(&("segments".into(), "staged".into())));
+    assert!(first.added_columns.contains(&("segments".into(), "target_present".into())));
+    assert!(first.added_columns.contains(&("project_files".into(), "metadata".into())));
+    assert!(first.created_tables.contains(&"restore_journal".into()));
+    assert!(first.created_indexes.contains(&"idx_seg_speaker".into()));
+    assert!(first.created_triggers.contains(&"validate_segments_target_presence_insert".into()));
+    assert!(first.unconvergeable_columns.is_empty(), "{:?}", first.unconvergeable_columns);
+    let second = converge(&mut conn).unwrap();
+    assert_eq!(second, ConvergenceReport::default());
+    assert!(!schema_divergence(&conn).unwrap().requires_mutation());
+}
+
+#[test]
 fn a_current_database_missing_the_presence_triggers_regains_them_on_open() {
     let (_dir, path) = load_fixture("v10.sql");
     {
         let raw = Connection::open(&path).unwrap();
-        for (name, _) in TARGET_PRESENCE_TRIGGERS {
+        for name in TARGET_PRESENCE_TRIGGERS {
             raw.execute(&format!("DROP TRIGGER {name}"), []).unwrap();
         }
         assert!(validate_target_presence_objects(&raw).is_err());
@@ -333,7 +377,7 @@ fn a_current_database_missing_the_presence_triggers_regains_them_on_open() {
     let db = Database::new(path.clone()).unwrap();
     let conn = db.get().unwrap();
     validate_target_presence_objects(&conn).unwrap();
-    for (name, _) in TARGET_PRESENCE_TRIGGERS {
+    for name in TARGET_PRESENCE_TRIGGERS {
         assert!(
             schema_object_exists(&conn, "trigger", name).unwrap(),
             "{name} was not regained"

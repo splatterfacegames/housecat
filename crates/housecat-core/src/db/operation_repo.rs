@@ -1399,8 +1399,13 @@ mod target_presence_tests {
     fn malformed_persisted_target_pair_is_rejected_by_snapshot_loader() {
         let fixture = fixture("", false);
         let conn = fixture.db.get().unwrap();
-        conn.execute_batch("PRAGMA ignore_check_constraints=ON")
-            .unwrap();
+        // A fresh database carries the presence triggers as well as the CHECK;
+        // both have to be bypassed to persist a malformed pair.
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints=ON;
+             DROP TRIGGER validate_segments_target_presence_update;",
+        )
+        .unwrap();
         conn.execute(
             "UPDATE segments SET target='corrupt',target_present=0 WHERE id=?",
             [fixture.segment_id.to_string()],

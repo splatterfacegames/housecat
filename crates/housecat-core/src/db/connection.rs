@@ -8,8 +8,6 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::OpenFlags;
 use thiserror::Error;
 
-use super::schema::SCHEMA_SQL;
-
 #[derive(Error, Debug)]
 pub enum DbError {
     #[error("Database error: {0}")]
@@ -137,7 +135,15 @@ impl Database {
         Ok(db)
     }
 
-    /// Initialize the database schema
+    /// Bring the database to the declared schema.
+    ///
+    /// Open sequence: legacy card repair, then convergence on `SCHEMA_SQL`
+    /// (tables, every declared column, indexes, triggers), then the ordered
+    /// data steps up to `SCHEMA_VERSION`, then the version stamp. The
+    /// convergence and the data steps share one transaction inside
+    /// `migrate`, so a data step cannot observe columns it added itself as
+    /// pre-existing. An in-memory database has no version history to walk
+    /// and only converges.
     fn initialize(&self) -> DbResult<()> {
         let mut conn = self.get()?;
         // Repair legacy card tables before the current schema's project index
@@ -145,14 +151,12 @@ impl Database {
         // current by an earlier build.
         super::migrations::repair_legacy_character_cards(&mut conn)
             .map_err(|e| DbError::Migration(e.to_string()))?;
-        conn.execute_batch(SCHEMA_SQL)?;
-        super::migrations::ensure_parser_metadata_column(&conn)
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        // Compatibility migrations must complete before startup recovery
-        // inspects restore_journal's publication columns.  File-backed
-        // databases were snapshotted in `new` before schema initialization;
-        // the in-memory path has no external mutation boundary.
-        if self.path.as_os_str() != ":memory:" {
+        // Convergence and the data steps must complete before startup
+        // recovery inspects restore_journal's publication columns.
+        // File-backed databases were snapshotted in `new` before this point.
+        if self.path.as_os_str() == ":memory:" {
+            super::migrations::converge(&mut conn).map_err(|e| DbError::Migration(e.to_string()))?;
+        } else {
             super::migrations::migrate(&mut conn).map_err(|e| DbError::Migration(e.to_string()))?;
         }
         Ok(())
