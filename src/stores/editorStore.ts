@@ -345,7 +345,7 @@ function validRecoveryMetadata(value: unknown): boolean {
 
 function validRecoveryRow(value: unknown, projectId: string, fileId: string | null): value is Segment {
   if (!exactRecord(value, [
-    'id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'status', 'locked', 'staged',
+    'id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'target_present', 'status', 'locked', 'staged',
     'match_info', 'metadata', 'notes', 'created_at', 'modified_at', 'modified_by', 'revision',
     'speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source',
   ])) return false;
@@ -353,6 +353,9 @@ function validRecoveryRow(value: unknown, projectId: string, fileId: string | nu
     value.project_id === projectId && (fileId === null || value.file_id === fileId) &&
     Number.isSafeInteger(value.segment_number) && Number(value.segment_number) >= 0 &&
     typeof value.source === 'string' && typeof value.target === 'string' &&
+    // Schema 10 always emits the presence flag; a row without it is not a
+    // current committed row. An absent target must be the empty string.
+    typeof value.target_present === 'boolean' && (value.target_present || value.target === '') &&
     typeof value.status === 'string' && SEGMENT_STATUSES.has(value.status) &&
     typeof value.locked === 'boolean' && typeof value.staged === 'boolean' &&
     validRecoveryMatch(value.match_info) && validRecoveryMetadata(value.metadata) &&

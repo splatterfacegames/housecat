@@ -37,7 +37,7 @@ const emittedRecoveryFixtures = recoveryCoreFixtures as unknown as {
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
-const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null, revision: 0, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null });
+const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, target_present: target !== '', status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null, revision: 0, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null });
 const toIdentityForTest = (segment: Segment) => ({ projectId: segment.project_id, fileId: segment.file_id, segmentId: segment.id });
 const batchReceipts = new Map<string, BatchEditReceipt>();
 const toSnapshot = (segment: Segment, revision = segment.revision): SegmentSnapshot => ({
@@ -3593,6 +3593,28 @@ describe('editor store', () => {
 
     expect(listByProject).not.toHaveBeenCalled();
     expect(useEditorStore.getState().segments).toHaveLength(1);
+  });
+
+  it.each([
+    ['a row without the presence flag', (row: Segment) => {
+      const { target_present: _dropped, ...legacy } = row;
+      return legacy as unknown as Segment;
+    }],
+    ['a row claiming absence with nonempty text', (row: Segment) =>
+      ({ ...row, target: 'Recovered', target_present: false })],
+  ])('refuses committed recovery rows that break the presence contract: %s', async (_name, corrupt) => {
+    // Schema 10 always emits target_present, and an absent target is exactly
+    // the empty string. A row violating either is not a current committed row
+    // and must not be trusted to drive recovery.
+    const rows = [corrupt(recoverySegment(RECOVERY_DONOR, 'Recovered')), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('malformed');
+
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'malformed' });
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
   });
 
   it('opens recovery only after an empty ledger and authoritative row refresh converge', async () => {
