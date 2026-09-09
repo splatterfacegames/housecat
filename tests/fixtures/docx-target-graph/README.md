@@ -11,7 +11,10 @@ ancestor-declared prefix, a shadowing hyperlink, an unclassified `mc:`
 attribute, `mc:Ignorable` tokens), a tracked insertion with visible text,
 crossed/unclosed/duplicate/mis-parented anchors, an identity-bearing Run, an
 inline SDT, multiple `w:t` shells, a `w:t` with a foreign attribute, an
-unmatched hyperlink relationship and a result-less `fldSimple`. It also has a
+unmatched hyperlink relationship, a result-less `fldSimple`, a Run whose
+`w2:t` shell prefix is shadowed by its destination hyperlink, an anchor-only
+hyperlink, and `QUOTE`/`TC`/`XE`/`HYPERLINK \o` field instructions (simple
+and complex, including a keyword split across `instrText` fragments). It also has a
 header, footer and footnotes so complete-file coverage spans every text part.
 The package has never been opened by Word or any rival product; it is engine
 evidence only.
@@ -41,3 +44,9 @@ point `--part` at the written `reordered-document.xml` (paragraph 0) or
 `target-graph-digest-v1.json` freezes a target-state transcript independent
 of the Rust implementation. `python digest_oracle.py` verifies it and fails
 closed if the expected digest is not a frozen 64-digit value.
+
+`skeleton-transcript-v1.json` freezes the `HOUSECAT-DOCX-TARGET-SKELETON`
+transcript of the footer paragraph from literal inputs (paths, raw tag bytes,
+source text). `python skeleton_transcript_oracle.py` recomputes every stable
+ID and the digest with the proposal's framing rules alone; the Rust test
+asserts the engine reproduces the frozen values.

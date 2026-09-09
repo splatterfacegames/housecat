@@ -114,6 +114,21 @@ PARAGRAPHS = [
     '<w:p><w:hyperlink r:id="rIdMissing"><w:r><w:t>dangling</w:t></w:r></w:hyperlink></w:p>',
     # 21: fldSimple with no cached result: movable paragraph content.
     '<w:p><w:r><w:t>Date: </w:t></w:r><w:fldSimple w:instr=" DATE "/><w:r><w:t>.</w:t></w:r></w:p>',
+    # 22: a Run whose text shell uses a prefix the hyperlink shadows.
+    '<w:p xmlns:w2="' + W + '"><w:hyperlink r:id="rIdLink" xmlns:w2="urn:shadow"><w:r><w:t>b</w:t></w:r></w:hyperlink>'
+    '<w:r><w2:t>x</w2:t></w:r></w:p>',
+    # 23: anchor-only hyperlink (no relationship): locked.
+    '<w:p><w:hyperlink w:anchor="bm"><w:r><w:t>internal</w:t></w:r></w:hyperlink><w:r><w:t>tail</w:t></w:r></w:p>',
+    # 24-27: field instructions that render language text: locked.
+    '<w:p><w:fldSimple w:instr=" QUOTE &quot;quoted text&quot; "/><w:r><w:t>q</w:t></w:r></w:p>',
+    '<w:p><w:fldSimple w:instr=" TC &quot;Contents entry&quot; \l 1 "/><w:r><w:t>tc</w:t></w:r></w:p>',
+    '<w:p><w:fldSimple w:instr=" XE &quot;Index entry&quot; "/><w:r><w:t>xe</w:t></w:r></w:p>',
+    '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK &quot;https://example.test&quot; \o &quot;Tooltip text&quot; </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>h</w:t></w:r></w:p>',
+    # 28: a complex QUOTE field split across instrText fragments: locked.
+    '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> QUO</w:instrText></w:r>'
+    '<w:r><w:instrText xml:space="preserve">TE &quot;hello&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    '<w:r><w:t>k</w:t></w:r></w:p>',
 ]
 
 DOCUMENT = (
