@@ -1375,10 +1375,8 @@ impl<'a> AssetOwnerEventRepository<'a> {
                 }
             }
         }
-        if event.action == EventAction::Transfer {
-            if !matches!(event.witness, ProjectWitness::Direct { .. }) {
-                return Err(witness("transfer requires a direct witness"));
-            }
+        if event.action == EventAction::Transfer && !matches!(event.witness, ProjectWitness::Direct { .. }) {
+            return Err(witness("transfer requires a direct witness"));
         }
         // A revoked chain accepts nothing but its re-grant.
         if let Some(latest) = &latest {
