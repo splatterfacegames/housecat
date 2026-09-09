@@ -728,6 +728,126 @@ CREATE TABLE IF NOT EXISTS operation_dispatch_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     installed_schema INTEGER NOT NULL CHECK (installed_schema = 9)
 );
+
+-- ============================================================
+-- Archive successor storage (L14-04). Retained history for the next
+-- archive format: preserved originals, asset generations, per-project
+-- owner-event chains and operation provenance. None of these relations
+-- carries a foreign key to a live row: history must survive deletion of
+-- the rows it describes (contract M1, survive-deletion rule). IDs are
+-- canonical lowercase non-nil UUIDs; digests are 64 lowercase hex chars.
+-- ============================================================
+
+-- One row per retained document epoch. `role` is current or historical
+-- with at most one current epoch per file; the epoch is stored as its
+-- tagged kind and value so (file, kind, value) can be unique.
+CREATE TABLE IF NOT EXISTS preserved_documents (
+    record_id TEXT PRIMARY KEY CHECK (record_id GLOB '????????-????-????-????-????????????' AND record_id NOT GLOB '*[^0-9a-f-]*' AND record_id <> '00000000-0000-0000-0000-000000000000'),
+    file_id TEXT NOT NULL CHECK (file_id GLOB '????????-????-????-????-????????????' AND file_id NOT GLOB '*[^0-9a-f-]*' AND file_id <> '00000000-0000-0000-0000-000000000000'),
+    project_id TEXT NOT NULL CHECK (project_id GLOB '????????-????-????-????-????????????' AND project_id NOT GLOB '*[^0-9a-f-]*' AND project_id <> '00000000-0000-0000-0000-000000000000'),
+    role TEXT NOT NULL CHECK (role IN ('current', 'historical')),
+    format_profile TEXT NOT NULL CHECK (format_profile IN ('docx_preserved_v1', 'sdlxliff12_preserved_v1')),
+    document_epoch_kind TEXT NOT NULL CHECK (document_epoch_kind IN ('uuid', 'revision')),
+    document_epoch_value TEXT NOT NULL CHECK (document_epoch_value <> ''),
+    original_generation TEXT NOT NULL CHECK (original_generation GLOB '????????-????-????-????-????????????' AND original_generation NOT GLOB '*[^0-9a-f-]*' AND original_generation <> '00000000-0000-0000-0000-000000000000'),
+    artifact_relative_path TEXT NOT NULL CHECK (artifact_relative_path <> ''),
+    original_bytes INTEGER NOT NULL CHECK (original_bytes >= 0),
+    original_sha256 TEXT NOT NULL CHECK (length(original_sha256) = 64 AND original_sha256 NOT GLOB '*[^0-9a-f]*'),
+    unit_manifest_sha256 TEXT NOT NULL CHECK (length(unit_manifest_sha256) = 64 AND unit_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
+    source_binding_manifest TEXT NOT NULL CHECK (json_valid(source_binding_manifest)),
+    UNIQUE (file_id, document_epoch_kind, document_epoch_value)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_preserved_documents_current
+    ON preserved_documents(file_id) WHERE role = 'current';
+CREATE INDEX IF NOT EXISTS idx_preserved_documents_project
+    ON preserved_documents(project_id, file_id);
+
+-- One row per immutable asset generation. The key is the logical triple
+-- plus generation; at most one generation per triple is current. Bytes
+-- live at <data_dir>/<storage_relative_path>, content-addressed under the
+-- project that committed them, and are never rewritten in place.
+CREATE TABLE IF NOT EXISTS asset_versions (
+    owner_project_id TEXT NOT NULL CHECK (owner_project_id GLOB '????????-????-????-????-????????????' AND owner_project_id NOT GLOB '*[^0-9a-f-]*' AND owner_project_id <> '00000000-0000-0000-0000-000000000000'),
+    owner_table TEXT NOT NULL CHECK (owner_table IN ('project_files', 'character_cards', 'preserved_documents')),
+    owner_row_id TEXT NOT NULL CHECK (owner_row_id GLOB '????????-????-????-????-????????????' AND owner_row_id NOT GLOB '*[^0-9a-f-]*' AND owner_row_id <> '00000000-0000-0000-0000-000000000000'),
+    kind TEXT NOT NULL CHECK (kind IN ('project_file_source', 'character_card_avatar', 'preserved_document_original')),
+    generation TEXT NOT NULL CHECK (generation GLOB '????????-????-????-????-????????????' AND generation NOT GLOB '*[^0-9a-f-]*' AND generation <> '00000000-0000-0000-0000-000000000000'),
+    role TEXT NOT NULL CHECK (role IN ('current', 'historical')),
+    storage_relative_path TEXT NOT NULL CHECK (storage_relative_path <> ''),
+    bytes INTEGER NOT NULL CHECK (bytes >= 0),
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    PRIMARY KEY (owner_table, owner_row_id, kind, generation),
+    CHECK ((owner_table = 'project_files' AND kind = 'project_file_source')
+        OR (owner_table = 'character_cards' AND kind = 'character_card_avatar')
+        OR (owner_table = 'preserved_documents' AND kind = 'preserved_document_original'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_versions_current
+    ON asset_versions(owner_table, owner_row_id, kind) WHERE role = 'current';
+CREATE INDEX IF NOT EXISTS idx_asset_versions_project
+    ON asset_versions(owner_project_id);
+
+-- The per-project, per-owner event chain that proves ownership of every
+-- ordinary asset generation. `previous_event_id` is unique, so a chain
+-- cannot fork; (project, owner, sequence) is unique, so it cannot gap
+-- silently. Row snapshots, asset keys, the witness, draft keys, retention
+-- references and evidence are the contract's JSON objects, stored as text.
+CREATE TABLE IF NOT EXISTS asset_owner_events (
+    event_id TEXT PRIMARY KEY CHECK (event_id GLOB '????????-????-????-????-????????????' AND event_id NOT GLOB '*[^0-9a-f-]*' AND event_id <> '00000000-0000-0000-0000-000000000000'),
+    project_id TEXT NOT NULL CHECK (project_id GLOB '????????-????-????-????-????????????' AND project_id NOT GLOB '*[^0-9a-f-]*' AND project_id <> '00000000-0000-0000-0000-000000000000'),
+    owner_table TEXT NOT NULL CHECK (owner_table IN ('project_files', 'character_cards')),
+    owner_row_id TEXT NOT NULL CHECK (owner_row_id GLOB '????????-????-????-????-????????????' AND owner_row_id NOT GLOB '*[^0-9a-f-]*' AND owner_row_id <> '00000000-0000-0000-0000-000000000000'),
+    sequence INTEGER NOT NULL CHECK (sequence >= 0),
+    previous_event_id TEXT CHECK (previous_event_id IS NULL OR (previous_event_id GLOB '????????-????-????-????-????????????' AND previous_event_id NOT GLOB '*[^0-9a-f-]*' AND previous_event_id <> '00000000-0000-0000-0000-000000000000')),
+    action TEXT NOT NULL CHECK (action IN ('adopt', 'attach', 'replace', 'remove_asset', 'delete', 'share', 'update', 'transfer')),
+    before_row TEXT CHECK (before_row IS NULL OR json_type(before_row) = 'object'),
+    after_row TEXT CHECK (after_row IS NULL OR json_type(after_row) = 'object'),
+    before_asset TEXT CHECK (before_asset IS NULL OR json_type(before_asset) = 'object'),
+    after_asset TEXT CHECK (after_asset IS NULL OR json_type(after_asset) = 'object'),
+    project_witness TEXT NOT NULL CHECK (json_type(project_witness) = 'object'),
+    retained_draft_keys TEXT NOT NULL DEFAULT '[]' CHECK (json_type(retained_draft_keys) = 'array'),
+    retention_references TEXT NOT NULL DEFAULT '[]' CHECK (json_type(retention_references) = 'array'),
+    recorded_at TEXT NOT NULL,
+    evidence_origin TEXT NOT NULL CHECK (evidence_origin IN ('service', 'verified_legacy_evidence', 'operator_attestation')),
+    evidence TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'),
+    UNIQUE (project_id, owner_table, owner_row_id, sequence),
+    UNIQUE (previous_event_id),
+    CHECK ((sequence = 0 AND previous_event_id IS NULL) OR (sequence > 0 AND previous_event_id IS NOT NULL)),
+    CHECK (before_row IS NOT NULL OR after_row IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_owner_events_chain
+    ON asset_owner_events(project_id, owner_table, owner_row_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_asset_owner_events_owner
+    ON asset_owner_events(owner_table, owner_row_id);
+
+-- Append-only project-scope decisions for operations. Deliberately no
+-- foreign key to operations: provenance outlives the operation and its
+-- project (contract M1). Each decision after the first supersedes exactly
+-- the previous one, forming one acyclic chain per operation.
+CREATE TABLE IF NOT EXISTS operation_project_provenance (
+    decision_id TEXT PRIMARY KEY CHECK (decision_id GLOB '????????-????-????-????-????????????' AND decision_id NOT GLOB '*[^0-9a-f-]*' AND decision_id <> '00000000-0000-0000-0000-000000000000'),
+    operation_id TEXT NOT NULL CHECK (operation_id GLOB '????????-????-????-????-????????????' AND operation_id NOT GLOB '*[^0-9a-f-]*' AND operation_id <> '00000000-0000-0000-0000-000000000000'),
+    decision_sequence INTEGER NOT NULL CHECK (decision_sequence >= 0),
+    supersedes_decision_id TEXT CHECK (supersedes_decision_id IS NULL OR (supersedes_decision_id GLOB '????????-????-????-????-????????????' AND supersedes_decision_id NOT GLOB '*[^0-9a-f-]*' AND supersedes_decision_id <> '00000000-0000-0000-0000-000000000000')),
+    classification TEXT NOT NULL CHECK (json_type(classification) = 'object'),
+    kind TEXT NOT NULL CHECK (kind <> ''),
+    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+    actor_id TEXT NOT NULL CHECK (actor_id <> ''),
+    request_sha256 TEXT NOT NULL CHECK (length(request_sha256) = 64 AND request_sha256 NOT GLOB '*[^0-9a-f]*'),
+    document_context TEXT NOT NULL CHECK (json_type(document_context) = 'object'),
+    evidence_origin TEXT NOT NULL CHECK (evidence_origin IN ('service', 'verified_legacy_evidence', 'operator_attestation')),
+    evidence_references TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence_references) = 'array'),
+    decided_by TEXT NOT NULL CHECK (decided_by <> ''),
+    decided_at TEXT NOT NULL,
+    UNIQUE (operation_id, decision_sequence),
+    UNIQUE (supersedes_decision_id),
+    CHECK ((decision_sequence = 0 AND supersedes_decision_id IS NULL) OR (decision_sequence > 0 AND supersedes_decision_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_operation_project_provenance_operation
+    ON operation_project_provenance(operation_id, decision_sequence);
 "#;
 
 /// Current schema version. It refuses a database written by a newer build and
