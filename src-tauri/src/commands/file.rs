@@ -303,6 +303,50 @@ pub async fn export_file(
     write_parsed_file(&path, format.as_str(), &parsed)
 }
 
+/// Export a preserved DOCX through the accepted engine (packet L07-03).
+///
+/// A distinct entry from `export_file`, which stays the string-writer path:
+/// this one renders from the committed presence pairs under the service's
+/// export lease and publishes atomically. A legacy DOCX project (no
+/// preserved epoch) is refused with `legacy_project`, naming the explicit
+/// conversion entry; nothing here sniffs a format or falls back.
+#[tauri::command]
+pub async fn export_file_preserved(
+    state: State<'_, AppState>,
+    file_id: String,
+    output_path: String,
+) -> Result<housecat_core::services::docx_delivery::DocxExportReceipt, String> {
+    let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(&output_path);
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || export_preserved(&db, file_uuid, &path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// The thin body of `export_file_preserved`: build the asset store beside
+/// the database, call the service, map the error to `code: message`.
+pub(crate) fn export_preserved(
+    db: &housecat_core::Database,
+    file_id: Uuid,
+    output_path: &Path,
+) -> Result<housecat_core::services::docx_delivery::DocxExportReceipt, String> {
+    use housecat_core::db::archive_store::AssetStore;
+    use housecat_core::services::docx_delivery::{export_docx_preserved, DocxExportRequest};
+
+    let store = AssetStore::for_database(db);
+    export_docx_preserved(
+        db,
+        &store,
+        &DocxExportRequest {
+            file_id,
+            destination: output_path,
+            expected_revisions: &[],
+        },
+    )
+    .map_err(|error| format!("{}: {error}", error.code()))
+}
+
 /// Return the persisted import template. Legacy rows without one are
 /// recovered from the project copy and returned as metadata for persistence.
 fn export_template_for_file(
@@ -667,6 +711,65 @@ mod tests {
         let (template, recovered) = export_template_for_file(&file, dir.path(), "srt").unwrap();
         assert_eq!(template, "persisted import\n");
         assert!(recovered.is_none());
+    }
+
+    /// The preserved export entry reaches the service: a legacy DOCX file is
+    /// refused with the service's `legacy_project` code naming the
+    /// conversion entry, nothing is written, and `export_file`'s own DOCX
+    /// behaviour is untouched.
+    #[test]
+    fn export_file_preserved_reaches_the_service_and_export_file_is_untouched() {
+        const DOCX: &[u8] =
+            include_bytes!("../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("legacy.docx");
+        std::fs::write(&source_path, DOCX).unwrap();
+        let parsed = parse_file_by_format(&source_path, FileFormat::Docx).unwrap();
+        let db = crate::db::Database::in_memory().unwrap();
+        let project = crate::models::Project::new(
+            "legacy docx".into(),
+            crate::models::LanguageCode::new_unchecked("en"),
+            crate::models::LanguageCode::new_unchecked("ja"),
+            dir.path().to_path_buf(),
+        );
+        let projects = ProjectRepository::new(&db);
+        projects.create_project(&project).unwrap();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            filename: "legacy.docx".into(),
+            format: FileFormat::Docx,
+            relative_path: "legacy.docx".into(),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: parsed.metadata.properties.clone(),
+        };
+        projects.add_file(&file).unwrap();
+        let rows: Vec<_> = parsed
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(i, segment)| parsed_segment_to_model(file.id, project.id, i as u32, segment))
+            .collect();
+        SegmentRepository::new(&db).bulk_insert_segments(&rows).unwrap();
+
+        let out = dir.path().join("out.docx");
+        let error = export_preserved(&db, file.id, &out).unwrap_err();
+        assert!(error.starts_with("legacy_project: "), "{error}");
+        assert!(error.contains("convert_legacy_docx_project"), "{error}");
+        assert!(!out.exists());
+        // An unknown file is the service's file_not_found, not a panic.
+        let error = export_preserved(&db, Uuid::new_v4(), &out).unwrap_err();
+        assert!(error.starts_with("file_not_found: "), "{error}");
+        // `export_file`'s string-writer path still refuses DOCX exactly as
+        // before, through the same table.
+        let loaded = projects.get_file(&file.id).unwrap().unwrap();
+        let segments = SegmentRepository::new(&db).list_segments_by_file(&file.id).unwrap();
+        let parsed = parsed_file_from_database(&loaded, &segments).unwrap();
+        let error = write_parsed_file(&out, "docx", &parsed).unwrap_err();
+        assert_eq!(error, "Unsupported export format: docx");
+        assert!(!out.exists());
     }
 
     #[test]
