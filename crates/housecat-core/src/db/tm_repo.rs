@@ -1,6 +1,13 @@
 //! Translation Memory repository
+//!
+//! [`TmRepository`] borrows the pool and takes a fresh connection per call.
+//! The free functions at the bottom ([`find_tm`], [`insert_tu`],
+//! [`find_confirmed_tu`], [`is_tm_linked`]) take a `&Connection` instead, so
+//! a service that already holds a transaction can read and write on *that*
+//! transaction — the shape [`super::OperationRepository`] uses. The pooled
+//! methods delegate to them; there is one INSERT statement, not two.
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::models::{
@@ -8,6 +15,16 @@ use crate::models::{
 };
 
 use super::{Database, DbResult};
+
+/// Property key under which a confirm-written unit records the segment it
+/// came from. See `services::tm_write::confirm_to_tm_in_tx`.
+pub const CONFIRM_SEGMENT_ID_KEY: &str = "confirm.segment_id";
+/// Property key for the segment revision the unit was confirmed at.
+pub const CONFIRM_REVISION_KEY: &str = "confirm.revision";
+/// Property key for the operation that performed the confirm.
+pub const CONFIRM_OPERATION_ID_KEY: &str = "confirm.operation_id";
+/// Property key for the file the confirmed segment belonged to.
+pub const CONFIRM_FILE_ID_KEY: &str = "confirm.file_id";
 
 /// TM Repository for database operations
 pub struct TmRepository<'a> {
@@ -51,14 +68,7 @@ impl<'a> TmRepository<'a> {
     /// Get TM by ID
     pub fn get_tm(&self, id: &Uuid) -> DbResult<Option<TranslationMemory>> {
         let conn = self.db.get()?;
-        let result = conn
-            .query_row(
-                "SELECT * FROM translation_memories WHERE id = ?",
-                [id.to_string()],
-                Self::row_to_tm,
-            )
-            .optional()?;
-        Ok(result)
+        find_tm(&conn, id)
     }
 
     /// Read a complete memory and its units from one SQLite read snapshot.
@@ -147,49 +157,7 @@ impl<'a> TmRepository<'a> {
     /// Add a TU to TM
     pub fn add_tu(&self, tu: &TranslationUnit) -> DbResult<()> {
         let conn = self.db.get()?;
-        let metadata_json = serde_json::to_string(&tu.metadata).unwrap_or_default();
-        
-        conn.execute(
-            r#"
-            INSERT INTO translation_units 
-            (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
-             context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
-             usage_count, created_by, origin, quality, metadata,
-             voice_character_key, voice_phase_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            "#,
-            params![
-                tu.id.to_string(),
-                tu.tm_id.to_string(),
-                tu.source_lang.as_str(),
-                tu.target_lang.as_str(),
-                tu.source,
-                tu.target,
-                tu.source_normalized,
-                tu.source_hash as i64,
-                tu.context_prev,
-                tu.context_next,
-                tu.context_prev_hash.map(|h| h as i64),
-                tu.created_at.to_rfc3339(),
-                tu.modified_at.to_rfc3339(),
-                tu.last_used_at.map(|dt| dt.to_rfc3339()),
-                tu.usage_count,
-                tu.created_by,
-                tu.origin,
-                tu.quality,
-                metadata_json,
-                tu.voice_character_key,
-                tu.voice_phase_key,
-            ],
-        )?;
-
-        // Update TM entry count
-        conn.execute(
-            "UPDATE translation_memories SET entry_count = entry_count + 1, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
-            [tu.tm_id.to_string()],
-        )?;
-
-        Ok(())
+        insert_tu(&conn, tu)
     }
 
     /// Get TU by ID
@@ -579,6 +547,122 @@ impl<'a> TmRepository<'a> {
             voice_phase_key: row.get("voice_phase_key")?,
         })
     }
+}
+
+// =============================================================
+// Connection-scoped path
+// =============================================================
+//
+// These take whatever connection the caller holds — a `Transaction` derefs
+// to `Connection` — and never fetch one from the pool. That is the whole
+// point: a caller mid-transaction gets its reads and writes on that
+// transaction, and a rollback takes them with it.
+
+/// Load a memory on the given connection.
+pub fn find_tm(conn: &Connection, id: &Uuid) -> DbResult<Option<TranslationMemory>> {
+    let result = conn
+        .query_row(
+            "SELECT * FROM translation_memories WHERE id = ?",
+            [id.to_string()],
+            TmRepository::row_to_tm,
+        )
+        .optional()?;
+    Ok(result)
+}
+
+/// Whether `project_tm_links` records `tm_id` as a resource of `project_id`.
+pub fn is_tm_linked(conn: &Connection, project_id: &Uuid, tm_id: &Uuid) -> DbResult<bool> {
+    let linked: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_tm_links WHERE project_id = ? AND tm_id = ?)",
+        params![project_id.to_string(), tm_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(linked)
+}
+
+/// Insert one unit and bump its memory's entry count, on the given
+/// connection. [`TmRepository::add_tu`] is this on a pooled connection.
+pub fn insert_tu(conn: &Connection, tu: &TranslationUnit) -> DbResult<()> {
+    let metadata_json = serde_json::to_string(&tu.metadata).unwrap_or_default();
+
+    conn.execute(
+        r#"
+        INSERT INTO translation_units
+        (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
+         context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
+         usage_count, created_by, origin, quality, metadata,
+         voice_character_key, voice_phase_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "#,
+        params![
+            tu.id.to_string(),
+            tu.tm_id.to_string(),
+            tu.source_lang.as_str(),
+            tu.target_lang.as_str(),
+            tu.source,
+            tu.target,
+            tu.source_normalized,
+            tu.source_hash as i64,
+            tu.context_prev,
+            tu.context_next,
+            tu.context_prev_hash.map(|h| h as i64),
+            tu.created_at.to_rfc3339(),
+            tu.modified_at.to_rfc3339(),
+            tu.last_used_at.map(|dt| dt.to_rfc3339()),
+            tu.usage_count,
+            tu.created_by,
+            tu.origin,
+            tu.quality,
+            metadata_json,
+            tu.voice_character_key,
+            tu.voice_phase_key,
+        ],
+    )?;
+
+    // Update TM entry count
+    conn.execute(
+        "UPDATE translation_memories SET entry_count = entry_count + 1, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+        [tu.tm_id.to_string()],
+    )?;
+
+    Ok(())
+}
+
+/// The unit a confirm of `segment_id` at `revision` already wrote into
+/// `tm_id`, if any — identified by the provenance properties
+/// [`CONFIRM_SEGMENT_ID_KEY`] and [`CONFIRM_REVISION_KEY`] in its metadata.
+///
+/// Should more than one such unit ever exist the oldest is returned; the
+/// idempotency rule in `confirm_to_tm_in_tx` means a second can only appear
+/// through a write that bypassed it.
+pub fn find_confirmed_tu(
+    conn: &Connection,
+    tm_id: &Uuid,
+    segment_id: &Uuid,
+    revision: i64,
+) -> DbResult<Option<TranslationUnit>> {
+    let result = conn
+        .query_row(
+            r#"
+            SELECT * FROM translation_units
+            WHERE tm_id = ?
+              AND json_valid(metadata)
+              AND json_extract(metadata, ?) = ?
+              AND json_extract(metadata, ?) = ?
+            ORDER BY created_at, id
+            LIMIT 1
+            "#,
+            params![
+                tm_id.to_string(),
+                format!("$.properties.\"{CONFIRM_SEGMENT_ID_KEY}\""),
+                segment_id.to_string(),
+                format!("$.properties.\"{CONFIRM_REVISION_KEY}\""),
+                revision.to_string(),
+            ],
+            TmRepository::row_to_tu,
+        )
+        .optional()?;
+    Ok(result)
 }
 
 fn tm_type_to_str(tm_type: &TmType) -> &'static str {
