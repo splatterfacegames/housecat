@@ -4,9 +4,9 @@ import { batchEditApi } from '../lib/batchEditApi';
 import { registerEditorAuthority } from '../lib/editorAuthority';
 import { createStoreNativeWorkspaceDomain } from '../lib/nativeWorkspace';
 import type { Segment } from '../types';
-import type { BatchRecoveryState, GridPropagationRequest, RecoverableBatchRequest, SegmentChangeReceipt } from '../types/batchOperation';
-import type { RecoverableBatchRequestV2, RecoveredPropagationV2, SegmentChangeReceiptV2, SegmentSnapshotV2, UndoSegmentBatchRequestV2 } from '../types/operation';
-import { registerEditorNativeBindingProvider, useEditorStore } from './editorStore';
+import type { BatchEditOutcome, BatchRecoveryState, GridPropagationRequest, RecoverableBatchOperation, RecoverableBatchRequest, SegmentChangeReceipt } from '../types/batchOperation';
+import type { BatchEditOutcomeV2, RecoverableBatchOperationV2, RecoverableBatchRequestV2, RecoveredPropagationV2, SegmentChangeReceiptV2, SegmentSnapshotV2, UndoSegmentBatchRequestV2 } from '../types/operation';
+import { registerEditorNativeBindingProvider, useEditorStore, type RecoveredPropagationResult } from './editorStore';
 import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
 
@@ -79,11 +79,11 @@ const directV1 = (): RecoverableBatchRequest => ({
   },
 });
 
-const directV1Outcome = () => {
+const directV1Outcome = (): BatchEditOutcome => {
   const before = snapshotV2(recoveryRow(TARGET, '', 'absent'), 0);
   const { target_present: _b, ...legacyBefore } = before;
   const legacyAfter = { ...legacyBefore, target: 'Recovered', status: 'draft' as const, revision: 1, modified_by: 'desktop:local' };
-  return { applied: { operation_id: OPERATION_V1, value: { changes: [{ segment_id: TARGET, changed: true, before: legacyBefore, after: legacyAfter }] } } } as const;
+  return { applied: { operation_id: OPERATION_V1, value: { changes: [{ segment_id: TARGET, changed: true, before: legacyBefore, after: legacyAfter }] } } };
 };
 
 const undoV2 = (): RecoverableBatchRequestV2 => ({
@@ -96,9 +96,9 @@ const receiptV2 = (): { changes: SegmentChangeReceiptV2[] } => {
   return { changes: [{ segment_id: TARGET, changed: true, before, after: { ...before, target: 'Recovered', target_present: true, revision: 1, modified_by: 'desktop:local' } }] };
 };
 
-const undoV2Outcome = () => {
+const undoV2Outcome = (): BatchEditOutcomeV2 => {
   const change = receiptV2().changes[0]!;
-  return { applied: { operation_id: UNDO_V2, value: { changes: [{ segment_id: TARGET, changed: true, before: change.after, after: { ...change.before, revision: 2, modified_by: 'desktop:local' } }] } } } as const;
+  return { applied: { operation_id: UNDO_V2, value: { changes: [{ segment_id: TARGET, changed: true, before: change.after, after: { ...change.before, revision: 2, modified_by: 'desktop:local' } }] } } };
 };
 
 const latestV2 = (): RecoveredPropagationV2 => ({
@@ -297,31 +297,33 @@ describe('editor store target presence', () => {
   });
 
   it('excludes a present-empty recipient from the propagation target list', () => {
-    const donor = row('s1', 'Shared', 'present');
-    const absent = row('s2', '', 'absent');
-    const protectedEmpty = row('s3', '', 'present');
-    const translated = row('s4', 'Other', 'present');
+    const donor = row('s1', 'Shared', 'present', 0, { source: 'Same source' });
+    const absent = row('s2', '', 'absent', 0, { source: 'Same source' });
+    const protectedEmpty = row('s3', '', 'present', 0, { source: 'Same source' });
+    const translated = row('s4', 'Other', 'present', 0, { source: 'Same source' });
     install([donor, absent, protectedEmpty, translated]);
     const targets = useEditorStore.getState().getIdenticalSegments('s1', { projectId: 'p', fileId: 'f' }).map(segment => segment.id);
     expect(targets).toEqual(['s2', 's4']);
   });
 
-  it('skips present-empty recipients in grid propagation and counts unchanged receipts as kept', async () => {
-    const donor = row('s1', 'Shared', 'present');
-    const absent = row('s2', '', 'absent');
-    const protectedEmpty = row('s3', '', 'present');
+  it('skips present-empty recipients in grid propagation and reports kept separately from failed', async () => {
+    const donor = row('s1', 'Shared', 'present', 0, { source: 'Same source' });
+    const absent = row('s2', '', 'absent', 0, { source: 'Same source' });
+    const protectedEmpty = row('s3', '', 'present', 0, { source: 'Same source' });
     install([donor, absent, protectedEmpty]);
     const grid = vi.spyOn(batchEditApi, 'applyGridPropagation').mockImplementation(async (request: GridPropagationRequest) => {
       const before = snapshotV2(absent, 0);
       const { target_present: _dropped, ...legacyBefore } = before;
-      const changes: SegmentChangeReceipt[] = [{ segment_id: 's2', changed: false, before: legacyBefore, after: legacyBefore }];
+      const changes: SegmentChangeReceipt[] = [{ segment_id: 's2', changed: true, before: legacyBefore,
+        after: { ...legacyBefore, target: 'Shared', status: 'draft', revision: 1, modified_by: 'desktop:local' } }];
       return { operation_id: request.operation_id, outcome: { applied: { operation_id: request.operation_id, value: { changes } } } };
     });
 
     const result = await useEditorStore.getState().batchPropagate();
 
     expect(grid.mock.calls[0]![0].groups.flatMap(group => group.targets.map(target => target.segment_id))).toEqual(['s2']);
-    expect(result).toMatchObject({ outcome: { kind: 'applied' }, propagated: 0, kept: 1, skipped: 1, failed: 0 });
+    expect(result).toMatchObject({ outcome: { kind: 'applied' }, propagated: 1, kept: 0, skipped: 1, failed: 0, requestSchema: 1 });
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 's2')).toMatchObject({ target: 'Shared', target_present: true, revision: 1 });
     expect(useEditorStore.getState().segments.find(segment => segment.id === 's3')).toMatchObject({ target: '', target_present: true });
   });
 
@@ -338,10 +340,10 @@ describe('editor store target presence', () => {
 
   it('replays a mixed V1 and V2 pending set after a restart, each under its own schema', async () => {
     installRecovery();
-    const pendingV1 = { state: 'pending', operation_id: OPERATION_V1, request: directV1() } as const;
-    const pendingV2 = { state: 'pending', operation_id: UNDO_V2, request: undoV2() } as const;
-    const completedV1 = { ...pendingV1, state: 'completed', outcome: directV1Outcome() } as const;
-    const completedV2 = { ...pendingV2, state: 'completed', outcome: undoV2Outcome() } as const;
+    const pendingV1: RecoverableBatchOperation = { state: 'pending', operation_id: OPERATION_V1, request: directV1() };
+    const pendingV2: RecoverableBatchOperationV2 = { state: 'pending', operation_id: UNDO_V2, request: undoV2() };
+    const completedV1: RecoverableBatchOperation = { state: 'completed', operation_id: OPERATION_V1, request: directV1(), outcome: directV1Outcome() };
+    const completedV2: RecoverableBatchOperationV2 = { state: 'completed', operation_id: UNDO_V2, request: undoV2(), outcome: undoV2Outcome() };
     vi.mocked(batchEditApi.discoverBatchRecovery)
       .mockResolvedValueOnce({ unacknowledged: [pendingV1], latest_propagation: null, unacknowledged_v2: [pendingV2] } as BatchRecoveryState)
       .mockResolvedValueOnce({ unacknowledged: [completedV1], latest_propagation: null, unacknowledged_v2: [completedV2] } as BatchRecoveryState)
@@ -363,10 +365,10 @@ describe('editor store target presence', () => {
   it('replays a retained uncertain V2 undo with its exact bytes through the V2 command', async () => {
     installRecovery([recoveryRow(DONOR, 'Recovered', 'present'), recoveryRow(TARGET, '', 'absent', 2)]);
     const { actor_id: _actor, ...request } = undoV2().request;
-    const propagation = { recovered: true, kind: 'direct', projectId: RECOVERY_PROJECT, scopeFileId: RECOVERY_FILE, operationId: OPERATION_V2,
+    const propagation: RecoveredPropagationResult = { recovered: true, kind: 'direct', projectId: RECOVERY_PROJECT, scopeFileId: RECOVERY_FILE, operationId: OPERATION_V2,
       donorIdentities: latestV2().donors, targetIdentities: [{ projectId: RECOVERY_PROJECT, fileId: RECOVERY_FILE, segmentId: TARGET }],
       changedTargetIdentities: [{ projectId: RECOVERY_PROJECT, fileId: RECOVERY_FILE, segmentId: TARGET }], receipt: receiptV2(), count: 1,
-      operationToken: 'recovery-0', projectSessionToken: 0, requestSchema: 2 } as const;
+      operationToken: 'recovery-0', projectSessionToken: 0, requestSchema: 2 };
     useEditorStore.setState({ pendingUndoOperation: { request: request as UndoSegmentBatchRequestV2, requestSchema: 2, propagation, affectedKeys: [],
       originalOperationId: OPERATION_V2, uncertain: true, selectionToken: 0, ownerToken: 'old', projectSessionToken: 0 } });
     const undo = vi.spyOn(batchEditApi, 'undoSegmentBatchV2').mockResolvedValue({ operation_id: UNDO_V2, outcome: undoV2Outcome() });
@@ -385,14 +387,18 @@ describe('editor store target presence', () => {
   });
 
   it('undoes a recovered V2 propagation through the V2 command and merges presence from the receipt', async () => {
-    installRecovery();
+    // The committed target row is exactly the receipt's `after`: the undo
+    // publishes only over a row that matches what it reverses.
+    installRecovery([recoveryRow(DONOR, 'Recovered', 'present'), { ...recoveryRow(TARGET, 'Recovered', 'present', 1), modified_by: 'desktop:local' }]);
     releaseNativeBinding();
     releaseNativeBinding = registerEditorNativeBindingProvider(() => ({ ...BINDING }));
     vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({ unacknowledged: [], latest_propagation: null, latest_propagation_v2: latestV2() } as BatchRecoveryState);
     await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, BINDING, () => true);
     expect(useEditorStore.getState().lastPropagation).toMatchObject({ recovered: true, operationId: OPERATION_V2, requestSchema: 2, count: 1 });
+    const undoValue = undoV2Outcome();
+    if (!('applied' in undoValue)) throw new Error('fixture must be applied');
     const undo = vi.spyOn(batchEditApi, 'undoSegmentBatchV2').mockImplementation(async request => ({ operation_id: request.operation_id,
-      outcome: { applied: { operation_id: request.operation_id, value: undoV2Outcome().applied.value } } }));
+      outcome: { applied: { operation_id: request.operation_id, value: undoValue.applied.value } } }));
     const undoV1 = vi.spyOn(batchEditApi, 'undoSegmentBatch').mockRejectedValue(new Error('V1 undo must not be used'));
 
     const response = await useEditorStore.getState().undoLastPropagation();
