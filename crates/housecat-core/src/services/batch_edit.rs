@@ -5940,3 +5940,7 @@ mod tests {
         assert_rejected(outcome, "operation_id_reused");
     }
 }
+
+#[cfg(test)]
+#[path = "batch_edit_v2_tests.rs"]
+mod batch_edit_v2_tests;

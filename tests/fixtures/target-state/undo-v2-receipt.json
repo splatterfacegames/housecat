@@ -1,0 +1,51 @@
+{
+  "applied": {
+    "operation_id": "10000000-0000-4000-8000-000000000031",
+    "value": {
+      "changes": [
+        {
+          "segment_id": "10000000-0000-4000-8000-000000000002",
+          "changed": true,
+          "before": {
+            "segment_id": "10000000-0000-4000-8000-000000000002",
+            "revision": 1,
+            "target": "x",
+            "target_present": true,
+            "status": "draft",
+            "notes": [],
+            "locked": false,
+            "staged": false,
+            "match_info": null,
+            "voice": {
+              "speaker_raw": null,
+              "speaker_id": null,
+              "speaker_source": null,
+              "phase_id": null,
+              "phase_source": null
+            },
+            "modified_by": "translator:local"
+          },
+          "after": {
+            "segment_id": "10000000-0000-4000-8000-000000000002",
+            "revision": 2,
+            "target": "",
+            "target_present": false,
+            "status": "draft",
+            "notes": [],
+            "locked": false,
+            "staged": false,
+            "match_info": null,
+            "voice": {
+              "speaker_raw": null,
+              "speaker_id": null,
+              "speaker_source": null,
+              "phase_id": null,
+              "phase_source": null
+            },
+            "modified_by": "translator:local"
+          }
+        }
+      ]
+    }
+  }
+}

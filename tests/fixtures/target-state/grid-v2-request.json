@@ -1,0 +1,30 @@
+{
+  "request": {
+    "operation_id": "10000000-0000-4000-8000-000000000030",
+    "actor_id": "translator:local",
+    "project_id": "20000000-0000-4000-8000-000000000001",
+    "scope_file_id": null,
+    "groups": [
+      {
+        "donor_file_id": "30000000-0000-4000-8000-000000000001",
+        "donor_segment_id": "10000000-0000-4000-8000-000000000001",
+        "donor_expected_revision": 1,
+        "donor_expected_source": "Same source",
+        "targets": [
+          {
+            "file_id": "30000000-0000-4000-8000-000000000001",
+            "segment_id": "10000000-0000-4000-8000-000000000002",
+            "expected_revision": 0
+          },
+          {
+            "file_id": "30000000-0000-4000-8000-000000000001",
+            "segment_id": "10000000-0000-4000-8000-000000000003",
+            "expected_revision": 3
+          }
+        ]
+      }
+    ]
+  },
+  "canonical": "{\"request_schema\":2,\"kind\":\"edit_segment_grid_batch\",\"actor_id\":\"translator:local\",\"project_id\":\"20000000-0000-4000-8000-000000000001\",\"scope_file_id\":null,\"groups\":[{\"donor_file_id\":\"30000000-0000-4000-8000-000000000001\",\"donor_segment_id\":\"10000000-0000-4000-8000-000000000001\",\"donor_expected_revision\":1,\"donor_expected_source\":\"Same source\",\"targets\":[{\"file_id\":\"30000000-0000-4000-8000-000000000001\",\"segment_id\":\"10000000-0000-4000-8000-000000000002\",\"expected_revision\":0},{\"file_id\":\"30000000-0000-4000-8000-000000000001\",\"segment_id\":\"10000000-0000-4000-8000-000000000003\",\"expected_revision\":3}]}]}",
+  "sha256": "bb8615381fe96e2fd52638d5e7db2b2479114ebec8b1e18fb36aae5f52da361d"
+}
