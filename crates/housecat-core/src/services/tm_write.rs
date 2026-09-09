@@ -116,6 +116,17 @@ pub enum TmWriteError {
         project_id: Uuid,
     },
 
+    /// The named project memory is linked to the project, but read-only
+    /// (`project_tm_links.read_only`). The project may match against it; a
+    /// confirm must not teach it.
+    #[error("Translation memory {tm_id} is linked read-only to project {project_id}")]
+    ResourceReadOnly {
+        /// The memory that was named.
+        tm_id: Uuid,
+        /// The project the segment belongs to.
+        project_id: Uuid,
+    },
+
     /// A unit already records this segment at this revision, and its text is
     /// not the text being confirmed. One revision cannot have produced two
     /// texts, so this is corruption or forgery; fail closed rather than pick.
@@ -303,7 +314,8 @@ pub fn add_segment_to_tm(
 /// 2. [`ConfirmTmPolicy::ProjectResource`]: the memory is loaded on `tx`.
 ///    Missing ⇒ [`TmWriteError::TmNotFound`]; not [`TmType::Project`] ⇒
 ///    [`TmWriteError::ProtectedResource`]; not in `project_tm_links` for the
-///    segment's project ⇒ [`TmWriteError::ResourceNotLinked`].
+///    segment's project ⇒ [`TmWriteError::ResourceNotLinked`]; linked with
+///    `read_only` set ⇒ [`TmWriteError::ResourceReadOnly`].
 /// 3. An absent, empty or blank target ⇒ [`TmWriteError::EmptyTarget`]; a
 ///    blank source ⇒ [`TmWriteError::EmptySource`].
 /// 4. A unit already recording this segment at this revision is returned
@@ -335,8 +347,14 @@ pub fn confirm_to_tm_in_tx(
             tm_type: tm.tm_type,
         });
     }
-    if !tm_repo::is_tm_linked(tx, &confirmed.project_id, &tm_id)? {
-        return Err(TmWriteError::ResourceNotLinked {
+    let link = tm_repo::find_tm_link(tx, &confirmed.project_id, &tm_id)?.ok_or(
+        TmWriteError::ResourceNotLinked {
+            tm_id,
+            project_id: confirmed.project_id,
+        },
+    )?;
+    if link.read_only {
+        return Err(TmWriteError::ResourceReadOnly {
             tm_id,
             project_id: confirmed.project_id,
         });
@@ -929,6 +947,40 @@ mod tests {
             tx.commit().unwrap();
 
             assert!(dump_units(&conn).is_empty());
+        }
+
+        /// A link the project holds read-only is a source of matches, not a
+        /// destination — the same as no link at all, but named for what it is.
+        #[test]
+        fn a_read_only_project_link_is_refused() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, false);
+            ProjectRepository::new(&fx.db)
+                .link_tm(&fx.project_id, &project_tm.id, 0, true)
+                .unwrap();
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TmWriteError::ResourceReadOnly { tm_id, project_id })
+                        if tm_id == project_tm.id && project_id == fx.project_id
+                ),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+
+            assert!(dump_units(&conn).is_empty());
+            assert_eq!(entry_count(&conn, &project_tm.id), 0);
         }
 
         #[test]

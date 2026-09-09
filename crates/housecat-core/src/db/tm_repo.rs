@@ -580,6 +580,37 @@ pub fn is_tm_linked(conn: &Connection, project_id: &Uuid, tm_id: &Uuid) -> DbRes
     Ok(linked)
 }
 
+/// One row of `project_tm_links`, as far as a writer needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TmLink {
+    /// Search priority.
+    pub priority: i32,
+    /// The project may read this memory but must not write to it.
+    pub read_only: bool,
+}
+
+/// The `project_tm_links` row for `(project_id, tm_id)`, if any — so a
+/// caller can tell "not linked" from "linked read-only".
+pub fn find_tm_link(
+    conn: &Connection,
+    project_id: &Uuid,
+    tm_id: &Uuid,
+) -> DbResult<Option<TmLink>> {
+    let link = conn
+        .query_row(
+            "SELECT priority, read_only FROM project_tm_links WHERE project_id = ? AND tm_id = ?",
+            params![project_id.to_string(), tm_id.to_string()],
+            |row| {
+                Ok(TmLink {
+                    priority: row.get(0)?,
+                    read_only: row.get::<_, i64>(1)? != 0,
+                })
+            },
+        )
+        .optional()?;
+    Ok(link)
+}
+
 /// Insert one unit and bump its memory's entry count, on the given
 /// connection. [`TmRepository::add_tu`] is this on a pooled connection.
 pub fn insert_tu(conn: &Connection, tu: &TranslationUnit) -> DbResult<()> {
@@ -861,5 +892,24 @@ mod tests {
         .unwrap();
         assert!(is_tm_linked(&conn, &project_id, &tm.id).unwrap());
         assert!(!is_tm_linked(&conn, &Uuid::new_v4(), &tm.id).unwrap());
+    }
+
+    #[test]
+    fn find_tm_link_distinguishes_unlinked_from_read_only() {
+        let db = Database::in_memory().unwrap();
+        let tm = master_tm(&db);
+        let project_id = crate::db::test_support::insert_test_project(&db);
+
+        let conn = db.get().unwrap();
+        assert_eq!(find_tm_link(&conn, &project_id, &tm.id).unwrap(), None);
+        conn.execute(
+            "INSERT INTO project_tm_links (project_id, tm_id, priority, read_only) VALUES (?, ?, 7, 1)",
+            params![project_id.to_string(), tm.id.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            find_tm_link(&conn, &project_id, &tm.id).unwrap(),
+            Some(TmLink { priority: 7, read_only: true })
+        );
     }
 }
