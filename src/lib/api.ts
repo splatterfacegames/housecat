@@ -54,7 +54,7 @@ import type {
   VoiceContext,
   VoiceConsistencyResult,
 } from '../types';
-import type { EditRequest, EditResponse } from '../types/operation';
+import type { EditRequest, EditRequestV2, EditResponse, EditResponseV2, SegmentSnapshotV2, TargetPresence } from '../types/operation';
 import { emptyCardData } from '../types';
 
 import {
@@ -145,7 +145,7 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'backup_project', 'restore_project', 'restore_project_portable', 'list_project_files',
   'get_project_stats', 'calculate_project_stats', 'pretranslate_project', 'get_segment',
   'list_segments_by_file', 'list_segments_by_project', 'update_segment_target',
-  'apply_segment_edit',
+  'apply_segment_edit', 'apply_segment_edit_v2',
   'confirm_segment', 'lock_segment', 'get_segment_with_context', 'add_segment_note',
   'get_segment_notes', 'find_in_project', 'replace_in_project', 'create_tm', 'get_tm',
   'list_tms', 'delete_tm', 'find_tm_matches', 'add_tu_to_tm', 'concordance_search',
@@ -455,6 +455,20 @@ export class SegmentRevisionConflict extends Error {
   }
 }
 
+/**
+ * A schema-2 receipt must state presence; a snapshot that omits it is not a
+ * V2 snapshot and is refused rather than defaulted from the text. The result
+ * is the same partial-segment view V1 acknowledgements give callers, plus the
+ * pair.
+ */
+function acknowledgedSnapshotV2(snapshot: SegmentSnapshotV2): Segment {
+  if (typeof snapshot.target_present !== 'boolean' || typeof snapshot.target !== 'string' ||
+    (!snapshot.target_present && snapshot.target !== '')) {
+    throw new Error('The edit receipt did not state the target presence');
+  }
+  return snapshot as unknown as Segment;
+}
+
 export const segmentApi = {
   /**
    * A revision-checked edit: the caller presents the revision it read, and the
@@ -476,6 +490,24 @@ export const segmentApi = {
       throw new Error('Revision-checked edits require the desktop application');
     }
     return invoke('apply_segment_edit', { request }, options);
+  },
+
+  /**
+   * The schema-2 twin of `applyEdit`: the patch's `target` is an explicit
+   * `TargetChangeV2` (`'keep'`, `{ set }`, `'unset'`) and the receipt's
+   * snapshot carries `target_present`. Same revision and desktop rules.
+   */
+  applyEditV2: async (
+    request: EditRequestV2,
+    options: ApiInvokeOptions = { notification: 'interactive' }
+  ): Promise<EditResponseV2> => {
+    if (!Number.isSafeInteger(request.expected_revision)) {
+      throw new Error('Edit revision must be a safe integer');
+    }
+    if (!isTauri()) {
+      throw new Error('Revision-checked edits require the desktop application');
+    }
+    return invoke('apply_segment_edit_v2', { request }, options);
   },
 
   get: async (id: string): Promise<Segment | null> => {
@@ -516,14 +548,36 @@ export const segmentApi = {
    * Returns the acknowledged segment for a checked write, so the caller can
    * carry the new revision forward; null when there was nothing to check
    * against.
+   *
+   * With `presence` as well, the write goes through the schema-2 command and
+   * states the target explicitly: `Set(target)` when present, `Unset` when
+   * absent. The acknowledged segment then carries `target_present` from the
+   * receipt. Calls without `presence` keep the V1 command and bytes.
    */
   updateTarget: async (
     id: string,
     target: string,
     status: SegmentStatus,
     options: ApiInvokeOptions = { notification: 'interactive' },
-    expectedRevision?: number
+    expectedRevision?: number,
+    presence?: TargetPresence
   ): Promise<Segment | null> => {
+    if (isTauri() && expectedRevision !== undefined && presence !== undefined) {
+      if (!Number.isSafeInteger(expectedRevision)) {
+        throw new Error('Edit revision must be a safe integer');
+      }
+      const response = await invoke<EditResponseV2>('apply_segment_edit_v2', {
+        request: {
+          operation_id: crypto.randomUUID(),
+          segment_id: id,
+          expected_revision: expectedRevision,
+          patch: { target: presence === 'present' ? { set: target } : 'unset', status: { set: status } },
+        },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return acknowledgedSnapshotV2(response.outcome.applied.value.segment);
+    }
     if (isTauri() && expectedRevision !== undefined) {
       if (!Number.isSafeInteger(expectedRevision)) {
         throw new Error('Edit revision must be a safe integer');
@@ -546,6 +600,33 @@ export const segmentApi = {
     await delay(50);
     mockState.updateSegment(id, target, status);
     return null;
+  },
+
+  /**
+   * Write the complete target state the editor holds.
+   *
+   * An empty target is where the two meanings diverge, so every empty target
+   * is stated explicitly on the V2 wire: `Set("")` when present, `Unset` when
+   * absent. A target with text keeps the byte-identical V1 write it has
+   * always had; Rust lifts that with `TargetState::from_legacy`, which reads a
+   * nonempty string as present. Its V1 acknowledgement carries no
+   * `target_present`; the caller holds the pair it sent. Presence itself is
+   * state — it is never computed from the text here or anywhere else.
+   *
+   * Returns the underlying promise directly: the editor's save queue counts
+   * on the write starting synchronously and settling in one hop.
+   */
+  updateTargetState: (
+    id: string,
+    state: { target: string; present: boolean },
+    status: SegmentStatus,
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision?: number
+  ): Promise<Segment | null> => {
+    if (state.target !== '') {
+      return segmentApi.updateTarget(id, state.target, status, options, expectedRevision);
+    }
+    return segmentApi.updateTarget(id, state.target, status, options, expectedRevision, state.present ? 'present' : 'absent');
   },
 
   confirm: async (

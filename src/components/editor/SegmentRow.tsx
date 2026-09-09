@@ -380,6 +380,19 @@ export const SegmentRow = memo(function SegmentRow({
           >
             {highlightTags(segment.target)}
           </div>
+        ) : segment.target_present ? (
+          // Present with no text: the translator chose an empty line. It is
+          // distinguishable from a segment nobody has translated yet.
+          <div
+            data-target-presence="present-empty"
+            title="Intentionally empty translation"
+            style={{
+              color: 'var(--hc-text-subtle)',
+              fontStyle: 'italic',
+            }}
+          >
+            (empty)
+          </div>
         ) : (
           <div
             style={{

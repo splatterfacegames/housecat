@@ -114,7 +114,9 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
     useProjectStore.getState().selectFile(file ?? null);
     useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: selected,
       currentSegmentIndex: selected ? rows.findIndex(row => row.id === selected.id) : -1,
-      editingTarget: selected?.target ?? '', isDirty: false, isLoading: false, segmentContext: context,
+      // The draft takes the row's pair; presence is never read off the text.
+      editingTarget: selected?.target ?? '', editingTargetPresent: selected?.target_present ?? false,
+      isDirty: false, isLoading: false, segmentContext: context,
       error: null, committedConflict: null, filterStatus: 'all', filterMatchType: 'all', filterQaIssues: false, searchQuery: '',
       undoStack: [], redoStack: [], navigationHistory: [], navigationHistoryIndex: -1 });
   }
