@@ -40,6 +40,8 @@ pub(super) mod diagnostic {
     pub const COMPLEX_FIELD_CROSSES_CONTAINER: &str = "complex-field-crosses-container";
     pub const COMPLEX_FIELD_SHARES_RUN: &str = "complex-field-shares-run";
     pub const SOURCE_SLOT_NOT_REPRESENTED: &str = "source-slot-not-represented";
+    pub const UNWRITABLE_TEXT_SHELL: &str = "unwritable-text-shell";
+    pub const HYPERLINK_WITHOUT_RELATIONSHIP: &str = "hyperlink-without-relationship";
 }
 
 /// Frozen payload-hash domains: `SHA-256(LP(domain) || U64(1) || LP(range)...)`.
@@ -403,27 +405,110 @@ pub(super) fn is_movable_point_kind(kind: DocxOpaqueKindV1) -> bool {
     )
 }
 
-/// Closed visible-text classifier for an admitted opaque subtree. Field
-/// instructions are not rendered language text; every other non-whitespace
-/// character data, and text-bearing metadata attributes, are visible.
-fn opaque_has_visible_text(node: Node<'_, '_>) -> bool {
-    node.descendants().any(|descendant| {
-        if descendant.is_text() {
-            let parent_is_instruction = descendant.parent().is_some_and(|parent| {
-                parent.is_element()
-                    && matches!(parent.tag_name().name(), "instrText" | "delInstrText")
-            });
-            return !parent_is_instruction
-                && descendant
-                    .text()
-                    .is_some_and(|text| !text.chars().all(char::is_whitespace));
+/// Field keywords whose instruction carries no language text. Any other
+/// keyword (`QUOTE`, `TC`, `XE`, `HYPERLINK`, `ASK`, `FILLIN`, `MACROBUTTON`,
+/// ...) or an empty/unknown instruction locks the unit.
+const TEXT_FREE_FIELD_KEYWORDS: &[&str] = &[
+    "PAGE",
+    "NUMPAGES",
+    "NUMWORDS",
+    "NUMCHARS",
+    "SECTION",
+    "SECTIONPAGES",
+    "DATE",
+    "TIME",
+    "CREATEDATE",
+    "SAVEDATE",
+    "PRINTDATE",
+    "EDITTIME",
+    "REVNUM",
+    "SEQ",
+    "REF",
+    "PAGEREF",
+    "NOTEREF",
+    "TOC",
+];
+
+/// Closed rule: the first instruction token must be an allow-listed keyword
+/// or a formula (`=`); anything else is treated as visible language text.
+pub(super) fn field_instruction_is_text_free(instruction: &str) -> bool {
+    let Some(keyword) = instruction.split_whitespace().next() else {
+        return false;
+    };
+    keyword.starts_with('=')
+        || TEXT_FREE_FIELD_KEYWORDS
+            .iter()
+            .any(|allowed| keyword.eq_ignore_ascii_case(allowed))
+}
+
+/// Closed visible-text classifier over the elements of an admitted opaque
+/// subtree (optionally restricted to a byte range). Non-whitespace character
+/// data is visible unless it is a field instruction whose keyword is on the
+/// closed text-free list; `w:instr` attributes follow the same rule; text-
+/// bearing metadata attributes are visible; unknown cases lock.
+fn opaque_has_visible_text(
+    root: Node<'_, '_>,
+    range: Option<Range<usize>>,
+    index: &ElementIndex,
+) -> Result<bool, DocxTargetError> {
+    // Instruction text accumulated per complex-field nesting depth.
+    let mut instructions: Vec<Option<String>> = Vec::new();
+    for element in root.descendants().filter(Node::is_element) {
+        if let Some(range) = &range {
+            let element_range = index.range(element)?;
+            if !(range.contains(&element_range.start) && element_range.end <= range.end) {
+                continue;
+            }
         }
-        descendant.is_element()
-            && descendant.attributes().any(|attribute| {
-                matches!(attribute.name(), "descr" | "title" | "alt")
-                    && !attribute.value().trim().is_empty()
-            })
-    })
+        let local = element.tag_name().name();
+        if let Some(instruction) = element.attribute((word_ns(), "instr")) {
+            if !field_instruction_is_text_free(instruction) {
+                return Ok(true);
+            }
+        }
+        if is_word(element, "fldChar") {
+            match element.attribute((word_ns(), "fldCharType")) {
+                Some("begin") => instructions.push(Some(String::new())),
+                Some("separate") | Some("end") => {
+                    if let Some(Some(accumulated)) = instructions.last_mut().map(Option::take) {
+                        if !field_instruction_is_text_free(&accumulated) {
+                            return Ok(true);
+                        }
+                    }
+                    if element.attribute((word_ns(), "fldCharType")) == Some("end") {
+                        instructions.pop();
+                    }
+                }
+                _ => return Ok(true),
+            }
+            continue;
+        }
+        let is_instruction = matches!(local, "instrText" | "delInstrText");
+        for child in element.children().filter(|child| child.is_text()) {
+            let text = child.text().unwrap_or("");
+            if is_instruction {
+                match instructions.last_mut() {
+                    Some(Some(accumulated)) => accumulated.push_str(text),
+                    // Instruction text outside an open field is unknown.
+                    _ => return Ok(true),
+                }
+            } else if !text.chars().all(char::is_whitespace) {
+                return Ok(true);
+            }
+        }
+        if element.attributes().any(|attribute| {
+            matches!(attribute.name(), "descr" | "title" | "alt")
+                && !attribute.value().trim().is_empty()
+        }) {
+            return Ok(true);
+        }
+    }
+    // Unterminated instructions are unknown cases.
+    Ok(instructions.iter().any(|entry| {
+        entry
+            .as_ref()
+            .is_some_and(|accumulated| !field_instruction_is_text_free(accumulated))
+    }))
 }
 
 /// A Run whose shell can be cloned as a point-code carrier: only revision
@@ -1161,6 +1246,12 @@ fn build_skeleton(
     if manifest_spans != template_spans && builder.fixed_lock.is_none() {
         builder.fixed_lock = Some(diagnostic::SOURCE_SLOT_NOT_REPRESENTED);
     }
+    // A Run whose `w:t` shell is not writable can never spell its own text
+    // again, so no present state could retain it: lock the unit instead of
+    // letting present-empty or an edit delete source text.
+    if builder.run_shells.values().any(|shell| !shell.writable) {
+        builder.lock(diagnostic::UNWRITABLE_TEXT_SHELL);
+    }
 
     // The comparison oracle merges adjacent text templates that no code,
     // anchor or fixed occurrence separates; the source tree keeps them all.
@@ -1492,9 +1583,9 @@ impl<'a, 'd, 'input> SkeletonBuilder<'a, 'd, 'input> {
                 source_scope: parent_scope.clone(),
             },
         );
-        if opaque_has_visible_text_in_range(
+        if opaque_has_visible_text(
             self.paragraph,
-            begin_range.start..end_range.end,
+            Some(begin_range.start..end_range.end),
             self.index,
         )? {
             self.locked_visible
@@ -1602,6 +1693,26 @@ impl<'a, 'd, 'input> SkeletonBuilder<'a, 'd, 'input> {
                 shell_payload_sha256: shell_hash,
                 source: span.source.clone(),
             });
+            // The writer re-spells the shell from its raw qualified name, so
+            // the shell's prefix is a dependency of the Run that renders it.
+            let (shell_uri, _) = self.index.declaration_for(node, indexed.prefix())?;
+            if let Some(run) = self
+                .containers
+                .iter_mut()
+                .find(|item| item.container_id == run_id)
+            {
+                run.namespace_dependencies.push(DocxNamespaceDependencyV1 {
+                    prefix: indexed
+                        .prefix()
+                        .map_or(DocxNamespacePrefixV1::Default, |value| {
+                            DocxNamespacePrefixV1::Named(value.to_owned())
+                        }),
+                    namespace_uri: shell_uri,
+                    use_site: DocxNamespaceUseV1::ElementName,
+                });
+                run.namespace_dependencies.sort();
+                run.namespace_dependencies.dedup();
+            }
             match self.run_shells.get_mut(&run_id) {
                 None => {
                     self.run_shells.insert(
@@ -1636,7 +1747,7 @@ impl<'a, 'd, 'input> SkeletonBuilder<'a, 'd, 'input> {
                     "opaque payload {code_id} does not match the source manifest"
                 )));
             }
-            let visible = opaque_has_visible_text(node);
+            let visible = opaque_has_visible_text(node, None, self.index)?;
             if visible {
                 self.locked_visible.push((code_id.to_owned(), kind));
             }
@@ -1827,7 +1938,8 @@ impl<'a, 'd, 'input> SkeletonBuilder<'a, 'd, 'input> {
                 None if node.attribute((word_ns(), "anchor")).is_none() => {
                     self.lock(diagnostic::HYPERLINK_WITHOUT_TARGET)
                 }
-                None => {}
+                // Proposal: the relationship ID is required for a Hyperlink.
+                None => self.lock(diagnostic::HYPERLINK_WITHOUT_RELATIONSHIP),
             }
             id
         } else {
@@ -2111,36 +2223,6 @@ impl DeferredZone {
             }
         }
     }
-}
-
-fn opaque_has_visible_text_in_range(
-    root: Node<'_, '_>,
-    range: Range<usize>,
-    index: &ElementIndex,
-) -> Result<bool, DocxTargetError> {
-    for element in root.descendants().filter(Node::is_element) {
-        let element_range = index.range(element)?;
-        if range.contains(&element_range.start) && element_range.end <= range.end {
-            // Only check the element's own text children; descendants are
-            // visited by the outer loop.
-            let instruction = matches!(element.tag_name().name(), "instrText" | "delInstrText");
-            let visible_text = !instruction
-                && element.children().any(|child| {
-                    child.is_text()
-                        && child
-                            .text()
-                            .is_some_and(|text| !text.chars().all(char::is_whitespace))
-                });
-            let visible_attribute = element.attributes().any(|attribute| {
-                matches!(attribute.name(), "descr" | "title" | "alt")
-                    && !attribute.value().trim().is_empty()
-            });
-            if visible_text || visible_attribute {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// Start tag and end tag of an element. For a self-closing wrapper, the
