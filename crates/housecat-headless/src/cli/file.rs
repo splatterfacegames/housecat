@@ -37,6 +37,15 @@ enum FileCommand {
         #[arg(long, default_value = "xliff")]
         format: String,
     },
+    /// Export a preserved DOCX through the accepted engine, rendering the
+    /// translated package from the committed target pairs under an export
+    /// lease. A legacy DOCX project (no preserved epoch) is refused with
+    /// `legacy_project`; run its explicit conversion first.
+    ExportPreserved {
+        file_id: String,
+        /// Output path; replaced atomically, untouched on any failure
+        output_path: String,
+    },
     /// Import a TMX file into a translation memory
     ImportTmx {
         tm_id: String,
@@ -104,6 +113,30 @@ pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segmen
     if let Err(e) = voice::resolve_speakers(db, project_id) {
         eprintln!("Warning: speaker alias resolution failed after import: {}", e);
     }
+}
+
+/// The one body behind `file export-preserved` and the MCP
+/// `file_export_preserved` tool: the asset store beside the database, the
+/// service call, and the service's machine code in front of its message.
+pub(crate) fn export_preserved(
+    db: &Database,
+    file_id: Uuid,
+    output_path: &std::path::Path,
+) -> Result<housecat_core::services::docx_delivery::DocxExportReceipt, String> {
+    use housecat_core::db::archive_store::AssetStore;
+    use housecat_core::services::docx_delivery::{export_docx_preserved, DocxExportRequest};
+
+    let store = AssetStore::for_database(db);
+    export_docx_preserved(
+        db,
+        &store,
+        &DocxExportRequest {
+            file_id,
+            destination: output_path,
+            expected_revisions: &[],
+        },
+    )
+    .map_err(|error| format!("{}: {error}", error.code()))
 }
 
 impl FileArgs {
@@ -220,6 +253,13 @@ impl FileArgs {
                 }.map_err(|e| anyhow::anyhow!("{}", e))?;
 
                 println!("{}", serde_json::json!({ "exported": output_path }));
+            }
+            FileCommand::ExportPreserved { file_id, output_path } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let path = PathBuf::from(output_path);
+                let receipt = export_preserved(&rt.db, file_uuid, &path)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
             }
             FileCommand::ImportTmx { tm_id, file_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
@@ -933,6 +973,52 @@ SC01_0030,,ナレーション行です。,\r\n";
             vtt, VTT_WITHOUT_SPEAKERS,
             "a speakerless VTT round trip must return the file it was given",
         );
+    }
+
+    /// `file export-preserved` reaches the service: a legacy DOCX import is
+    /// refused with `legacy_project` naming the conversion entry, nothing
+    /// is written, and the ordinary `file export` DOCX refusal is unchanged.
+    #[tokio::test]
+    async fn export_preserved_reaches_the_service_and_export_is_untouched() {
+        const DOCX: &[u8] =
+            include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        let tmp = TempDir::new("docx-preserved");
+        let rt = runtime();
+        let project_id = make_project(&rt, tmp.path());
+        let file = tmp.path().join("legacy.docx");
+        fs::write(&file, DOCX).unwrap();
+        // The legacy string parser, exactly as `file import` runs it today.
+        import(&rt, &project_id, &file).await;
+        let file_id = only_file_id(&rt, &project_id);
+        let out = tmp.path().join("out.docx");
+
+        let error = FileArgs {
+            cmd: FileCommand::ExportPreserved {
+                file_id: file_id.to_string(),
+                output_path: out.to_string_lossy().into_owned(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("legacy_project: "), "{error}");
+        assert!(error.contains("convert_legacy_docx_project"), "{error}");
+        assert!(!out.exists());
+
+        let error = FileArgs {
+            cmd: FileCommand::Export {
+                file_id: file_id.to_string(),
+                output_path: out.to_string_lossy().into_owned(),
+                format: "docx".into(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(error, "Unsupported export format: docx");
+        assert!(!out.exists());
     }
 
     /// Cross-format subtitle export must not leak one format's millisecond

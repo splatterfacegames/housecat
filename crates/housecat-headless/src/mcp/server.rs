@@ -749,6 +749,17 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "file_export_preserved",
+            "Export a preserved DOCX through the accepted engine: the translated package is              rendered from the committed target pairs of every segment under an export lease              and published atomically; an untouched import exports byte-identical to the              original. Refuses a legacy DOCX project (no preserved epoch) with              `legacy_project`, naming its explicit conversion entry. Never falls back to the              string writer.",
+            schema(
+                json!({
+                    "file_id": p_str("Project file UUID"),
+                    "output_path": p_str("Path to write; untouched on any failure"),
+                }),
+                &["file_id", "output_path"],
+            ),
+        ),
+        Tool::new(
             "git_checkpoint_create",
             "Commit all current changes in a project's git repository",
             schema(
@@ -1008,6 +1019,7 @@ impl HousecatMcp {
             "mt_translate" => self.mt_translate(params).await,
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
+            "file_export_preserved" => self.file_export_preserved(params).await,
             "git_checkpoint_create" => self.git_checkpoint_create(params).await,
             "voice_list_characters" => self.voice_list_characters(params).await,
             "voice_create_character" => self.voice_create_character(params).await,
@@ -1884,6 +1896,18 @@ impl HousecatMcp {
         }))
     }
 
+    async fn file_export_preserved(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
+        let output_path = PathBuf::from(req_str(params, "output_path")?);
+        // The same body the CLI subcommand runs; the service does the work.
+        let receipt = crate::cli::file::export_preserved(&self.rt.db, file_id, &output_path)
+            .map_err(internal)?;
+        Self::json_response(serde_json::to_value(receipt).map_err(internal)?)
+    }
+
     // -- git ---------------------------------------------------------------
 
     async fn git_checkpoint_create(
@@ -2330,6 +2354,8 @@ mod tests {
         "mt_translate",
         "file_import",
         "file_export",
+        // L07-03: preserved DOCX delivery.
+        "file_export_preserved",
         "git_checkpoint_create",
         "voice_list_characters",
         "voice_create_character",
@@ -2351,11 +2377,12 @@ mod tests {
     ];
 
     /// The catalogue count is recorded here on purpose so a tool added or
-    /// dropped by accident is a visible change. L02-08 raised it from 39 to 44.
+    /// dropped by accident is a visible change. L02-08 raised it from 39 to
+    /// 44; L07-03 added `file_export_preserved`: 45.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 44);
-        assert_eq!(EXPECTED.len(), 44);
+        assert_eq!(tools().len(), 45);
+        assert_eq!(EXPECTED.len(), 45);
     }
 
     #[test]
@@ -3425,6 +3452,48 @@ mod tests {
                 && written.contains("00:00:05.500 --> 00:00:07.000"),
             "the export invented timings instead of using the file's own:\n{written}",
         );
+    }
+
+    /// `file_export_preserved` reaches the service: a legacy DOCX import is
+    /// refused with `legacy_project` naming the conversion entry and nothing
+    /// is written; `file_export` still refuses DOCX through the core writer.
+    #[tokio::test]
+    async fn file_export_preserved_reaches_the_service_and_file_export_is_untouched() {
+        use housecat_core::db::ProjectRepository;
+        const DOCX: &[u8] =
+            include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+
+        let tmp = TempDir::new("docx-preserved");
+        let (mcp, project_id) = server_with_project(tmp.path());
+        let file = tmp.path().join("legacy.docx");
+        std::fs::write(&file, DOCX).unwrap();
+        mcp.dispatch("file_import", &import_params(&project_id, &file))
+            .await
+            .expect("legacy file_import failed");
+        let file_id = ProjectRepository::new(&mcp.rt.db)
+            .list_files(&project_id)
+            .unwrap()[0]
+            .id;
+        let out = tmp.path().join("out.docx");
+        let mut params = JsonObject::new();
+        params.insert("file_id".into(), json!(file_id.to_string()));
+        params.insert("output_path".into(), json!(out.to_string_lossy()));
+
+        let error = mcp
+            .dispatch("file_export_preserved", &params)
+            .await
+            .unwrap_err();
+        assert!(error.message.starts_with("legacy_project: "), "{}", error.message);
+        assert!(error.message.contains("convert_legacy_docx_project"), "{}", error.message);
+        assert!(!out.exists());
+
+        let error = mcp.dispatch("file_export", &params).await.unwrap_err();
+        assert!(error.message.contains("not supported"), "{}", error.message);
+        assert!(!out.exists());
+        // A required argument missing is invalid params, before the service.
+        let mut incomplete = JsonObject::new();
+        incomplete.insert("file_id".into(), json!(file_id.to_string()));
+        assert!(mcp.dispatch("file_export_preserved", &incomplete).await.is_err());
     }
 
     // -- V2 (explicit target presence) ---------------------------------------

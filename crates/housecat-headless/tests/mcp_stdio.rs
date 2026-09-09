@@ -48,6 +48,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "mt_translate",
     "file_import",
     "file_export",
+    // L07-03: preserved DOCX delivery.
+    "file_export_preserved",
     "git_checkpoint_create",
     "voice_list_characters",
     "voice_create_character",
