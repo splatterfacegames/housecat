@@ -1090,6 +1090,15 @@ pub fn restore_project_to(
             publish_path: None,
         }
     };
+    // L14-06: format-2 presence lift on schema 10. The row-decode check
+    // below demands every destination column; a schema-9 archive's
+    // segments lack target_present, so the three populations are settled
+    // here first (B1 rule) and a mixed table is rejected as a whole.
+    for (name, table) in &mut decoded {
+        if name == "segments" {
+            lift_format2_segment_presence(&mut table.rows)?;
+        }
+    }
     let read_conn = &conn;
     let mut reconciled = HashSet::<(String, String)>::new();
     for (name, table) in &decoded {
@@ -2990,6 +2999,51 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
             if let Err(_error) = recover_pending_restore(db, &path) {
                 log::warn!("pending restore remains recoverable: restore_recovery_failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Contract, format-2 rule (B1 in the freeze review) on the restore path:
+/// a `segments` table whose rows all lack `target_present` was produced at
+/// schema 9 and is lifted row by row — empty text is `("",0)`, nonempty
+/// text is `(text,1)`; a table whose rows all carry the column keeps every
+/// exact pair, admitted only as a JSON integer 0/1 consistent with the text;
+/// a table that mixes the two populations has no single provenance and is
+/// rejected as a whole. Nothing else about the rows changes.
+fn lift_format2_segment_presence(
+    rows: &mut [BTreeMap<String, serde_json::Value>],
+) -> ProjectBackupResult<()> {
+    let with_column = rows.iter().filter(|row| row.contains_key("target_present")).count();
+    if with_column != 0 && with_column != rows.len() {
+        return Err(ProjectBackupError::Invalid(format!(
+            "segments table is mixed: {with_column} of {} rows carry target_present; a format-2 segments table must carry the column on every row or on none",
+            rows.len()
+        )));
+    }
+    for row in rows.iter_mut() {
+        let Some(serde_json::Value::String(target)) = row.get("target") else {
+            return Err(ProjectBackupError::Invalid(
+                "segments row target is not a text value; its presence cannot be settled".into(),
+            ));
+        };
+        match row.get("target_present") {
+            None => {
+                let present = i64::from(!target.is_empty());
+                row.insert("target_present".into(), serde_json::json!(present));
+            }
+            Some(serde_json::Value::Number(number)) if number.is_i64() && matches!(number.as_i64(), Some(0 | 1)) => {
+                if number.as_i64() == Some(0) && !target.is_empty() {
+                    return Err(ProjectBackupError::Invalid(
+                        "segments row has target_present 0 with a nonempty target".into(),
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "segments row target_present must be the JSON integer 0 or 1, not {other}"
+                )));
             }
         }
     }
