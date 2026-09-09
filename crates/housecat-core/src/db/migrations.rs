@@ -671,12 +671,30 @@ fn validate_dispatch_ledger_data(
     }
 
     if has_dispatches {
+        // The supported pairs are exactly the three batch kinds at schema 1
+        // or 2. A known kind at any other schema was written by a build this
+        // one does not know; refuse to open rather than guess at it. Unknown
+        // kinds keep the existing opaque, non-auto-replay admission.
+        let unsupported_known_schema: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM operation_dispatches d
+                WHERE d.kind IN ('edit_segment_batch', 'edit_segment_grid_batch', 'undo_segment_batch')
+                  AND d.request_schema NOT IN (1, 2)
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if unsupported_known_schema {
+            return Err(dispatch_migration_error(
+                "known batch dispatch uses an unsupported request schema; only schema 1 and 2 are admitted",
+            ));
+        }
         let invalid_known_json: bool = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM operation_dispatches d
-                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1))
+                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2)))
                   AND (json_valid(d.request_json) = 0
                        OR json_type(d.request_json, '$') IS NOT 'object')
             )",
@@ -691,9 +709,9 @@ fn validate_dispatch_ledger_data(
         let invalid_known_identity: bool = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM operation_dispatches d
-                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1))
+                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2)))
                   AND (json_type(d.request_json, '$.project_id') IS NOT 'text'
                        OR json_extract(d.request_json, '$.project_id') <> d.project_id
                        OR json_type(d.request_json, '$.actor_id') IS NOT 'text'
@@ -713,9 +731,9 @@ fn validate_dispatch_ledger_data(
         }
         let mut statement = conn.prepare(
             "SELECT request_json, request_sha256 FROM operation_dispatches d
-             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)",
+             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2))",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
