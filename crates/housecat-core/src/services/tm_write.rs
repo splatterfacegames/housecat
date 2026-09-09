@@ -376,4 +376,632 @@ mod tests {
             VoiceScope::character("miyako")
         );
     }
+
+    // =========================================================
+    // confirm_to_tm_in_tx — the transaction participant (L04-05)
+    // =========================================================
+    //
+    // Every test here asserts on a `SELECT *` dump of `translation_units`
+    // taken through the same connection after the transaction is resolved,
+    // never on the returned value alone.
+
+    mod confirm {
+        use super::*;
+
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        use rusqlite::Connection;
+
+        use crate::db::ProjectRepository;
+        use crate::models::{ActorId, OperationId, RevisionToken, TmType};
+
+        type Row = HashMap<String, String>;
+
+        /// `SELECT *` over translation_units, every column stringified, keyed by
+        /// column name so an assertion reads as the column it is about.
+        fn dump_units(conn: &Connection) -> Vec<Row> {
+            let mut stmt = conn
+                .prepare("SELECT * FROM translation_units ORDER BY created_at, id")
+                .unwrap();
+            let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+            stmt.query_map([], |row| {
+                let mut out = Row::new();
+                for (i, name) in names.iter().enumerate() {
+                    let value = match row.get_ref(i)? {
+                        rusqlite::types::ValueRef::Null => "NULL".to_string(),
+                        rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+                        rusqlite::types::ValueRef::Real(v) => v.to_string(),
+                        rusqlite::types::ValueRef::Text(t) => {
+                            String::from_utf8_lossy(t).into_owned()
+                        }
+                        rusqlite::types::ValueRef::Blob(b) => format!("<blob {}>", b.len()),
+                    };
+                    out.insert(name.clone(), value);
+                }
+                Ok(out)
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        }
+
+        fn entry_count(conn: &Connection, tm_id: &Uuid) -> i64 {
+            conn.query_row(
+                "SELECT entry_count FROM translation_memories WHERE id = ?",
+                [tm_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        }
+
+        /// The four provenance keys, read back out of the stored metadata JSON.
+        fn provenance(row: &Row) -> HashMap<String, String> {
+            let metadata: crate::models::TuMetadata =
+                serde_json::from_str(&row["metadata"]).unwrap();
+            metadata.properties
+        }
+
+        /// A memory of the given type, created directly so a Project memory
+        /// needs no client row. `linked` adds the `project_tm_links` row.
+        fn memory(fx: &Fixture, tm_type: TmType, linked: bool) -> TranslationMemory {
+            let mut tm = TranslationMemory::new_master(
+                format!("{tm_type:?}"),
+                LanguageCode::new_unchecked("ja-JP"),
+                LanguageCode::new_unchecked("en-US"),
+            );
+            tm.tm_type = tm_type;
+            TmRepository::new(&fx.db).create_tm(&tm).unwrap();
+            if linked {
+                ProjectRepository::new(&fx.db)
+                    .link_tm(&fx.project_id, &tm.id, 0, false)
+                    .unwrap();
+            }
+            tm
+        }
+
+        fn actor() -> ActorId {
+            ActorId("test:reviewer".to_string())
+        }
+
+        fn confirmed_input<'a>(
+            fx: &Fixture,
+            segment: &'a Segment,
+            revision: i64,
+            voice: VoiceScope,
+        ) -> ConfirmedSegment<'a> {
+            ConfirmedSegment {
+                segment_id: segment.id,
+                project_id: fx.project_id,
+                file_id: fx.file_id,
+                revision: RevisionToken(revision),
+                source: &segment.source,
+                target: &segment.target,
+                target_present: !segment.target.is_empty(),
+                context_prev: None,
+                context_next: None,
+                voice,
+            }
+        }
+
+        thread_local! {
+            static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn record_sql(sql: &str) {
+            TRACE.with(|t| t.borrow_mut().push(sql.to_string()));
+        }
+
+        // ---------------------------------------------------------
+        // Rule 1: no policy, no reads, no writes
+        // ---------------------------------------------------------
+
+        #[test]
+        fn none_policy_touches_nothing() {
+            let fx = fixture();
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            conn.trace(Some(record_sql));
+            let tx = conn.transaction().unwrap();
+            TRACE.with(|t| t.borrow_mut().clear());
+
+            let receipt = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::None,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap();
+
+            let statements = TRACE.with(|t| t.borrow().clone());
+            tx.commit().unwrap();
+            conn.trace(None);
+
+            assert_eq!(receipt, None);
+            assert!(
+                statements.is_empty(),
+                "policy None must execute no SQL at all, saw: {statements:?}"
+            );
+            assert!(dump_units(&conn).is_empty());
+        }
+
+        // ---------------------------------------------------------
+        // Rule 2: only a linked Project memory is a destination
+        // ---------------------------------------------------------
+
+        #[test]
+        fn a_master_tm_is_never_a_destination() {
+            let fx = fixture();
+            // `fx.tm` is a real TmType::Master row; link it anyway to prove the
+            // type check comes before the link check.
+            ProjectRepository::new(&fx.db)
+                .link_tm(&fx.project_id, &fx.tm.id, 0, false)
+                .unwrap();
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: fx.tm.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TmWriteError::ProtectedResource { tm_id, tm_type: TmType::Master })
+                        if tm_id == fx.tm.id
+                ),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+
+            assert!(dump_units(&conn).is_empty());
+            assert_eq!(entry_count(&conn, &fx.tm.id), 0);
+        }
+
+        #[test]
+        fn a_reference_tm_is_never_a_destination() {
+            let fx = fixture();
+            let reference = memory(&fx, TmType::Reference, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: reference.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TmWriteError::ProtectedResource { tm_id, tm_type: TmType::Reference })
+                        if tm_id == reference.id
+                ),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+
+            assert!(dump_units(&conn).is_empty());
+        }
+
+        #[test]
+        fn an_unlinked_project_tm_is_refused() {
+            let fx = fixture();
+            let unlinked = memory(&fx, TmType::Project, false);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: unlinked.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TmWriteError::ResourceNotLinked { tm_id, project_id })
+                        if tm_id == unlinked.id && project_id == fx.project_id
+                ),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+
+            assert!(dump_units(&conn).is_empty());
+        }
+
+        #[test]
+        fn a_missing_tm_is_an_error() {
+            let fx = fixture();
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+            let missing = Uuid::new_v4();
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: missing },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(result, Err(TmWriteError::TmNotFound(id)) if id == missing),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+            assert!(dump_units(&conn).is_empty());
+        }
+
+        // ---------------------------------------------------------
+        // Rules 4 and 5: the first confirm, and its provenance
+        // ---------------------------------------------------------
+
+        #[test]
+        fn first_confirm_writes_one_provenanced_unit() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(
+                &fx,
+                0,
+                "きらい",
+                "I hate you.",
+                Some(fx.miyako.id),
+                Some(fx.p3.id),
+            );
+            // The same resolver the lookup path uses, run before the
+            // transaction takes the pool's only connection.
+            let scope = voice::scope_for_segment(&fx.db, &segment).unwrap();
+            assert_eq!(scope, VoiceScope::new("miyako", "p3-yandere"));
+
+            let operation_id = OperationId(Uuid::new_v4());
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let receipt = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, scope.clone()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id },
+                operation_id,
+                &actor(),
+            )
+            .unwrap()
+            .expect("a linked project memory is written");
+            tx.commit().unwrap();
+
+            assert!(receipt.created);
+            assert_eq!(receipt.tm_id, project_tm.id);
+
+            let units = dump_units(&conn);
+            assert_eq!(units.len(), 1, "{units:?}");
+            let unit = &units[0];
+            assert_eq!(unit["id"], receipt.tu_id.to_string());
+            assert_eq!(unit["tm_id"], project_tm.id.to_string());
+            assert_eq!(unit["source"], "きらい");
+            assert_eq!(unit["target"], "I hate you.");
+            assert_eq!(unit["origin"], "confirm");
+            assert_eq!(unit["created_by"], "test:reviewer");
+            assert_eq!(unit["voice_character_key"], "miyako");
+            assert_eq!(unit["voice_phase_key"], "p3-yandere");
+            assert_eq!(unit["source_lang"], "ja-JP");
+            assert_eq!(unit["target_lang"], "en-US");
+
+            let props = provenance(unit);
+            assert_eq!(props["confirm.segment_id"], segment.id.to_string());
+            assert_eq!(props["confirm.revision"], "3");
+            assert_eq!(props["confirm.operation_id"], operation_id.0.to_string());
+            assert_eq!(props["confirm.file_id"], fx.file_id.to_string());
+
+            assert_eq!(entry_count(&conn, &project_tm.id), 1);
+        }
+
+        #[test]
+        fn a_retry_at_the_same_revision_replays_the_unit() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+            let policy = ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id };
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let first = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            tx.commit().unwrap();
+            let before = dump_units(&conn);
+
+            // A different operation id: the retry is a new attempt, not a
+            // replay of the operation, and still lands on the same unit.
+            let tx = conn.transaction().unwrap();
+            let second = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            tx.commit().unwrap();
+
+            assert!(first.created);
+            assert!(!second.created);
+            assert_eq!(second.tu_id, first.tu_id);
+            assert_eq!(second.tm_id, first.tm_id);
+            assert_eq!(dump_units(&conn), before, "the retry changed the table");
+            assert_eq!(entry_count(&conn, &project_tm.id), 1);
+        }
+
+        #[test]
+        fn a_new_revision_is_a_new_unit() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+            let policy = ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id };
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let first = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            tx.commit().unwrap();
+
+            let mut revised = segment.clone();
+            revised.set_target("I can't stand you.".to_string());
+
+            let tx = conn.transaction().unwrap();
+            let second = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &revised, 4, VoiceScope::none()),
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            tx.commit().unwrap();
+
+            assert!(second.created);
+            assert_ne!(second.tu_id, first.tu_id);
+
+            let units = dump_units(&conn);
+            assert_eq!(units.len(), 2, "both revisions are retained");
+            let targets: Vec<&str> = units.iter().map(|u| u["target"].as_str()).collect();
+            assert!(targets.contains(&"I hate you."));
+            assert!(targets.contains(&"I can't stand you."));
+            let revisions: Vec<String> = units
+                .iter()
+                .map(|u| provenance(u)["confirm.revision"].clone())
+                .collect();
+            assert!(revisions.contains(&"3".to_string()));
+            assert!(revisions.contains(&"4".to_string()));
+            assert_eq!(entry_count(&conn, &project_tm.id), 2);
+        }
+
+        #[test]
+        fn forged_text_at_a_known_revision_fails_closed() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+            let policy = ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id };
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let first = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            tx.commit().unwrap();
+            let before = dump_units(&conn);
+
+            // Same segment, same revision, different words.
+            let mut forged = segment.clone();
+            forged.set_target("I love you.".to_string());
+
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &forged, 3, VoiceScope::none()),
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TmWriteError::ProvenanceMismatch { tu_id, segment_id, revision })
+                        if tu_id == first.tu_id
+                            && segment_id == segment.id
+                            && revision == RevisionToken(3)
+                ),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+
+            assert_eq!(dump_units(&conn), before);
+        }
+
+        // ---------------------------------------------------------
+        // Rule 3: nothing to reuse
+        // ---------------------------------------------------------
+
+        #[test]
+        fn a_present_empty_target_is_refused() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(&fx, 0, "……", "", None, None);
+            let policy = ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id };
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+
+            // ("", present): a deliberate silence, not a translation to reuse.
+            let mut input = confirmed_input(&fx, &segment, 1, VoiceScope::none());
+            input.target_present = true;
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &input,
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(result, Err(TmWriteError::EmptyTarget(id)) if id == segment.id),
+                "{result:?}"
+            );
+
+            // ("", absent): untranslated.
+            input.target_present = false;
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &input,
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(matches!(result, Err(TmWriteError::EmptyTarget(_))), "{result:?}");
+
+            // Whitespace-only, present: still nothing to reuse.
+            input.target = "   ";
+            input.target_present = true;
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &input,
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(matches!(result, Err(TmWriteError::EmptyTarget(_))), "{result:?}");
+
+            // And a blank source with a real target.
+            input.source = " ";
+            input.target = "Silence.";
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &input,
+                &policy,
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(result, Err(TmWriteError::EmptySource(id)) if id == segment.id),
+                "{result:?}"
+            );
+
+            tx.commit().unwrap();
+            assert!(dump_units(&conn).is_empty());
+            assert_eq!(entry_count(&conn, &project_tm.id), 0);
+        }
+
+        // ---------------------------------------------------------
+        // Rule 6 / atomicity: the write lives on the caller's transaction
+        // ---------------------------------------------------------
+
+        #[test]
+        fn a_rolled_back_transaction_leaves_no_unit() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let receipt = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(receipt.created);
+
+            // Visible inside the transaction...
+            let inside = dump_units(&tx);
+            assert_eq!(inside.len(), 1);
+            assert_eq!(inside[0]["id"], receipt.tu_id.to_string());
+
+            // ...and gone once the caller rolls back, which is what proves the
+            // participant wrote on `tx` and did not open a connection of its own.
+            tx.rollback().unwrap();
+
+            assert!(dump_units(&conn).is_empty());
+            assert_eq!(entry_count(&conn, &project_tm.id), 0);
+
+            // The pool's only connection is the one we hold: had the participant
+            // fetched another it would have blocked or failed above.
+        }
+
+        /// A caller-supplied phase without a character is normalised away, the
+        /// same rule `normalize_scope` applies for every other caller.
+        #[test]
+        fn an_orphan_phase_key_is_not_stored() {
+            let fx = fixture();
+            let project_tm = memory(&fx, TmType::Project, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+            let orphan = VoiceScope {
+                character_key: None,
+                phase_key: Some("p3-yandere".into()),
+            };
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, orphan),
+                &ConfirmTmPolicy::ProjectResource { tm_id: project_tm.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            )
+            .unwrap()
+            .unwrap();
+            tx.commit().unwrap();
+
+            let units = dump_units(&conn);
+            assert_eq!(units[0]["voice_character_key"], "NULL");
+            assert_eq!(units[0]["voice_phase_key"], "NULL");
+        }
+
+        /// The policy's wire shape: explicit, closed, snake_case.
+        #[test]
+        fn policy_serializes_explicitly() {
+            let none: ConfirmTmPolicy = serde_json::from_str("\"none\"").unwrap();
+            assert_eq!(none, ConfirmTmPolicy::None);
+
+            let id = Uuid::new_v4();
+            let json = format!("{{\"project_resource\":{{\"tm_id\":\"{id}\"}}}}");
+            let resource: ConfirmTmPolicy = serde_json::from_str(&json).unwrap();
+            assert_eq!(resource, ConfirmTmPolicy::ProjectResource { tm_id: id });
+            assert_eq!(serde_json::to_string(&resource).unwrap(), json);
+
+            // No guessing: an unknown key is rejected rather than read as None.
+            assert!(serde_json::from_str::<ConfirmTmPolicy>("{\"master\":{}}").is_err());
+        }
+    }
 }

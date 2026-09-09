@@ -651,4 +651,131 @@ mod tests {
         let tm_loaded = repo.get_tm(&tm.id).unwrap().unwrap();
         assert_eq!(tm_loaded.entry_count, 1);
     }
+
+    // =========================================================
+    // Connection-scoped write path (L04-05)
+    // =========================================================
+
+    fn master_tm(db: &Database) -> TranslationMemory {
+        let tm = TranslationMemory::new_master(
+            "Test TM".to_string(),
+            LanguageCode::new_unchecked("en-US"),
+            LanguageCode::new_unchecked("ja-JP"),
+        );
+        TmRepository::new(db).create_tm(&tm).unwrap();
+        tm
+    }
+
+    fn unit(tm_id: Uuid, source: &str, target: &str) -> TranslationUnit {
+        TranslationUnit::new(
+            tm_id,
+            LanguageCode::new_unchecked("en-US"),
+            LanguageCode::new_unchecked("ja-JP"),
+            source.to_string(),
+            target.to_string(),
+        )
+    }
+
+    /// `insert_tu` on a transaction is the same write `add_tu` performs —
+    /// including the entry-count bump — but stays inside the caller's
+    /// transaction, so a rollback takes the unit and the count with it.
+    #[test]
+    fn insert_tu_writes_on_the_given_transaction_only() {
+        let db = Database::in_memory().unwrap();
+        let tm = master_tm(&db);
+        let tu = unit(tm.id, "Hello World", "こんにちは世界");
+
+        let mut conn = db.get().unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_tu(&tx, &tu).unwrap();
+        assert_eq!(
+            tx.query_row(
+                "SELECT entry_count FROM translation_memories WHERE id = ?",
+                [tm.id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1
+        );
+        tx.rollback().unwrap();
+
+        let stored: i64 = conn
+            .query_row("SELECT COUNT(*) FROM translation_units", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, 0);
+        assert_eq!(find_tm(&conn, &tm.id).unwrap().unwrap().entry_count, 0);
+
+        // And committed, it reads back through the pooled repository exactly
+        // as an `add_tu` unit would.
+        let tx = conn.transaction().unwrap();
+        insert_tu(&tx, &tu).unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        let repo = TmRepository::new(&db);
+        assert_eq!(repo.get_tu(&tu.id).unwrap().unwrap().source, "Hello World");
+        assert_eq!(repo.get_tm(&tm.id).unwrap().unwrap().entry_count, 1);
+    }
+
+    #[test]
+    fn find_confirmed_tu_matches_on_provenance_properties() {
+        let db = Database::in_memory().unwrap();
+        let tm = master_tm(&db);
+        let other_tm = master_tm(&db);
+        let segment_id = Uuid::new_v4();
+
+        let mut confirmed = unit(tm.id, "Hello", "こんにちは");
+        confirmed
+            .metadata
+            .properties
+            .insert("confirm.segment_id".into(), segment_id.to_string());
+        confirmed
+            .metadata
+            .properties
+            .insert("confirm.revision".into(), "3".into());
+
+        // Same words, no provenance: must not be mistaken for the confirm.
+        let plain = unit(tm.id, "Hello", "こんにちは");
+
+        // Same provenance, different memory.
+        let mut elsewhere = unit(other_tm.id, "Hello", "こんにちは");
+        elsewhere.metadata.properties = confirmed.metadata.properties.clone();
+
+        let conn = db.get().unwrap();
+        insert_tu(&conn, &confirmed).unwrap();
+        insert_tu(&conn, &plain).unwrap();
+        insert_tu(&conn, &elsewhere).unwrap();
+
+        let found = find_confirmed_tu(&conn, &tm.id, &segment_id, 3)
+            .unwrap()
+            .expect("the provenanced unit");
+        assert_eq!(found.id, confirmed.id);
+        assert_eq!(found.metadata.properties["confirm.revision"], "3");
+
+        assert!(find_confirmed_tu(&conn, &tm.id, &segment_id, 4).unwrap().is_none());
+        assert!(find_confirmed_tu(&conn, &tm.id, &Uuid::new_v4(), 3).unwrap().is_none());
+        assert_eq!(
+            find_confirmed_tu(&conn, &other_tm.id, &segment_id, 3)
+                .unwrap()
+                .unwrap()
+                .id,
+            elsewhere.id
+        );
+    }
+
+    #[test]
+    fn is_tm_linked_reads_project_tm_links() {
+        let db = Database::in_memory().unwrap();
+        let tm = master_tm(&db);
+        let project_id = crate::db::test_support::insert_test_project(&db);
+
+        let conn = db.get().unwrap();
+        assert!(!is_tm_linked(&conn, &project_id, &tm.id).unwrap());
+        conn.execute(
+            "INSERT INTO project_tm_links (project_id, tm_id) VALUES (?, ?)",
+            params![project_id.to_string(), tm.id.to_string()],
+        )
+        .unwrap();
+        assert!(is_tm_linked(&conn, &project_id, &tm.id).unwrap());
+        assert!(!is_tm_linked(&conn, &Uuid::new_v4(), &tm.id).unwrap());
+    }
 }
