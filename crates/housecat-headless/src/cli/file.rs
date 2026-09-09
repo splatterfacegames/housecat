@@ -758,6 +758,28 @@ mod tests {
     // The export half of the round trip
     // ---------------------------------------------------------------
 
+    /// The rows a legacy DOCX import left behind: the string parser's
+    /// positional segments and no preserved row.
+    fn seed_legacy_docx(rt: &Runtime, project_id: &Uuid, path: &Path, bytes: &[u8]) -> Uuid {
+        use housecat_core::models::{FileFormat, FileStats, ProjectFile};
+        let parsed = housecat_core::parser::DocxParser::new().parse_bytes(bytes).unwrap();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: *project_id,
+            filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+            format: FileFormat::Docx,
+            relative_path: PathBuf::from(path.file_name().unwrap()),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: parsed.metadata.properties.clone(),
+        };
+        ProjectRepository::new(&rt.db).add_file(&file).unwrap();
+        let segments = parsed_to_segments(&parsed, file.id, *project_id);
+        SegmentRepository::new(&rt.db).bulk_insert_segments(&segments).unwrap();
+        file.id
+    }
+
     fn only_file_id(rt: &Runtime, project_id: &Uuid) -> Uuid {
         ProjectRepository::new(&rt.db)
             .list_files(project_id)
@@ -1012,9 +1034,10 @@ SC01_0030,,ナレーション行です。,\r\n";
         let project_id = make_project(&rt, tmp.path());
         let file = tmp.path().join("legacy.docx");
         fs::write(&file, DOCX).unwrap();
-        // The legacy string parser, exactly as `file import` runs it today.
-        import(&rt, &project_id, &file).await;
-        let file_id = only_file_id(&rt, &project_id);
+        // A project imported before preserved delivery: the legacy string
+        // parser's rows, seeded directly. `file import` no longer produces
+        // them (L00-02, item 2); the scenario it proved is unchanged.
+        let file_id = seed_legacy_docx(&rt, &project_id, &file, DOCX);
         let out = tmp.path().join("out.docx");
 
         let error = FileArgs {

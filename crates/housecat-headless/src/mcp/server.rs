@@ -3476,17 +3476,34 @@ mod tests {
         const DOCX: &[u8] =
             include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
 
+        use housecat_core::db::SegmentRepository;
+        use housecat_core::models::{FileFormat, FileStats, ProjectFile};
+        use housecat_core::parser::BilingualParser;
+
         let tmp = TempDir::new("docx-preserved");
         let (mcp, project_id) = server_with_project(tmp.path());
         let file = tmp.path().join("legacy.docx");
         std::fs::write(&file, DOCX).unwrap();
-        mcp.dispatch("file_import", &import_params(&project_id, &file))
-            .await
-            .expect("legacy file_import failed");
-        let file_id = ProjectRepository::new(&mcp.rt.db)
-            .list_files(&project_id)
-            .unwrap()[0]
-            .id;
+        // A project imported before preserved delivery: the legacy string
+        // parser's rows, seeded directly. `file_import` no longer produces
+        // them (L00-02, item 2); the scenario it proved is unchanged.
+        let parsed = housecat_core::parser::DocxParser::new().parse_bytes(DOCX).unwrap();
+        let project_file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: "legacy.docx".into(),
+            format: FileFormat::Docx,
+            relative_path: PathBuf::from("legacy.docx"),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: parsed.metadata.properties.clone(),
+        };
+        ProjectRepository::new(&mcp.rt.db).add_file(&project_file).unwrap();
+        SegmentRepository::new(&mcp.rt.db)
+            .bulk_insert_segments(&crate::cli::file::parsed_to_segments(&parsed, project_file.id, project_id))
+            .unwrap();
+        let file_id = project_file.id;
         let out = tmp.path().join("out.docx");
         let mut params = JsonObject::new();
         params.insert("file_id".into(), json!(file_id.to_string()));
