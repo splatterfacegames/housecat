@@ -272,6 +272,20 @@ pub struct RecoveredPropagation {
     pub undo_state: RecoveredUndoState,
 }
 
+/// Outcome of a version-dispatched resume, tagged by the stored schema of
+/// the dispatch that was resumed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "schema",
+    content = "outcome",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ResumedBatchOutcome {
+    V1(ApplyOutcome<BatchEditReceipt>),
+    V2(ApplyOutcome<BatchEditReceiptV2>),
+}
+
 /// Schema-2 twin of [`RecoveredPropagation`] whose receipt carries presence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -8,14 +8,19 @@ use crate::db::{
     Database, NewOperationDispatch, OperationRepoError, OperationRepository, RevisionSourceType,
     StoredOperation, StoredOperationDispatch,
 };
+use crate::db::NewOperationChangeV2;
 use crate::models::{
     AcknowledgeBatchOperationRequest, ActorId, ApplyOutcome, BatchEditIntent, BatchEditReceipt,
-    BatchOperationAcknowledgement, BatchRecoveryState, BatchSegmentEditRequest, BatchSegmentPatch,
-    DiscoverBatchRecoveryRequest, FieldChange, GridPropagationGroup, GridPropagationRequest,
-    OperationId, RecoverableBatchOperation, RecoverableBatchRequest, RecoveredPropagation,
-    RecoveredPropagationKind, RecoveredSegmentIdentity, RecoveredUndoState,
-    ResumeBatchOperationRequest, RevisionToken, SegmentSnapshot, SegmentStatus,
-    UndoSegmentBatchRequest,
+    BatchEditReceiptV2, BatchOperationAcknowledgement, BatchRecoveryState,
+    BatchSegmentEditRequest, BatchSegmentEditRequestV2, BatchSegmentPatch, BatchSegmentPatchV2,
+    DiscoverBatchRecoveryRequest, FieldChange, GridPropagationGroup, GridPropagationGroupV2,
+    GridPropagationRequest, GridPropagationRequestV2, OperationId, RecoverableBatchOperation,
+    RecoverableBatchOperationV2, RecoverableBatchRequest, RecoverableBatchRequestV2,
+    RecoveredPropagation, RecoveredPropagationKind, RecoveredPropagationV2,
+    RecoveredSegmentIdentity, RecoveredUndoState, ResumeBatchOperationRequest,
+    ResumedBatchOutcome, RevisionToken,
+    SegmentChangeReceiptV2, SegmentPatchV2, SegmentSnapshot, SegmentSnapshotV2, SegmentStatus,
+    TargetChangeV2, UndoSegmentBatchRequest, UndoSegmentBatchRequestV2,
 };
 
 use super::edit::{
@@ -31,6 +36,11 @@ const GRID_OPERATION_KIND: &str = "edit_segment_grid_batch";
 const UNDO_REQUEST_SCHEMA: i64 = 1;
 const UNDO_OPERATION_KIND: &str = "undo_segment_batch";
 const MAX_ID_BYTES: usize = 255;
+
+/// Schema tag shared by the three schema-2 batch kinds. The kinds are
+/// unchanged; a reader dispatches on the stored `(kind, request_schema)`
+/// pair before decoding a request, outcome or history row.
+pub const BATCH_REQUEST_SCHEMA_V2: i64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,11 +74,46 @@ struct CanonicalGridRequest {
     groups: Vec<GridPropagationGroup>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanonicalBatchRequestV2 {
+    request_schema: i64,
+    kind: String,
+    actor_id: ActorId,
+    intent: BatchEditIntent,
+    project_id: Uuid,
+    changes: Vec<BatchSegmentPatchV2>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanonicalUndoRequestV2 {
+    request_schema: i64,
+    kind: String,
+    actor_id: ActorId,
+    project_id: Uuid,
+    original_operation_id: OperationId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanonicalGridRequestV2 {
+    request_schema: i64,
+    kind: String,
+    actor_id: ActorId,
+    project_id: Uuid,
+    scope_file_id: Option<Uuid>,
+    groups: Vec<GridPropagationGroupV2>,
+}
+
 #[derive(Debug, Clone)]
 enum CanonicalKnownRequest {
     Direct(CanonicalBatchRequest),
     Grid(CanonicalGridRequest),
     Undo(CanonicalUndoRequest),
+    DirectV2(CanonicalBatchRequestV2),
+    GridV2(CanonicalGridRequestV2),
+    UndoV2(CanonicalUndoRequestV2),
 }
 
 impl CanonicalKnownRequest {
@@ -81,7 +126,17 @@ impl CanonicalKnownRequest {
             Self::Direct(request) => request.project_id,
             Self::Grid(request) => request.project_id,
             Self::Undo(request) => request.project_id,
+            Self::DirectV2(request) => request.project_id,
+            Self::GridV2(request) => request.project_id,
+            Self::UndoV2(request) => request.project_id,
         }
+    }
+
+    fn is_v2(&self) -> bool {
+        matches!(
+            self,
+            Self::DirectV2(_) | Self::GridV2(_) | Self::UndoV2(_)
+        )
     }
 }
 
@@ -89,6 +144,8 @@ impl CanonicalKnownRequest {
 enum CanonicalPropagationRequest {
     Direct(CanonicalBatchRequest),
     Grid(CanonicalGridRequest),
+    DirectV2(CanonicalBatchRequestV2),
+    GridV2(CanonicalGridRequestV2),
 }
 
 impl CanonicalPropagationRequest {
@@ -96,6 +153,8 @@ impl CanonicalPropagationRequest {
         match self {
             Self::Direct(request) => &request.actor_id,
             Self::Grid(request) => &request.actor_id,
+            Self::DirectV2(request) => &request.actor_id,
+            Self::GridV2(request) => &request.actor_id,
         }
     }
 
@@ -103,7 +162,13 @@ impl CanonicalPropagationRequest {
         match self {
             Self::Direct(request) => request.project_id,
             Self::Grid(request) => request.project_id,
+            Self::DirectV2(request) => request.project_id,
+            Self::GridV2(request) => request.project_id,
         }
+    }
+
+    fn is_v2(&self) -> bool {
+        matches!(self, Self::DirectV2(_) | Self::GridV2(_))
     }
 
     fn scope_file_id(&self) -> Option<Uuid> {
@@ -112,6 +177,10 @@ impl CanonicalPropagationRequest {
                 BatchEditIntent::Propagation { scope_file_id, .. } => *scope_file_id,
             },
             Self::Grid(request) => request.scope_file_id,
+            Self::DirectV2(request) => match &request.intent {
+                BatchEditIntent::Propagation { scope_file_id, .. } => *scope_file_id,
+            },
+            Self::GridV2(request) => request.scope_file_id,
         }
     }
 
@@ -128,8 +197,25 @@ impl CanonicalPropagationRequest {
                 .flat_map(|group| &group.targets)
                 .map(|target| Some(target.file_id))
                 .collect(),
+            Self::DirectV2(request) => match &request.intent {
+                BatchEditIntent::Propagation { scope_file_id, .. } => {
+                    vec![*scope_file_id; request.changes.len()]
+                }
+            },
+            Self::GridV2(request) => request
+                .groups
+                .iter()
+                .flat_map(|group| &group.targets)
+                .map(|target| Some(target.file_id))
+                .collect(),
         }
     }
+}
+
+/// A verified terminal outcome, typed by the stored schema of its operation.
+enum TerminalOutcome {
+    V1(ApplyOutcome<BatchEditReceipt>),
+    V2(ApplyOutcome<BatchEditReceiptV2>),
 }
 
 struct CanonicalOperationIdentity {
@@ -139,10 +225,9 @@ struct CanonicalOperationIdentity {
     request_schema: i64,
 }
 
+/// A schema-1 projection of a live row whose scope was already checked on
+/// its raw form.
 struct LiveSegment {
-    project_id: Uuid,
-    file_id: Uuid,
-    file_project_id: Uuid,
     source: String,
     snapshot: SegmentSnapshot,
 }
@@ -160,13 +245,25 @@ struct RawLiveSegment {
 
 enum OperationState {
     Terminal(ApplyOutcome<BatchEditReceipt>),
+    TerminalV2(ApplyOutcome<BatchEditReceiptV2>),
     Pending,
     Absent,
+}
+
+impl From<TerminalOutcome> for OperationState {
+    fn from(outcome: TerminalOutcome) -> Self {
+        match outcome {
+            TerminalOutcome::V1(outcome) => Self::Terminal(outcome),
+            TerminalOutcome::V2(outcome) => Self::TerminalV2(outcome),
+        }
+    }
 }
 
 enum StageResult {
     Terminal(ApplyOutcome<BatchEditReceipt>),
     Unstaged(ApplyOutcome<BatchEditReceipt>),
+    TerminalV2(ApplyOutcome<BatchEditReceiptV2>),
+    UnstagedV2(ApplyOutcome<BatchEditReceiptV2>),
     Pending,
 }
 
@@ -208,6 +305,11 @@ pub fn apply_segment_batch(
     let known = CanonicalKnownRequest::Direct(canonical.clone());
     match stage_operation(db, request.project_id, &operation, &known)? {
         StageResult::Terminal(outcome) | StageResult::Unstaged(outcome) => return Ok(outcome),
+        StageResult::TerminalV2(_) | StageResult::UnstagedV2(_) => {
+            return Err(invalid_stored(
+                "schema-1 request resolved to a schema-2 terminal outcome",
+            ));
+        }
         StageResult::Pending => {}
     }
 
@@ -217,6 +319,11 @@ pub fn apply_segment_batch(
         OperationState::Terminal(outcome) => {
             tx.commit()?;
             return Ok(outcome);
+        }
+        OperationState::TerminalV2(_) => {
+            return Err(invalid_stored(
+                "schema-1 request resolved to a schema-2 terminal outcome",
+            ));
         }
         OperationState::Pending => {}
         OperationState::Absent => unreachable!("terminal_or_pending rejects absent operations"),
@@ -415,6 +522,11 @@ pub fn apply_grid_propagation_batch(
     let known = CanonicalKnownRequest::Grid(canonical);
     match stage_operation(db, request.project_id, &operation, &known)? {
         StageResult::Terminal(outcome) | StageResult::Unstaged(outcome) => return Ok(outcome),
+        StageResult::TerminalV2(_) | StageResult::UnstagedV2(_) => {
+            return Err(invalid_stored(
+                "schema-1 request resolved to a schema-2 terminal outcome",
+            ));
+        }
         StageResult::Pending => {}
     }
 
@@ -424,6 +536,11 @@ pub fn apply_grid_propagation_batch(
         OperationState::Terminal(outcome) => {
             tx.commit()?;
             return Ok(outcome);
+        }
+        OperationState::TerminalV2(_) => {
+            return Err(invalid_stored(
+                "schema-1 request resolved to a schema-2 terminal outcome",
+            ));
         }
         OperationState::Pending => {}
         OperationState::Absent => unreachable!("terminal_or_pending rejects absent operations"),
@@ -674,6 +791,11 @@ pub fn undo_segment_batch(
     let known = CanonicalKnownRequest::Undo(canonical.clone());
     match stage_operation(db, request.project_id, &operation, &known)? {
         StageResult::Terminal(outcome) | StageResult::Unstaged(outcome) => return Ok(outcome),
+        StageResult::TerminalV2(_) | StageResult::UnstagedV2(_) => {
+            return Err(invalid_stored(
+                "schema-1 request resolved to a schema-2 terminal outcome",
+            ));
+        }
         StageResult::Pending => {}
     }
 
@@ -683,6 +805,11 @@ pub fn undo_segment_batch(
         OperationState::Terminal(outcome) => {
             tx.commit()?;
             return Ok(outcome);
+        }
+        OperationState::TerminalV2(_) => {
+            return Err(invalid_stored(
+                "schema-1 request resolved to a schema-2 terminal outcome",
+            ));
         }
         OperationState::Pending => {}
         OperationState::Absent => unreachable!("terminal_or_pending rejects absent operations"),
@@ -857,8 +984,16 @@ fn stage_operation(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let state = match inspect_operation_state(&tx, project_id, operation, request)? {
         OperationState::Absent => {
-            if let Some(outcome) = preflight_new_v1(&tx, operation, request)? {
-                StageResult::Unstaged(outcome)
+            // Schema 2 has no representability preflight: present-empty is
+            // representable, so only project existence is checked before
+            // the pending dispatch is inserted.
+            let unstaged = if request.is_v2() {
+                preflight_new_v2(&tx, request)?.map(StageResult::UnstagedV2)
+            } else {
+                preflight_new_v1(&tx, operation, request)?.map(StageResult::Unstaged)
+            };
+            if let Some(unstaged) = unstaged {
+                unstaged
             } else {
                 OperationRepository::new(&tx)
                     .insert_dispatch(&new_dispatch(project_id, operation))?;
@@ -866,6 +1001,7 @@ fn stage_operation(
             }
         }
         OperationState::Terminal(outcome) => StageResult::Terminal(outcome),
+        OperationState::TerminalV2(outcome) => StageResult::TerminalV2(outcome),
         OperationState::Pending => StageResult::Pending,
     };
     tx.commit()?;
@@ -900,10 +1036,7 @@ fn inspect_operation_state(
     if let Some(stored) = stored_operation {
         verify_stored_operation(&stored)?;
         if stored.request_json != operation.request_json {
-            return Ok(OperationState::Terminal(rejected(
-                "operation_id_reused",
-                "operation ID is already bound to a different canonical request",
-            )));
+            return Ok(reused_operation_id(request));
         }
         verify_stored_metadata(
             &stored,
@@ -927,7 +1060,7 @@ fn inspect_operation_state(
                 ));
             }
         }
-        return Ok(OperationState::Terminal(verify_terminal_operation(
+        return Ok(OperationState::from(verify_terminal_operation(
             tx,
             operation.operation_id,
             &stored,
@@ -943,15 +1076,24 @@ fn inspect_operation_state(
     match stored_dispatch {
         Some(dispatch) => {
             if !dispatch_identity_matches(&dispatch, project_id, operation) {
-                return Ok(OperationState::Terminal(rejected(
-                    "operation_id_reused",
-                    "operation ID is already bound to a different canonical request",
-                )));
+                return Ok(reused_operation_id(request));
             }
             verify_dispatch(&dispatch, project_id, operation, "pending")?;
             Ok(OperationState::Pending)
         }
         None => Ok(OperationState::Absent),
+    }
+}
+
+/// The same rejection in the receipt shape of the *incoming* request: a
+/// schema-2 caller never receives a schema-1 outcome and vice versa.
+fn reused_operation_id(request: &CanonicalKnownRequest) -> OperationState {
+    const CODE: &str = "operation_id_reused";
+    const MESSAGE: &str = "operation ID is already bound to a different canonical request";
+    if request.is_v2() {
+        OperationState::TerminalV2(rejected(CODE, MESSAGE))
+    } else {
+        OperationState::Terminal(rejected(CODE, MESSAGE))
     }
 }
 
@@ -1049,26 +1191,65 @@ fn commit_outcome(
     Ok(outcome)
 }
 
+/// The unstaged rejection for a request whose project does not exist. The
+/// dispatch table's project foreign key would refuse the INSERT, so the
+/// rejection is returned without staging in either schema.
+fn missing_project_rejection<T>(request: &CanonicalKnownRequest) -> ApplyOutcome<T> {
+    match request {
+        CanonicalKnownRequest::Direct(_) | CanonicalKnownRequest::DirectV2(_) => rejected(
+            "source_scope_mismatch",
+            "propagation donor is outside the declared project or file scope",
+        ),
+        CanonicalKnownRequest::Grid(_) | CanonicalKnownRequest::GridV2(_) => rejected(
+            "donor_scope_mismatch",
+            "grid propagation donors are outside the declared project",
+        ),
+        CanonicalKnownRequest::Undo(_) | CanonicalKnownRequest::UndoV2(_) => rejected(
+            "original_project_mismatch",
+            "original propagation belongs to a different project",
+        ),
+    }
+}
+
+/// Schema-2 staging preflight. Deliberately *not* a representability check:
+/// every live target pair is representable under schema 2.
+fn preflight_new_v2(
+    tx: &Transaction<'_>,
+    request: &CanonicalKnownRequest,
+) -> Result<Option<ApplyOutcome<BatchEditReceiptV2>>, EditServiceError> {
+    if !project_exists_in_tx(tx, request.project_id())? {
+        return Ok(Some(missing_project_rejection(request)));
+    }
+    if let CanonicalKnownRequest::UndoV2(undo) = request {
+        // As schema 1 does, verify an existing original's provenance and
+        // history before a dispatch is staged for it: a corrupt original is
+        // an error with zero writes, not a pending dispatch that can never
+        // resume. Rejections (missing, foreign, unapplied) stay durable and
+        // are decided in the data transaction.
+        let repo = OperationRepository::new(tx);
+        if let Some(original) = repo.find_operation(undo.original_operation_id)? {
+            let original_request =
+                decode_original_request(&repo, undo.original_operation_id, &original)?;
+            if original_request.project_id() == undo.project_id {
+                verify_original_outcome(tx, undo.original_operation_id, &original, original_request)?;
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn preflight_new_v1(
     tx: &Transaction<'_>,
     operation: &OperationEnvelope,
     request: &CanonicalKnownRequest,
 ) -> Result<Option<ApplyOutcome<BatchEditReceipt>>, EditServiceError> {
+    if request.is_v2() {
+        return Err(invalid_stored(
+            "schema-1 preflight received a schema-2 request",
+        ));
+    }
     if !project_exists_in_tx(tx, request.project_id())? {
-        return Ok(Some(match request {
-            CanonicalKnownRequest::Direct(_) => rejected(
-                "source_scope_mismatch",
-                "propagation donor is outside the declared project or file scope",
-            ),
-            CanonicalKnownRequest::Grid(_) => rejected(
-                "donor_scope_mismatch",
-                "grid propagation donors are outside the declared project",
-            ),
-            CanonicalKnownRequest::Undo(_) => rejected(
-                "original_project_mismatch",
-                "original propagation belongs to a different project",
-            ),
-        }));
+        return Ok(Some(missing_project_rejection(request)));
     }
     if !new_v1_request_is_structurally_valid(operation.operation_id, request) {
         return Ok(None);
@@ -1142,6 +1323,9 @@ fn preflight_new_v1(
             unrepresentable
         }
         CanonicalKnownRequest::Undo(request) => preflight_new_v1_undo(tx, request)?,
+        CanonicalKnownRequest::DirectV2(_)
+        | CanonicalKnownRequest::GridV2(_)
+        | CanonicalKnownRequest::UndoV2(_) => unreachable!("guarded above"),
     };
     Ok(unrepresentable.then(|| {
         rejected(
@@ -1206,6 +1390,9 @@ fn new_v1_request_is_structurally_valid(
             })
         }
         CanonicalKnownRequest::Undo(request) => operation_id != request.original_operation_id,
+        CanonicalKnownRequest::DirectV2(_)
+        | CanonicalKnownRequest::GridV2(_)
+        | CanonicalKnownRequest::UndoV2(_) => false,
     }
 }
 
@@ -1292,15 +1479,6 @@ fn raw_segment_is_unrepresentable_in_scope(
     )
 }
 
-fn load_live_segment(
-    tx: &Transaction<'_>,
-    segment_id: Uuid,
-) -> Result<Option<LiveSegment>, EditServiceError> {
-    load_raw_live_segment(tx, segment_id)?
-        .map(|raw| project_live_segment_v1(tx, raw))
-        .transpose()
-}
-
 fn load_raw_live_segment(
     tx: &Transaction<'_>,
     segment_id: Uuid,
@@ -1375,18 +1553,9 @@ fn project_live_segment_v1(
         .load_segment_snapshot_v1(raw.segment_id)?
         .ok_or_else(|| invalid_stored("segment disappeared while loading its snapshot"))?;
     Ok(LiveSegment {
-        project_id: raw.project_id,
-        file_id: raw.file_id,
-        file_project_id: raw.file_project_id,
         source: raw.source,
         snapshot,
     })
-}
-
-fn is_in_scope(segment: &LiveSegment, project_id: Uuid, scope_file_id: Option<Uuid>) -> bool {
-    segment.project_id == project_id
-        && segment.file_project_id == project_id
-        && scope_file_id.is_none_or(|file_id| segment.file_id == file_id)
 }
 
 fn is_raw_in_scope(
@@ -1501,7 +1670,10 @@ fn verify_terminal_operation(
     operation_id: OperationId,
     stored: &StoredOperation,
     request: &CanonicalKnownRequest,
-) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
+) -> Result<TerminalOutcome, EditServiceError> {
+    if request.is_v2() {
+        return verify_terminal_operation_v2(tx, operation_id, stored, request).map(TerminalOutcome::V2);
+    }
     verify_known_metadata(stored, request)?;
     let outcome: ApplyOutcome<BatchEditReceipt> = decode_canonical(&stored.outcome_json)?;
     let journal = load_journal_changes(tx, operation_id)?;
@@ -1521,12 +1693,15 @@ fn verify_terminal_operation(
                 CanonicalKnownRequest::Grid(request) => {
                     verify_grid_history(request, value, &journal)?
                 }
-                CanonicalKnownRequest::Undo(_) => unreachable!(),
+                CanonicalKnownRequest::Undo(_)
+                | CanonicalKnownRequest::DirectV2(_)
+                | CanonicalKnownRequest::GridV2(_)
+                | CanonicalKnownRequest::UndoV2(_) => unreachable!(),
             }
         }
         _ => {}
     }
-    Ok(outcome)
+    Ok(TerminalOutcome::V1(outcome))
 }
 
 fn verify_undo_terminal(
@@ -1700,6 +1875,7 @@ pub fn discover_batch_recovery(
     let repo = OperationRepository::new(&tx);
     validate_relevant_dispatch_ledger(&tx, &repo, request.project_id, &request.actor_id)?;
     let mut unacknowledged = Vec::new();
+    let mut unacknowledged_v2 = Vec::new();
     for dispatch in repo.list_unacknowledged_dispatches(request.project_id, &request.actor_id)? {
         verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
         let known = match decode_dispatch_request(&dispatch)? {
@@ -1714,7 +1890,6 @@ pub fn discover_batch_recovery(
                 continue;
             }
         };
-        let public = public_recovery_request(dispatch.operation_id, &known);
         match dispatch.state.as_str() {
             "pending" => {
                 if repo.find_operation(dispatch.operation_id)?.is_some()
@@ -1724,10 +1899,20 @@ pub fn discover_batch_recovery(
                         "pending dispatch has terminal or legacy operation state",
                     ));
                 }
-                unacknowledged.push(RecoverableBatchOperation::Pending {
-                    operation_id: dispatch.operation_id,
-                    request: public,
-                });
+                match public_recovery_request(dispatch.operation_id, &known) {
+                    PublicRecoveryRequest::V1(request) => {
+                        unacknowledged.push(RecoverableBatchOperation::Pending {
+                            operation_id: dispatch.operation_id,
+                            request,
+                        })
+                    }
+                    PublicRecoveryRequest::V2(request) => {
+                        unacknowledged_v2.push(RecoverableBatchOperationV2::Pending {
+                            operation_id: dispatch.operation_id,
+                            request,
+                        })
+                    }
+                }
             }
             "completed" => {
                 let stored = repo.find_operation(dispatch.operation_id)?.ok_or_else(|| {
@@ -1741,24 +1926,40 @@ pub fn discover_batch_recovery(
                 verify_operation_matches_dispatch(&stored, &dispatch)?;
                 let outcome =
                     verify_terminal_operation(&tx, dispatch.operation_id, &stored, &known)?;
-                unacknowledged.push(RecoverableBatchOperation::Completed {
-                    operation_id: dispatch.operation_id,
-                    request: public,
-                    outcome,
-                });
+                match (public_recovery_request(dispatch.operation_id, &known), outcome) {
+                    (PublicRecoveryRequest::V1(request), TerminalOutcome::V1(outcome)) => {
+                        unacknowledged.push(RecoverableBatchOperation::Completed {
+                            operation_id: dispatch.operation_id,
+                            request,
+                            outcome,
+                        })
+                    }
+                    (PublicRecoveryRequest::V2(request), TerminalOutcome::V2(outcome)) => {
+                        unacknowledged_v2.push(RecoverableBatchOperationV2::Completed {
+                            operation_id: dispatch.operation_id,
+                            request,
+                            outcome,
+                        })
+                    }
+                    _ => {
+                        return Err(invalid_stored(
+                            "terminal outcome schema disagrees with its dispatch request",
+                        ))
+                    }
+                }
             }
             _ => return Err(invalid_stored("dispatch has an unsupported state")),
         }
     }
 
-    let latest_propagation =
+    let (latest_propagation, latest_propagation_v2) =
         discover_latest_propagation(&tx, &repo, request.project_id, &request.actor_id)?;
     tx.commit()?;
     Ok(BatchRecoveryState {
         unacknowledged,
         latest_propagation,
-        unacknowledged_v2: Vec::new(),
-        latest_propagation_v2: None,
+        unacknowledged_v2,
+        latest_propagation_v2,
     })
 }
 
@@ -1830,77 +2031,152 @@ fn validate_relevant_dispatch_ledger(
 }
 
 /// Retry only the immutable request already held by a known dispatch.
+///
+/// This is the schema-1 surface: its receipt type cannot carry presence, so
+/// a schema-2 dispatch is refused here before any planning and resumes
+/// through [`resume_batch_operation_v2`] instead.
 pub fn resume_batch_operation(
     db: &Database,
     request: &ResumeBatchOperationRequest,
 ) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
+    let known = resumable_request(db, request)?;
+    if known.is_v2() {
+        return Err(invalid_stored(
+            "schema-2 dispatches resume through resume_batch_operation_v2",
+        ));
+    }
+    match resume_known_request(db, request.operation_id, known)? {
+        ResumedBatchOutcome::V1(outcome) => Ok(outcome),
+        ResumedBatchOutcome::V2(_) => Err(invalid_stored(
+            "schema-1 dispatch resumed to a schema-2 outcome",
+        )),
+    }
+}
+
+/// Version-dispatched resume: a paused dispatch of either schema resumes
+/// with its original canonical bytes, its own planner and its own outcome
+/// type, tagged explicitly.
+pub fn resume_batch_operation_v2(
+    db: &Database,
+    request: &ResumeBatchOperationRequest,
+) -> Result<ResumedBatchOutcome, EditServiceError> {
+    let known = resumable_request(db, request)?;
+    resume_known_request(db, request.operation_id, known)
+}
+
+fn resumable_request(
+    db: &Database,
+    request: &ResumeBatchOperationRequest,
+) -> Result<CanonicalKnownRequest, EditServiceError> {
     validate_recovery_scope(db, request.project_id, &request.actor_id)?;
-    let known = {
-        let conn = db.get()?;
-        let repo = OperationRepository::new(&conn);
-        let dispatch = repo
-            .find_dispatch(request.operation_id)?
-            .ok_or_else(|| invalid_stored("batch recovery dispatch does not exist"))?;
-        verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
-        let known = decode_dispatch_request(&dispatch)?.ok_or_else(|| {
-            invalid_stored("operation kind or schema is unsupported for batch replay")
-        })?;
-        match dispatch.state.as_str() {
-            "pending" => {
-                if repo.find_operation(request.operation_id)?.is_some()
-                    || repo.is_legacy_operation(request.operation_id)?
-                {
-                    return Err(invalid_stored(
-                        "pending dispatch has terminal or legacy operation state",
-                    ));
-                }
+    let conn = db.get()?;
+    let repo = OperationRepository::new(&conn);
+    let dispatch = repo
+        .find_dispatch(request.operation_id)?
+        .ok_or_else(|| invalid_stored("batch recovery dispatch does not exist"))?;
+    verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
+    let known = decode_dispatch_request(&dispatch)?.ok_or_else(|| {
+        invalid_stored("operation kind or schema is unsupported for batch replay")
+    })?;
+    match dispatch.state.as_str() {
+        "pending" => {
+            if repo.find_operation(request.operation_id)?.is_some()
+                || repo.is_legacy_operation(request.operation_id)?
+            {
+                return Err(invalid_stored(
+                    "pending dispatch has terminal or legacy operation state",
+                ));
             }
-            "completed" => {
-                let terminal = repo.find_operation(request.operation_id)?.ok_or_else(|| {
-                    invalid_stored("completed dispatch has no terminal operation")
-                })?;
-                if repo.is_legacy_operation(request.operation_id)? {
-                    return Err(invalid_stored(
-                        "completed dispatch is also marked pre-v9 legacy",
-                    ));
-                }
-                verify_operation_matches_dispatch(&terminal, &dispatch)?;
-            }
-            _ => return Err(invalid_stored("dispatch has an unsupported state")),
         }
-        known
-    };
-    match known {
-        CanonicalKnownRequest::Direct(canonical) => apply_segment_batch(
+        "completed" => {
+            let terminal = repo.find_operation(request.operation_id)?.ok_or_else(|| {
+                invalid_stored("completed dispatch has no terminal operation")
+            })?;
+            if repo.is_legacy_operation(request.operation_id)? {
+                return Err(invalid_stored(
+                    "completed dispatch is also marked pre-v9 legacy",
+                ));
+            }
+            verify_operation_matches_dispatch(&terminal, &dispatch)?;
+        }
+        _ => return Err(invalid_stored("dispatch has an unsupported state")),
+    }
+    Ok(known)
+}
+
+fn resume_known_request(
+    db: &Database,
+    operation_id: OperationId,
+    known: CanonicalKnownRequest,
+) -> Result<ResumedBatchOutcome, EditServiceError> {
+    Ok(match known {
+        CanonicalKnownRequest::Direct(canonical) => ResumedBatchOutcome::V1(apply_segment_batch(
             db,
             &BatchSegmentEditRequest {
-                operation_id: request.operation_id,
+                operation_id,
                 actor_id: canonical.actor_id,
                 intent: canonical.intent,
                 project_id: canonical.project_id,
                 changes: canonical.changes,
             },
-        ),
-        CanonicalKnownRequest::Grid(canonical) => apply_grid_propagation_batch(
-            db,
-            &GridPropagationRequest {
-                operation_id: request.operation_id,
-                actor_id: canonical.actor_id,
-                project_id: canonical.project_id,
-                scope_file_id: canonical.scope_file_id,
-                groups: canonical.groups,
-            },
-        ),
-        CanonicalKnownRequest::Undo(canonical) => undo_segment_batch(
+        )?),
+        CanonicalKnownRequest::Grid(canonical) => {
+            ResumedBatchOutcome::V1(apply_grid_propagation_batch(
+                db,
+                &GridPropagationRequest {
+                    operation_id,
+                    actor_id: canonical.actor_id,
+                    project_id: canonical.project_id,
+                    scope_file_id: canonical.scope_file_id,
+                    groups: canonical.groups,
+                },
+            )?)
+        }
+        CanonicalKnownRequest::Undo(canonical) => ResumedBatchOutcome::V1(undo_segment_batch(
             db,
             &UndoSegmentBatchRequest {
-                operation_id: request.operation_id,
+                operation_id,
                 actor_id: canonical.actor_id,
                 project_id: canonical.project_id,
                 original_operation_id: canonical.original_operation_id,
             },
-        ),
-    }
+        )?),
+        CanonicalKnownRequest::DirectV2(canonical) => {
+            ResumedBatchOutcome::V2(apply_segment_batch_v2(
+                db,
+                &BatchSegmentEditRequestV2 {
+                    operation_id,
+                    actor_id: canonical.actor_id,
+                    intent: canonical.intent,
+                    project_id: canonical.project_id,
+                    changes: canonical.changes,
+                },
+            )?)
+        }
+        CanonicalKnownRequest::GridV2(canonical) => {
+            ResumedBatchOutcome::V2(apply_grid_propagation_v2(
+                db,
+                &GridPropagationRequestV2 {
+                    operation_id,
+                    actor_id: canonical.actor_id,
+                    project_id: canonical.project_id,
+                    scope_file_id: canonical.scope_file_id,
+                    groups: canonical.groups,
+                },
+            )?)
+        }
+        CanonicalKnownRequest::UndoV2(canonical) => {
+            ResumedBatchOutcome::V2(undo_segment_batch_v2(
+                db,
+                &UndoSegmentBatchRequestV2 {
+                    operation_id,
+                    actor_id: canonical.actor_id,
+                    project_id: canonical.project_id,
+                    original_operation_id: canonical.original_operation_id,
+                },
+            )?)
+        }
+    })
 }
 
 /// Mark one strictly verified terminal response as reconciled by its caller.
@@ -2015,6 +2291,15 @@ fn decode_dispatch_request(
         (UNDO_OPERATION_KIND, UNDO_REQUEST_SCHEMA) => {
             CanonicalKnownRequest::Undo(decode_canonical(&dispatch.request_json)?)
         }
+        (BATCH_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2) => {
+            CanonicalKnownRequest::DirectV2(decode_canonical(&dispatch.request_json)?)
+        }
+        (GRID_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2) => {
+            CanonicalKnownRequest::GridV2(decode_canonical(&dispatch.request_json)?)
+        }
+        (UNDO_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2) => {
+            CanonicalKnownRequest::UndoV2(decode_canonical(&dispatch.request_json)?)
+        }
         _ => return Ok(None),
     };
     if known.project_id().to_string() != dispatch.project_id
@@ -2036,36 +2321,67 @@ fn decode_dispatch_request(
     Ok(Some(known))
 }
 
+enum PublicRecoveryRequest {
+    V1(RecoverableBatchRequest),
+    V2(RecoverableBatchRequestV2),
+}
+
 fn public_recovery_request(
     operation_id: OperationId,
     request: &CanonicalKnownRequest,
-) -> RecoverableBatchRequest {
+) -> PublicRecoveryRequest {
     match request {
         CanonicalKnownRequest::Direct(request) => {
-            RecoverableBatchRequest::Direct(BatchSegmentEditRequest {
+            PublicRecoveryRequest::V1(RecoverableBatchRequest::Direct(BatchSegmentEditRequest {
                 operation_id,
                 actor_id: request.actor_id.clone(),
                 intent: request.intent.clone(),
                 project_id: request.project_id,
                 changes: request.changes.clone(),
-            })
+            }))
         }
         CanonicalKnownRequest::Grid(request) => {
-            RecoverableBatchRequest::Grid(GridPropagationRequest {
+            PublicRecoveryRequest::V1(RecoverableBatchRequest::Grid(GridPropagationRequest {
                 operation_id,
                 actor_id: request.actor_id.clone(),
                 project_id: request.project_id,
                 scope_file_id: request.scope_file_id,
                 groups: request.groups.clone(),
-            })
+            }))
         }
         CanonicalKnownRequest::Undo(request) => {
-            RecoverableBatchRequest::Undo(UndoSegmentBatchRequest {
+            PublicRecoveryRequest::V1(RecoverableBatchRequest::Undo(UndoSegmentBatchRequest {
                 operation_id,
                 actor_id: request.actor_id.clone(),
                 project_id: request.project_id,
                 original_operation_id: request.original_operation_id,
-            })
+            }))
+        }
+        CanonicalKnownRequest::DirectV2(request) => {
+            PublicRecoveryRequest::V2(RecoverableBatchRequestV2::Direct(BatchSegmentEditRequestV2 {
+                operation_id,
+                actor_id: request.actor_id.clone(),
+                intent: request.intent.clone(),
+                project_id: request.project_id,
+                changes: request.changes.clone(),
+            }))
+        }
+        CanonicalKnownRequest::GridV2(request) => {
+            PublicRecoveryRequest::V2(RecoverableBatchRequestV2::Grid(GridPropagationRequestV2 {
+                operation_id,
+                actor_id: request.actor_id.clone(),
+                project_id: request.project_id,
+                scope_file_id: request.scope_file_id,
+                groups: request.groups.clone(),
+            }))
+        }
+        CanonicalKnownRequest::UndoV2(request) => {
+            PublicRecoveryRequest::V2(RecoverableBatchRequestV2::Undo(UndoSegmentBatchRequestV2 {
+                operation_id,
+                actor_id: request.actor_id.clone(),
+                project_id: request.project_id,
+                original_operation_id: request.original_operation_id,
+            }))
         }
     }
 }
@@ -2130,11 +2446,11 @@ fn discover_latest_propagation(
     repo: &OperationRepository<'_>,
     project_id: Uuid,
     actor_id: &ActorId,
-) -> Result<Option<RecoveredPropagation>, EditServiceError> {
+) -> Result<(Option<RecoveredPropagation>, Option<RecoveredPropagationV2>), EditServiceError> {
     struct Verified {
         operation_id: OperationId,
         request: CanonicalKnownRequest,
-        outcome: ApplyOutcome<BatchEditReceipt>,
+        outcome: TerminalOutcome,
     }
     let mut verified = Vec::new();
     for record in repo.list_known_batch_operations()? {
@@ -2204,124 +2520,123 @@ fn discover_latest_propagation(
         });
     }
 
+    // The newest applied propagation of either schema.
     let Some(propagation) = verified.iter().find(|record| {
         matches!(
             (&record.request, &record.outcome),
             (
                 CanonicalKnownRequest::Direct(_) | CanonicalKnownRequest::Grid(_),
-                ApplyOutcome::Applied { .. }
+                TerminalOutcome::V1(ApplyOutcome::Applied { .. })
+            ) | (
+                CanonicalKnownRequest::DirectV2(_) | CanonicalKnownRequest::GridV2(_),
+                TerminalOutcome::V2(ApplyOutcome::Applied { .. })
             )
         )
     }) else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    let receipt = match &propagation.outcome {
-        ApplyOutcome::Applied { value, .. } => value.clone(),
+    // An applied undo of either schema that names it.
+    let successful_undo = verified
+        .iter()
+        .find_map(|record| match (&record.request, &record.outcome) {
+            (
+                CanonicalKnownRequest::Undo(request),
+                TerminalOutcome::V1(ApplyOutcome::Applied { .. }),
+            ) if request.original_operation_id == propagation.operation_id => {
+                Some(record.operation_id)
+            }
+            (
+                CanonicalKnownRequest::UndoV2(request),
+                TerminalOutcome::V2(ApplyOutcome::Applied { .. }),
+            ) if request.original_operation_id == propagation.operation_id => {
+                Some(record.operation_id)
+            }
+            _ => None,
+        });
+
+    let propagation_request = match &propagation.request {
+        CanonicalKnownRequest::Direct(request) => {
+            CanonicalPropagationRequest::Direct(request.clone())
+        }
+        CanonicalKnownRequest::Grid(request) => CanonicalPropagationRequest::Grid(request.clone()),
+        CanonicalKnownRequest::DirectV2(request) => {
+            CanonicalPropagationRequest::DirectV2(request.clone())
+        }
+        CanonicalKnownRequest::GridV2(request) => {
+            CanonicalPropagationRequest::GridV2(request.clone())
+        }
+        CanonicalKnownRequest::Undo(_) | CanonicalKnownRequest::UndoV2(_) => unreachable!(),
+    };
+    let scope_file_id = propagation_request.scope_file_id();
+    let target_file_ids = propagation_request.target_file_ids();
+    let (kind, target_ids): (RecoveredPropagationKind, Vec<Uuid>) = match &propagation.outcome {
+        TerminalOutcome::V1(ApplyOutcome::Applied { value, .. }) => (
+            recovered_kind(&propagation_request),
+            value.changes.iter().map(|change| change.segment_id).collect(),
+        ),
+        TerminalOutcome::V2(ApplyOutcome::Applied { value, .. }) => (
+            recovered_kind(&propagation_request),
+            value.changes.iter().map(|change| change.segment_id).collect(),
+        ),
         _ => unreachable!(),
     };
-    let successful_undo =
-        verified
-            .iter()
-            .find_map(|record| match (&record.request, &record.outcome) {
-                (CanonicalKnownRequest::Undo(request), ApplyOutcome::Applied { .. })
-                    if request.original_operation_id == propagation.operation_id =>
-                {
-                    Some(record.operation_id)
-                }
-                _ => None,
-            });
+    let (donors, targets) = recovered_identities(
+        tx,
+        project_id,
+        scope_file_id,
+        &propagation_request,
+        &target_ids,
+    )?;
 
-    let (kind, scope_file_id, donors, targets) = match &propagation.request {
-        CanonicalKnownRequest::Direct(request) => {
-            let BatchEditIntent::Propagation {
-                source_segment_id,
-                scope_file_id,
-                ..
-            } = &request.intent;
-            let donor_file = load_live_segment(tx, *source_segment_id)?
-                .filter(|segment| is_in_scope(segment, project_id, *scope_file_id))
-                .map(|segment| segment.file_id);
-            let donors = vec![RecoveredSegmentIdentity {
-                project_id,
-                file_id: donor_file,
-                segment_id: *source_segment_id,
-            }];
-            let targets = receipt
-                .changes
-                .iter()
-                .map(|change| {
-                    let file_id = load_live_segment(tx, change.segment_id)?
-                        .filter(|segment| is_in_scope(segment, project_id, *scope_file_id))
-                        .map(|segment| segment.file_id);
-                    Ok(RecoveredSegmentIdentity {
-                        project_id,
-                        file_id,
-                        segment_id: change.segment_id,
-                    })
-                })
-                .collect::<Result<Vec<_>, EditServiceError>>()?;
-            (
-                RecoveredPropagationKind::Direct,
-                *scope_file_id,
-                donors,
-                targets,
-            )
-        }
-        CanonicalKnownRequest::Grid(request) => {
-            let donors = request
-                .groups
-                .iter()
-                .map(|group| RecoveredSegmentIdentity {
-                    project_id,
-                    file_id: Some(group.donor_file_id),
-                    segment_id: group.donor_segment_id,
-                })
-                .collect();
-            let targets = request
-                .groups
-                .iter()
-                .flat_map(|group| &group.targets)
-                .map(|target| RecoveredSegmentIdentity {
-                    project_id,
-                    file_id: Some(target.file_id),
-                    segment_id: target.segment_id,
-                })
-                .collect();
-            (
-                RecoveredPropagationKind::Grid,
-                request.scope_file_id,
-                donors,
-                targets,
-            )
-        }
-        CanonicalKnownRequest::Undo(_) => unreachable!(),
-    };
+    // Undo readiness: every target must still sit at the receipt's after
+    // revision with its complete editable state. Revision and scope are read
+    // from the raw row first so a target that a later schema-2 edit made
+    // present-empty is reported as Conflicted rather than failing the
+    // schema-1 projection.
     let undo_state = if let Some(undo_operation_id) = successful_undo {
         RecoveredUndoState::Undone { undo_operation_id }
     } else {
         let mut conflicts = Vec::new();
-        let propagation_request = match &propagation.request {
-            CanonicalKnownRequest::Direct(request) => {
-                CanonicalPropagationRequest::Direct(request.clone())
+        match &propagation.outcome {
+            TerminalOutcome::V1(ApplyOutcome::Applied { value, .. }) => {
+                for (change, target_file_id) in value.changes.iter().zip(&target_file_ids) {
+                    let Some(raw) = load_raw_live_segment(tx, change.segment_id)? else {
+                        conflicts.push(change.segment_id);
+                        continue;
+                    };
+                    if !is_raw_in_scope(&raw, project_id, scope_file_id)
+                        || target_file_id.is_some_and(|file_id| raw.file_id != file_id)
+                        || raw.revision != change.after.revision
+                    {
+                        conflicts.push(change.segment_id);
+                        continue;
+                    }
+                    let current = project_live_segment_v1(tx, raw)?;
+                    if !same_editable_state(&current.snapshot, &change.after)? {
+                        conflicts.push(change.segment_id);
+                    }
+                }
             }
-            CanonicalKnownRequest::Grid(request) => {
-                CanonicalPropagationRequest::Grid(request.clone())
+            TerminalOutcome::V2(ApplyOutcome::Applied { value, .. }) => {
+                for (change, target_file_id) in value.changes.iter().zip(&target_file_ids) {
+                    let Some(raw) = load_raw_live_segment(tx, change.segment_id)? else {
+                        conflicts.push(change.segment_id);
+                        continue;
+                    };
+                    if !is_raw_in_scope(&raw, project_id, scope_file_id)
+                        || target_file_id.is_some_and(|file_id| raw.file_id != file_id)
+                        || raw.revision != change.after.revision
+                    {
+                        conflicts.push(change.segment_id);
+                        continue;
+                    }
+                    let current = load_snapshot_v2(tx, change.segment_id)?;
+                    if !same_editable_state_v2(&current, &change.after)? {
+                        conflicts.push(change.segment_id);
+                    }
+                }
             }
-            CanonicalKnownRequest::Undo(_) => unreachable!(),
-        };
-        let target_file_ids = propagation_request.target_file_ids();
-        for (change, target_file_id) in receipt.changes.iter().zip(target_file_ids) {
-            let Some(current) = load_live_segment(tx, change.segment_id)? else {
-                conflicts.push(change.segment_id);
-                continue;
-            };
-            if !is_in_scope(&current, project_id, scope_file_id)
-                || target_file_id.is_some_and(|file_id| current.file_id != file_id)
-                || current.snapshot.revision != change.after.revision
-                || !same_editable_state(&current.snapshot, &change.after)?
-            {
-                conflicts.push(change.segment_id);
-            }
+            _ => unreachable!(),
         }
         if conflicts.is_empty() {
             RecoveredUndoState::Ready
@@ -2331,16 +2646,138 @@ fn discover_latest_propagation(
             }
         }
     };
-    Ok(Some(RecoveredPropagation {
-        operation_id: propagation.operation_id,
-        kind,
-        project_id,
-        scope_file_id,
-        donors,
-        targets,
-        receipt,
-        undo_state,
-    }))
+
+    Ok(match &propagation.outcome {
+        TerminalOutcome::V1(ApplyOutcome::Applied { value, .. }) => (
+            Some(RecoveredPropagation {
+                operation_id: propagation.operation_id,
+                kind,
+                project_id,
+                scope_file_id,
+                donors,
+                targets,
+                receipt: value.clone(),
+                undo_state,
+            }),
+            None,
+        ),
+        TerminalOutcome::V2(ApplyOutcome::Applied { value, .. }) => (
+            None,
+            Some(RecoveredPropagationV2 {
+                operation_id: propagation.operation_id,
+                kind,
+                project_id,
+                scope_file_id,
+                donors,
+                targets,
+                receipt: value.clone(),
+                undo_state,
+            }),
+        ),
+        _ => unreachable!(),
+    })
+}
+
+fn recovered_kind(request: &CanonicalPropagationRequest) -> RecoveredPropagationKind {
+    match request {
+        CanonicalPropagationRequest::Direct(_) | CanonicalPropagationRequest::DirectV2(_) => {
+            RecoveredPropagationKind::Direct
+        }
+        CanonicalPropagationRequest::Grid(_) | CanonicalPropagationRequest::GridV2(_) => {
+            RecoveredPropagationKind::Grid
+        }
+    }
+}
+
+/// Donor and target identities for a recovered propagation. File identity
+/// comes from the raw segment row: no schema-1 projection is needed to
+/// name a segment, so a present-empty donor or target cannot break this.
+fn recovered_identities(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    scope_file_id: Option<Uuid>,
+    request: &CanonicalPropagationRequest,
+    target_ids: &[Uuid],
+) -> Result<(Vec<RecoveredSegmentIdentity>, Vec<RecoveredSegmentIdentity>), EditServiceError> {
+    let live_file = |segment_id: Uuid| -> Result<Option<Uuid>, EditServiceError> {
+        Ok(load_raw_live_segment(tx, segment_id)?
+            .filter(|segment| is_raw_in_scope(segment, project_id, scope_file_id))
+            .map(|segment| segment.file_id))
+    };
+    let direct = |source_segment_id: Uuid| -> Result<_, EditServiceError> {
+        let donors = vec![RecoveredSegmentIdentity {
+            project_id,
+            file_id: live_file(source_segment_id)?,
+            segment_id: source_segment_id,
+        }];
+        let targets = target_ids
+            .iter()
+            .map(|segment_id| {
+                Ok(RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: live_file(*segment_id)?,
+                    segment_id: *segment_id,
+                })
+            })
+            .collect::<Result<Vec<_>, EditServiceError>>()?;
+        Ok((donors, targets))
+    };
+    match request {
+        CanonicalPropagationRequest::Direct(request) => {
+            let BatchEditIntent::Propagation {
+                source_segment_id, ..
+            } = &request.intent;
+            direct(*source_segment_id)
+        }
+        CanonicalPropagationRequest::DirectV2(request) => {
+            let BatchEditIntent::Propagation {
+                source_segment_id, ..
+            } = &request.intent;
+            direct(*source_segment_id)
+        }
+        CanonicalPropagationRequest::Grid(request) => Ok((
+            request
+                .groups
+                .iter()
+                .map(|group| RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: Some(group.donor_file_id),
+                    segment_id: group.donor_segment_id,
+                })
+                .collect(),
+            request
+                .groups
+                .iter()
+                .flat_map(|group| &group.targets)
+                .map(|target| RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: Some(target.file_id),
+                    segment_id: target.segment_id,
+                })
+                .collect(),
+        )),
+        CanonicalPropagationRequest::GridV2(request) => Ok((
+            request
+                .groups
+                .iter()
+                .map(|group| RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: Some(group.donor_file_id),
+                    segment_id: group.donor_segment_id,
+                })
+                .collect(),
+            request
+                .groups
+                .iter()
+                .flat_map(|group| &group.targets)
+                .map(|target| RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: Some(target.file_id),
+                    segment_id: target.segment_id,
+                })
+                .collect(),
+        )),
+    }
 }
 
 fn verify_known_terminal_provenance(
@@ -2395,7 +2832,43 @@ fn verify_known_metadata(
                 &request.actor_id,
             )
         }
+        CanonicalKnownRequest::DirectV2(request) => verify_v2_metadata(
+            stored,
+            BATCH_OPERATION_KIND,
+            &request.kind,
+            request.request_schema,
+            &request.actor_id,
+        ),
+        CanonicalKnownRequest::GridV2(request) => verify_v2_metadata(
+            stored,
+            GRID_OPERATION_KIND,
+            &request.kind,
+            request.request_schema,
+            &request.actor_id,
+        ),
+        CanonicalKnownRequest::UndoV2(request) => verify_v2_metadata(
+            stored,
+            UNDO_OPERATION_KIND,
+            &request.kind,
+            request.request_schema,
+            &request.actor_id,
+        ),
     }
+}
+
+fn verify_v2_metadata(
+    stored: &StoredOperation,
+    expected_kind: &str,
+    kind: &str,
+    request_schema: i64,
+    actor_id: &ActorId,
+) -> Result<(), EditServiceError> {
+    if request_schema != BATCH_REQUEST_SCHEMA_V2 || kind != expected_kind {
+        return Err(invalid_stored(
+            "schema-2 canonical request has an unsupported schema or kind",
+        ));
+    }
+    verify_stored_metadata(stored, expected_kind, BATCH_REQUEST_SCHEMA_V2, actor_id)
 }
 
 fn known_actor(request: &CanonicalKnownRequest) -> &ActorId {
@@ -2403,6 +2876,9 @@ fn known_actor(request: &CanonicalKnownRequest) -> &ActorId {
         CanonicalKnownRequest::Direct(request) => &request.actor_id,
         CanonicalKnownRequest::Grid(request) => &request.actor_id,
         CanonicalKnownRequest::Undo(request) => &request.actor_id,
+        CanonicalKnownRequest::DirectV2(request) => &request.actor_id,
+        CanonicalKnownRequest::GridV2(request) => &request.actor_id,
+        CanonicalKnownRequest::UndoV2(request) => &request.actor_id,
     }
 }
 
@@ -2426,19 +2902,58 @@ fn decode_known_request(
             verify_known_metadata(stored, &CanonicalKnownRequest::Undo(request.clone()))?;
             Ok(CanonicalKnownRequest::Undo(request))
         }
+        (BATCH_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2) => {
+            let request: CanonicalBatchRequestV2 = decode_canonical(&stored.request_json)?;
+            let known = CanonicalKnownRequest::DirectV2(request);
+            verify_known_metadata(stored, &known)?;
+            Ok(known)
+        }
+        (GRID_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2) => {
+            let request: CanonicalGridRequestV2 = decode_canonical(&stored.request_json)?;
+            let known = CanonicalKnownRequest::GridV2(request);
+            verify_known_metadata(stored, &known)?;
+            Ok(known)
+        }
+        (UNDO_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2) => {
+            let request: CanonicalUndoRequestV2 = decode_canonical(&stored.request_json)?;
+            let known = CanonicalKnownRequest::UndoV2(request);
+            verify_known_metadata(stored, &known)?;
+            Ok(known)
+        }
         _ => Err(invalid_stored(
             "operation kind or schema is not supported by batch recovery",
         )),
     }
 }
 
+/// Schema-1 undo paths: only a schema-1 propagation is a valid original. A
+/// schema-2 original reaching this decoder is the historical error, never a
+/// silent reinterpretation.
 fn decode_known_propagation(
+    stored: &StoredOperation,
+) -> Result<CanonicalPropagationRequest, EditServiceError> {
+    match decode_known_propagation_any(stored)? {
+        request @ (CanonicalPropagationRequest::Direct(_) | CanonicalPropagationRequest::Grid(_)) => {
+            Ok(request)
+        }
+        CanonicalPropagationRequest::DirectV2(_) | CanonicalPropagationRequest::GridV2(_) => Err(
+            invalid_stored("schema-1 undo cannot target a non-schema-1 propagation"),
+        ),
+    }
+}
+
+/// Schema-2 undo paths: the original may be schema 1 or schema 2.
+fn decode_known_propagation_any(
     stored: &StoredOperation,
 ) -> Result<CanonicalPropagationRequest, EditServiceError> {
     match decode_known_request(stored)? {
         CanonicalKnownRequest::Direct(request) => Ok(CanonicalPropagationRequest::Direct(request)),
         CanonicalKnownRequest::Grid(request) => Ok(CanonicalPropagationRequest::Grid(request)),
-        CanonicalKnownRequest::Undo(_) => Err(invalid_stored(
+        CanonicalKnownRequest::DirectV2(request) => {
+            Ok(CanonicalPropagationRequest::DirectV2(request))
+        }
+        CanonicalKnownRequest::GridV2(request) => Ok(CanonicalPropagationRequest::GridV2(request)),
+        CanonicalKnownRequest::Undo(_) | CanonicalKnownRequest::UndoV2(_) => Err(invalid_stored(
             "original undo target is not a propagation operation",
         )),
     }
@@ -2801,6 +3316,9 @@ fn verify_original_history_any(
         CanonicalPropagationRequest::Grid(request) => {
             verify_grid_history(request, receipt, journal)
         }
+        CanonicalPropagationRequest::DirectV2(_) | CanonicalPropagationRequest::GridV2(_) => Err(
+            invalid_stored("schema-1 receipt verification received a schema-2 original"),
+        ),
     }
 }
 
@@ -2865,6 +3383,1512 @@ fn parse_stored_uuid(value: &str, field: &str) -> Result<Uuid, EditServiceError>
 
 fn invalid_stored(message: impl Into<String>) -> EditServiceError {
     OperationRepoError::InvalidStoredData(message.into()).into()
+}
+
+// ---------------------------------------------------------------------------
+// Schema-2 batch, grid and undo (L02-07). Additive: the schema-1 services
+// above keep their planners, codecs and guards. Everything here reads and
+// writes required target-state pairs; nothing lifts or projects a live row
+// through schema 1.
+// ---------------------------------------------------------------------------
+
+/// Test seams. `before_projection` runs after every expected revision was
+/// compared and before the first schema-2 snapshot load; `after_cas` runs
+/// after every row CAS and before the operation row, so a test can prove the
+/// IMMEDIATE transaction never commits a partial batch.
+type FailPoint<'a> = &'a dyn Fn() -> Result<(), EditServiceError>;
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct BatchFailPoints<'a> {
+    pub(crate) before_projection: Option<FailPoint<'a>>,
+    pub(crate) after_cas: Option<FailPoint<'a>>,
+}
+
+/// A fully computed schema-2 segment state guarded by the revision the
+/// planner read.
+struct PlannedSegmentChangeV2 {
+    expected_revision: RevisionToken,
+    after: SegmentSnapshotV2,
+}
+
+pub fn canonical_batch_request_json_v2(
+    request: &BatchSegmentEditRequestV2,
+) -> Result<String, EditServiceError> {
+    Ok(serde_json::to_string(&canonical_batch_v2(request))?)
+}
+
+pub fn canonical_grid_request_json_v2(
+    request: &GridPropagationRequestV2,
+) -> Result<String, EditServiceError> {
+    Ok(serde_json::to_string(&canonical_grid_v2(request))?)
+}
+
+pub fn canonical_undo_request_json_v2(
+    request: &UndoSegmentBatchRequestV2,
+) -> Result<String, EditServiceError> {
+    Ok(serde_json::to_string(&canonical_undo_v2(request))?)
+}
+
+fn canonical_batch_v2(request: &BatchSegmentEditRequestV2) -> CanonicalBatchRequestV2 {
+    CanonicalBatchRequestV2 {
+        request_schema: BATCH_REQUEST_SCHEMA_V2,
+        kind: BATCH_OPERATION_KIND.to_string(),
+        actor_id: request.actor_id.clone(),
+        intent: request.intent.clone(),
+        project_id: request.project_id,
+        changes: request.changes.clone(),
+    }
+}
+
+fn canonical_grid_v2(request: &GridPropagationRequestV2) -> CanonicalGridRequestV2 {
+    CanonicalGridRequestV2 {
+        request_schema: BATCH_REQUEST_SCHEMA_V2,
+        kind: GRID_OPERATION_KIND.to_string(),
+        actor_id: request.actor_id.clone(),
+        project_id: request.project_id,
+        scope_file_id: request.scope_file_id,
+        groups: request.groups.clone(),
+    }
+}
+
+fn canonical_undo_v2(request: &UndoSegmentBatchRequestV2) -> CanonicalUndoRequestV2 {
+    CanonicalUndoRequestV2 {
+        request_schema: BATCH_REQUEST_SCHEMA_V2,
+        kind: UNDO_OPERATION_KIND.to_string(),
+        actor_id: request.actor_id.clone(),
+        project_id: request.project_id,
+        original_operation_id: request.original_operation_id,
+    }
+}
+
+fn batch_v2_envelope(
+    request: &BatchSegmentEditRequestV2,
+) -> Result<(OperationEnvelope, CanonicalKnownRequest), EditServiceError> {
+    let canonical = canonical_batch_v2(request);
+    let operation = operation_envelope(
+        request.operation_id,
+        request.actor_id.clone(),
+        BATCH_OPERATION_KIND,
+        BATCH_REQUEST_SCHEMA_V2,
+        serde_json::to_string(&canonical)?,
+    );
+    Ok((operation, CanonicalKnownRequest::DirectV2(canonical)))
+}
+
+fn grid_v2_envelope(
+    request: &GridPropagationRequestV2,
+) -> Result<(OperationEnvelope, CanonicalKnownRequest), EditServiceError> {
+    let canonical = canonical_grid_v2(request);
+    let operation = operation_envelope(
+        request.operation_id,
+        request.actor_id.clone(),
+        GRID_OPERATION_KIND,
+        BATCH_REQUEST_SCHEMA_V2,
+        serde_json::to_string(&canonical)?,
+    );
+    Ok((operation, CanonicalKnownRequest::GridV2(canonical)))
+}
+
+fn undo_v2_envelope(
+    request: &UndoSegmentBatchRequestV2,
+) -> Result<(OperationEnvelope, CanonicalKnownRequest), EditServiceError> {
+    let canonical = canonical_undo_v2(request);
+    let operation = operation_envelope(
+        request.operation_id,
+        request.actor_id.clone(),
+        UNDO_OPERATION_KIND,
+        BATCH_REQUEST_SCHEMA_V2,
+        serde_json::to_string(&canonical)?,
+    );
+    Ok((operation, CanonicalKnownRequest::UndoV2(canonical)))
+}
+
+/// Resolve a schema-2 request's staged state into the schema-2 outcome type
+/// or the signal to continue into the data transaction.
+fn stage_v2(
+    db: &Database,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    known: &CanonicalKnownRequest,
+) -> Result<Option<ApplyOutcome<BatchEditReceiptV2>>, EditServiceError> {
+    match stage_operation(db, project_id, operation, known)? {
+        StageResult::TerminalV2(outcome) | StageResult::UnstagedV2(outcome) => Ok(Some(outcome)),
+        StageResult::Terminal(_) | StageResult::Unstaged(_) => Err(invalid_stored(
+            "schema-2 request resolved to a schema-1 terminal outcome",
+        )),
+        StageResult::Pending => Ok(None),
+    }
+}
+
+fn terminal_or_pending_v2(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    known: &CanonicalKnownRequest,
+) -> Result<Option<ApplyOutcome<BatchEditReceiptV2>>, EditServiceError> {
+    match terminal_or_pending(tx, project_id, operation, known)? {
+        OperationState::TerminalV2(outcome) => Ok(Some(outcome)),
+        OperationState::Terminal(_) => Err(invalid_stored(
+            "schema-2 request resolved to a schema-1 terminal outcome",
+        )),
+        OperationState::Pending => Ok(None),
+        OperationState::Absent => unreachable!("terminal_or_pending rejects absent operations"),
+    }
+}
+
+fn commit_rejection_v2(
+    tx: Transaction<'_>,
+    operation: &OperationEnvelope,
+    code: &str,
+    message: &str,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    commit_outcome_v2(tx, operation, rejected(code, message))
+}
+
+fn commit_outcome_v2(
+    tx: Transaction<'_>,
+    operation: &OperationEnvelope,
+    outcome: ApplyOutcome<BatchEditReceiptV2>,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    {
+        let repo = OperationRepository::new(&tx);
+        insert_outcome(
+            &repo,
+            operation.operation_id,
+            &operation.actor_id,
+            &operation.kind,
+            operation.request_schema,
+            &operation.request_sha256,
+            &operation.request_json,
+            &outcome,
+        )?;
+        let project_id = canonical_project_id(&operation.request_json)?;
+        repo.complete_dispatch(&new_dispatch(project_id, operation))?;
+    }
+    tx.commit()?;
+    Ok(outcome)
+}
+
+fn load_snapshot_v2(
+    tx: &Transaction<'_>,
+    segment_id: Uuid,
+) -> Result<SegmentSnapshotV2, EditServiceError> {
+    OperationRepository::new(tx)
+        .load_segment_snapshot_v2(segment_id)?
+        .ok_or_else(|| invalid_stored("segment disappeared while loading its snapshot"))
+}
+
+/// Complete schema-2 editable state: text *and* presence plus every field
+/// schema 1 compares. Kept in step with `edit::same_editable_state_v2`.
+fn same_editable_state_v2(
+    left: &SegmentSnapshotV2,
+    right: &SegmentSnapshotV2,
+) -> Result<bool, serde_json::Error> {
+    Ok(serde_json::to_vec(&(
+        &left.target,
+        left.target_present,
+        left.status,
+        &left.notes,
+        left.locked,
+        left.staged,
+        &left.match_info,
+        &left.voice,
+    ))? == serde_json::to_vec(&(
+        &right.target,
+        right.target_present,
+        right.status,
+        &right.notes,
+        right.locked,
+        right.staged,
+        &right.match_info,
+        &right.voice,
+    ))?)
+}
+
+fn target_state_or_match_changed_v2(
+    before: &SegmentSnapshotV2,
+    after: &SegmentSnapshotV2,
+) -> Result<bool, serde_json::Error> {
+    Ok(before.target != after.target
+        || before.target_present != after.target_present
+        || serde_json::to_vec(&before.match_info)? != serde_json::to_vec(&after.match_info)?)
+}
+
+fn donor_is_present_and_nonempty(snapshot: &SegmentSnapshotV2) -> bool {
+    snapshot.target_present && !snapshot.target.is_empty()
+}
+
+/// Write a planned schema-2 batch inside the caller's IMMEDIATE transaction.
+/// Order: CAS on every row, then the operation row, then change rows, then
+/// revision rows. `operation_changes` carries an immediate foreign key to
+/// `operations`, so no other order can succeed.
+fn apply_planned_changes_v2(
+    tx: &Transaction<'_>,
+    operation: &OperationEnvelope,
+    changes: &[PlannedSegmentChangeV2],
+    after_cas: Option<FailPoint<'_>>,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let repo = OperationRepository::new(tx);
+    if let Some(stored) = repo.find_operation(operation.operation_id)? {
+        verify_stored_operation(&stored)?;
+        if stored.request_json == operation.request_json {
+            verify_stored_metadata(
+                &stored,
+                &operation.kind,
+                operation.request_schema,
+                &operation.actor_id,
+            )?;
+            return Ok(serde_json::from_str(&stored.outcome_json)?);
+        }
+        return Ok(rejected(
+            "operation_id_reused",
+            "operation ID is already bound to a different canonical request",
+        ));
+    }
+
+    let mut loaded = Vec::with_capacity(changes.len());
+    let mut conflicts = Vec::new();
+    for change in changes {
+        let Some(before) = repo.load_segment_snapshot_v2(change.after.segment_id)? else {
+            let outcome = rejected("not_found", "planned segment does not exist");
+            insert_outcome(
+                &repo,
+                operation.operation_id,
+                &operation.actor_id,
+                &operation.kind,
+                operation.request_schema,
+                &operation.request_sha256,
+                &operation.request_json,
+                &outcome,
+            )?;
+            return Ok(outcome);
+        };
+        if before.revision != change.expected_revision {
+            conflicts.push(before.segment_id);
+        }
+        loaded.push((before, change));
+    }
+    if !conflicts.is_empty() {
+        let outcome = ApplyOutcome::Conflict {
+            entity_ids: conflicts,
+        };
+        insert_outcome(
+            &repo,
+            operation.operation_id,
+            &operation.actor_id,
+            &operation.kind,
+            operation.request_schema,
+            &operation.request_sha256,
+            &operation.request_json,
+            &outcome,
+        )?;
+        return Ok(outcome);
+    }
+
+    let mut receipts = Vec::with_capacity(loaded.len());
+    let mut applied_changes = Vec::new();
+    for (before, change) in loaded {
+        let mut after = change.after.clone();
+        if same_editable_state_v2(&before, &after)? {
+            receipts.push(SegmentChangeReceiptV2 {
+                segment_id: before.segment_id,
+                changed: false,
+                before: before.clone(),
+                after: before,
+            });
+            continue;
+        }
+        after.revision = RevisionToken(
+            before
+                .revision
+                .0
+                .checked_add(1)
+                .ok_or(EditServiceError::RevisionOverflow(before.segment_id))?,
+        );
+        after.modified_by = Some(operation.actor_id.0.clone());
+        // The IMMEDIATE lock excludes any concurrent writer, so a CAS miss
+        // here is corruption: fail closed and let the transaction drop.
+        if !repo.update_segment_cas_v2(change.expected_revision, &after)? {
+            return Err(EditServiceError::Repository(
+                OperationRepoError::InvalidStoredData(format!(
+                    "CAS changed no row for planned segment {}",
+                    before.segment_id
+                )),
+            ));
+        }
+        receipts.push(SegmentChangeReceiptV2 {
+            segment_id: before.segment_id,
+            changed: true,
+            before: before.clone(),
+            after: after.clone(),
+        });
+        applied_changes.push((before, after));
+    }
+    if let Some(failpoint) = after_cas {
+        failpoint()?;
+    }
+
+    let outcome = ApplyOutcome::Applied {
+        operation_id: operation.operation_id,
+        value: BatchEditReceiptV2 { changes: receipts },
+    };
+    insert_outcome(
+        &repo,
+        operation.operation_id,
+        &operation.actor_id,
+        &operation.kind,
+        operation.request_schema,
+        &operation.request_sha256,
+        &operation.request_json,
+        &outcome,
+    )?;
+    for (ordinal, (before, after)) in applied_changes.iter().enumerate() {
+        repo.insert_segment_change_v2(&NewOperationChangeV2 {
+            operation_id: operation.operation_id,
+            ordinal: ordinal as i64,
+            entity_kind: "segment",
+            entity_id: after.segment_id,
+            before,
+            after,
+        })?;
+        if target_state_or_match_changed_v2(before, after)? {
+            repo.insert_revision_v2(
+                operation.operation_id,
+                &operation.actor_id,
+                after,
+                operation.legacy_source_type,
+            )?;
+        }
+    }
+    Ok(outcome)
+}
+
+/// Apply a schema-2 propagation batch in one transaction. Each target is an
+/// explicit per-target edit carrying the donor text, so a present-empty
+/// target is overwritten like any other; the grid's protection rule belongs
+/// to the grid, where no per-target intent exists.
+pub fn apply_segment_batch_v2(
+    db: &Database,
+    request: &BatchSegmentEditRequestV2,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    apply_segment_batch_v2_with_failpoints(db, request, BatchFailPoints::default())
+}
+
+pub(crate) fn apply_segment_batch_v2_with_failpoints(
+    db: &Database,
+    request: &BatchSegmentEditRequestV2,
+    failpoints: BatchFailPoints<'_>,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let (operation, known) = batch_v2_envelope(request)?;
+    if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
+        return Ok(outcome);
+    }
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(outcome) = terminal_or_pending_v2(&tx, request.project_id, &operation, &known)? {
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    if !valid_scoped_actor(&request.actor_id) {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        );
+    }
+    if request.changes.is_empty() {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "empty_batch",
+            "segment batch must contain at least one target",
+        );
+    }
+    let BatchEditIntent::Propagation {
+        source_segment_id,
+        source_expected_revision,
+        scope_file_id,
+    } = &request.intent;
+    if source_expected_revision.0 < 0
+        || request
+            .changes
+            .iter()
+            .any(|change| change.expected_revision.0 < 0)
+    {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "invalid_revision",
+            "expected revisions cannot be negative",
+        );
+    }
+    let mut target_ids = std::collections::HashSet::with_capacity(request.changes.len());
+    for change in &request.changes {
+        if change.segment_id == *source_segment_id {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "donor_is_target",
+                "propagation donor cannot also be a target",
+            );
+        }
+        if !target_ids.insert(change.segment_id) {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "duplicate_target",
+                "propagation target IDs must be unique",
+            );
+        }
+    }
+
+    let Some(source_raw) = load_raw_live_segment(&tx, *source_segment_id)? else {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "source_not_found",
+            "propagation donor does not exist",
+        );
+    };
+    if !is_raw_in_scope(&source_raw, request.project_id, *scope_file_id) {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "source_scope_mismatch",
+            "propagation donor is outside the declared project or file scope",
+        );
+    }
+    let mut raw_targets = Vec::with_capacity(request.changes.len());
+    for change in &request.changes {
+        let Some(target) = load_raw_live_segment(&tx, change.segment_id)? else {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "target_not_found",
+                "propagation target does not exist",
+            );
+        };
+        if !is_raw_in_scope(&target, request.project_id, *scope_file_id) {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "target_scope_mismatch",
+                "propagation target is outside the declared project or file scope",
+            );
+        }
+        raw_targets.push((change, target));
+    }
+
+    // Every revision is compared before any snapshot is loaded.
+    let mut conflicts = Vec::new();
+    if source_raw.revision != *source_expected_revision {
+        conflicts.push(*source_segment_id);
+    }
+    conflicts.extend(raw_targets.iter().filter_map(|(change, target)| {
+        (target.revision != change.expected_revision).then_some(change.segment_id)
+    }));
+    if !conflicts.is_empty() {
+        return commit_outcome_v2(
+            tx,
+            &operation,
+            ApplyOutcome::Conflict {
+                entity_ids: conflicts,
+            },
+        );
+    }
+    if let Some(failpoint) = failpoints.before_projection {
+        failpoint()?;
+    }
+
+    let source = load_snapshot_v2(&tx, source_raw.segment_id)?;
+    if !donor_is_present_and_nonempty(&source) {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "donor_not_present",
+            "propagation donor must have a present, nonempty target",
+        );
+    }
+    if source.target.contains('\0') {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "invalid_source_target",
+            "propagation donor must have a nonempty valid target",
+        );
+    }
+    let normalized_source = normalize_source(&source_raw.source);
+
+    let mut planned = Vec::with_capacity(raw_targets.len());
+    for (change, target_raw) in raw_targets {
+        let target = load_snapshot_v2(&tx, target_raw.segment_id)?;
+        if target.locked {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "segment_locked",
+                "locked propagation targets cannot be changed",
+            );
+        }
+        if normalize_source(&target_raw.source) != normalized_source {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "source_mismatch",
+                "propagation targets must have the same normalized source as the donor",
+            );
+        }
+        if !valid_propagation_patch_v2(&change.patch, &source.target) {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "invalid_propagation_patch",
+                "propagation patches must set only donor target text and draft status",
+            );
+        }
+        let mut after = target;
+        after.target = source.target.clone();
+        after.target_present = true;
+        after.status = SegmentStatus::Draft;
+        planned.push(PlannedSegmentChangeV2 {
+            expected_revision: change.expected_revision,
+            after,
+        });
+    }
+    let outcome = apply_planned_changes_v2(&tx, &operation, &planned, failpoints.after_cas)?;
+    complete_dispatch(&tx, request.project_id, &operation)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+fn valid_propagation_patch_v2(patch: &SegmentPatchV2, target: &str) -> bool {
+    matches!(&patch.target, TargetChangeV2::Set(value) if value == target)
+        && matches!(patch.status, FieldChange::Set(SegmentStatus::Draft))
+        && patch.notes.is_keep()
+        && patch.locked.is_keep()
+        && patch.match_info.is_keep()
+        && patch.voice.is_keep()
+        && patch.append_note.is_none()
+}
+
+/// Apply every donor group as one durable schema-2 operation. A donor must
+/// be present and nonempty. Only absent recipients are filled; a present
+/// recipient (empty or not) is protected and reported `changed: false`.
+pub fn apply_grid_propagation_v2(
+    db: &Database,
+    request: &GridPropagationRequestV2,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    apply_grid_propagation_v2_with_failpoints(db, request, BatchFailPoints::default())
+}
+
+pub(crate) fn apply_grid_propagation_v2_with_failpoints(
+    db: &Database,
+    request: &GridPropagationRequestV2,
+    failpoints: BatchFailPoints<'_>,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let (operation, known) = grid_v2_envelope(request)?;
+    if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
+        return Ok(outcome);
+    }
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(outcome) = terminal_or_pending_v2(&tx, request.project_id, &operation, &known)? {
+        tx.commit()?;
+        return Ok(outcome);
+    }
+    if !valid_scoped_actor(&request.actor_id) {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        );
+    }
+    if request.groups.is_empty() {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "empty_grid",
+            "grid propagation must contain at least one donor group",
+        );
+    }
+
+    let mut donor_ids = std::collections::HashSet::with_capacity(request.groups.len());
+    let mut normalized_sources = std::collections::HashSet::with_capacity(request.groups.len());
+    for group in &request.groups {
+        if group.targets.is_empty() {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "empty_group",
+                "each grid donor group must contain at least one target",
+            );
+        }
+        if group.donor_expected_revision.0 < 0
+            || group
+                .targets
+                .iter()
+                .any(|target| target.expected_revision.0 < 0)
+        {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "invalid_revision",
+                "expected revisions cannot be negative",
+            );
+        }
+        if !donor_ids.insert(group.donor_segment_id) {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "duplicate_donor",
+                "grid propagation donor IDs must be unique",
+            );
+        }
+        if !normalized_sources.insert(normalize_source(&group.donor_expected_source)) {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "duplicate_source_group",
+                "grid propagation has more than one donor for a normalized source",
+            );
+        }
+    }
+    let target_count = request.groups.iter().map(|group| group.targets.len()).sum();
+    let mut target_ids = std::collections::HashSet::with_capacity(target_count);
+    for group in &request.groups {
+        for target in &group.targets {
+            if donor_ids.contains(&target.segment_id) {
+                return commit_rejection_v2(
+                    tx,
+                    &operation,
+                    "donor_is_target",
+                    "a grid donor cannot also be any grid target",
+                );
+            }
+            if !target_ids.insert(target.segment_id) {
+                return commit_rejection_v2(
+                    tx,
+                    &operation,
+                    "duplicate_target",
+                    "grid propagation target IDs must be unique",
+                );
+            }
+        }
+    }
+
+    let mut raw_groups = Vec::with_capacity(request.groups.len());
+    for group in &request.groups {
+        let Some(donor) = load_raw_live_segment(&tx, group.donor_segment_id)? else {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "donor_not_found",
+                "grid propagation donor does not exist",
+            );
+        };
+        if donor.file_id != group.donor_file_id
+            || !is_raw_in_scope(&donor, request.project_id, request.scope_file_id)
+        {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "donor_scope_mismatch",
+                "grid propagation donor is outside the declared project or file scope",
+            );
+        }
+        let mut targets = Vec::with_capacity(group.targets.len());
+        for expected in &group.targets {
+            let Some(target) = load_raw_live_segment(&tx, expected.segment_id)? else {
+                return commit_rejection_v2(
+                    tx,
+                    &operation,
+                    "target_not_found",
+                    "grid propagation target does not exist",
+                );
+            };
+            if target.file_id != expected.file_id
+                || !is_raw_in_scope(&target, request.project_id, request.scope_file_id)
+            {
+                return commit_rejection_v2(
+                    tx,
+                    &operation,
+                    "target_scope_mismatch",
+                    "grid propagation target is outside the declared project or file scope",
+                );
+            }
+            targets.push((expected, target));
+        }
+        raw_groups.push((group, donor, targets));
+    }
+
+    // Every donor and recipient revision is compared before any projection.
+    let mut conflicts = Vec::new();
+    for (group, donor, targets) in &raw_groups {
+        if donor.revision != group.donor_expected_revision {
+            conflicts.push(group.donor_segment_id);
+        }
+        conflicts.extend(targets.iter().filter_map(|(expected, target)| {
+            (target.revision != expected.expected_revision).then_some(expected.segment_id)
+        }));
+    }
+    if !conflicts.is_empty() {
+        return commit_outcome_v2(
+            tx,
+            &operation,
+            ApplyOutcome::Conflict {
+                entity_ids: conflicts,
+            },
+        );
+    }
+    if let Some(failpoint) = failpoints.before_projection {
+        failpoint()?;
+    }
+
+    let mut planned = Vec::with_capacity(target_count);
+    for (group, donor_raw, targets) in raw_groups {
+        if donor_raw.source != group.donor_expected_source {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "donor_source_changed",
+                "grid donor source changed after the request was captured",
+            );
+        }
+        let donor = load_snapshot_v2(&tx, donor_raw.segment_id)?;
+        if donor.locked {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "donor_locked",
+                "locked grid donors cannot supply propagation",
+            );
+        }
+        if !donor_is_present_and_nonempty(&donor) {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "donor_not_present",
+                "grid donor must have a present, nonempty target",
+            );
+        }
+        if donor.target.contains('\0') {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "invalid_donor_target",
+                "grid donor must have a nonempty valid target",
+            );
+        }
+        let normalized = normalize_source(&donor_raw.source);
+        for (expected, target_raw) in targets {
+            if normalize_source(&target_raw.source) != normalized {
+                return commit_rejection_v2(
+                    tx,
+                    &operation,
+                    "source_mismatch",
+                    "grid target source does not match its donor after core normalization",
+                );
+            }
+            let target = load_snapshot_v2(&tx, target_raw.segment_id)?;
+            if target.target_present {
+                // Protected: a present recipient, empty or not, is never
+                // overwritten by a fill. The receipt reports it unchanged.
+                planned.push(PlannedSegmentChangeV2 {
+                    expected_revision: expected.expected_revision,
+                    after: target,
+                });
+                continue;
+            }
+            if target.locked {
+                return commit_rejection_v2(
+                    tx,
+                    &operation,
+                    "segment_locked",
+                    "locked grid propagation targets cannot be changed",
+                );
+            }
+            let mut after = target;
+            after.target = donor.target.clone();
+            after.target_present = true;
+            after.status = SegmentStatus::Draft;
+            planned.push(PlannedSegmentChangeV2 {
+                expected_revision: expected.expected_revision,
+                after,
+            });
+        }
+    }
+    let outcome = apply_planned_changes_v2(&tx, &operation, &planned, failpoints.after_cas)?;
+    complete_dispatch(&tx, request.project_id, &operation)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// The receipt of a verified applied original, as schema-2 pairs. A schema-1
+/// original's snapshots are lifted (empty => absent, nonempty => present)
+/// for comparison and restoration; its stored JSON is untouched.
+struct VerifiedOriginal {
+    request: CanonicalPropagationRequest,
+    changes: Vec<SegmentChangeReceiptV2>,
+}
+
+enum OriginalOutcome {
+    Applied(VerifiedOriginal),
+    NotApplied,
+}
+
+fn decode_original_request(
+    repo: &OperationRepository<'_>,
+    original_id: OperationId,
+    stored: &StoredOperation,
+) -> Result<CanonicalPropagationRequest, EditServiceError> {
+    let request = decode_known_propagation_any(stored)?;
+    verify_terminal_provenance(repo, original_id, stored, &request)?;
+    Ok(request)
+}
+
+/// Decode and verify the original's outcome and history under the
+/// original's own stored schema.
+fn verify_original_outcome(
+    tx: &Transaction<'_>,
+    original_id: OperationId,
+    stored: &StoredOperation,
+    request: CanonicalPropagationRequest,
+) -> Result<OriginalOutcome, EditServiceError> {
+    let journal = load_journal_changes(tx, original_id)?;
+    if request.is_v2() {
+        let outcome: ApplyOutcome<BatchEditReceiptV2> = decode_canonical(&stored.outcome_json)?;
+        verify_operation_history_v2(original_id, request.actor_id(), &outcome, &journal)?;
+        let receipt = match outcome {
+            ApplyOutcome::Applied {
+                operation_id,
+                value,
+            } if operation_id == original_id => value,
+            ApplyOutcome::Applied { .. } => {
+                return Err(invalid_stored(
+                    "original applied outcome carries a different operation ID",
+                ));
+            }
+            ApplyOutcome::Conflict { .. } | ApplyOutcome::Rejected { .. } => {
+                return Ok(OriginalOutcome::NotApplied);
+            }
+        };
+        verify_original_history_any_v2(&request, &receipt, &journal)?;
+        Ok(OriginalOutcome::Applied(VerifiedOriginal {
+            request,
+            changes: receipt.changes,
+        }))
+    } else {
+        let outcome: ApplyOutcome<BatchEditReceipt> = decode_canonical(&stored.outcome_json)?;
+        verify_operation_history(original_id, request.actor_id(), &outcome, &journal)?;
+        let receipt = match outcome {
+            ApplyOutcome::Applied {
+                operation_id,
+                value,
+            } if operation_id == original_id => value,
+            ApplyOutcome::Applied { .. } => {
+                return Err(invalid_stored(
+                    "original applied outcome carries a different operation ID",
+                ));
+            }
+            ApplyOutcome::Conflict { .. } | ApplyOutcome::Rejected { .. } => {
+                return Ok(OriginalOutcome::NotApplied);
+            }
+        };
+        verify_original_history_any(&request, &receipt, &journal)?;
+        Ok(OriginalOutcome::Applied(VerifiedOriginal {
+            request,
+            changes: receipt
+                .changes
+                .into_iter()
+                .map(|change| SegmentChangeReceiptV2 {
+                    segment_id: change.segment_id,
+                    changed: change.changed,
+                    before: SegmentSnapshotV2::lift_legacy(change.before),
+                    after: SegmentSnapshotV2::lift_legacy(change.after),
+                })
+                .collect(),
+        }))
+    }
+}
+
+/// Restore the exact editable before-state of a committed propagation of
+/// either schema, recording a schema-2 receipt and history.
+pub fn undo_segment_batch_v2(
+    db: &Database,
+    request: &UndoSegmentBatchRequestV2,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let (operation, known) = undo_v2_envelope(request)?;
+    if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
+        return Ok(outcome);
+    }
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(outcome) = terminal_or_pending_v2(&tx, request.project_id, &operation, &known)? {
+        tx.commit()?;
+        return Ok(outcome);
+    }
+    if !valid_scoped_actor(&request.actor_id) {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        );
+    }
+    if request.operation_id == request.original_operation_id {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "invalid_original_operation",
+            "undo operation must have a distinct operation ID",
+        );
+    }
+
+    let repo = OperationRepository::new(&tx);
+    let Some(original) = repo.find_operation(request.original_operation_id)? else {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "original_not_found",
+            "original propagation operation does not exist",
+        );
+    };
+    let original_request = decode_original_request(&repo, request.original_operation_id, &original)?;
+    if original_request.project_id() != request.project_id {
+        return commit_rejection_v2(
+            tx,
+            &operation,
+            "original_project_mismatch",
+            "original propagation belongs to a different project",
+        );
+    }
+    let verified = match verify_original_outcome(
+        &tx,
+        request.original_operation_id,
+        &original,
+        original_request,
+    )? {
+        OriginalOutcome::Applied(verified) => verified,
+        OriginalOutcome::NotApplied => {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "original_not_applied",
+                "only an applied propagation operation can be undone",
+            );
+        }
+    };
+
+    let scope_file_id = verified.request.scope_file_id();
+    let target_file_ids = verified.request.target_file_ids();
+    let mut conflicts = Vec::new();
+    let mut raw_targets = Vec::with_capacity(verified.changes.len());
+    for (received, target_file_id) in verified.changes.iter().zip(target_file_ids) {
+        let Some(current) = load_raw_live_segment(&tx, received.segment_id)? else {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "target_not_found",
+                "an original propagation target no longer exists",
+            );
+        };
+        if !is_raw_in_scope(&current, request.project_id, scope_file_id)
+            || target_file_id.is_some_and(|file_id| current.file_id != file_id)
+        {
+            return commit_rejection_v2(
+                tx,
+                &operation,
+                "target_scope_mismatch",
+                "an original propagation target is outside its declared scope",
+            );
+        }
+        if current.revision != received.after.revision {
+            conflicts.push(received.segment_id);
+        }
+        raw_targets.push((received, current));
+    }
+    if !conflicts.is_empty() {
+        return commit_outcome_v2(
+            tx,
+            &operation,
+            ApplyOutcome::Conflict {
+                entity_ids: conflicts,
+            },
+        );
+    }
+
+    let mut planned = Vec::with_capacity(verified.changes.len());
+    for (received, current) in raw_targets {
+        let current = load_snapshot_v2(&tx, current.segment_id)?;
+        if !same_editable_state_v2(&current, &received.after)? {
+            conflicts.push(received.segment_id);
+        }
+        if received.changed {
+            planned.push(PlannedSegmentChangeV2 {
+                expected_revision: received.after.revision,
+                after: received.before.clone(),
+            });
+        }
+    }
+    if !conflicts.is_empty() {
+        return commit_outcome_v2(
+            tx,
+            &operation,
+            ApplyOutcome::Conflict {
+                entity_ids: conflicts,
+            },
+        );
+    }
+
+    let outcome = apply_planned_changes_v2(&tx, &operation, &planned, None)?;
+    complete_dispatch(&tx, request.project_id, &operation)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+// --- schema-2 terminal verification -----------------------------------------
+
+fn verify_terminal_operation_v2(
+    tx: &Transaction<'_>,
+    operation_id: OperationId,
+    stored: &StoredOperation,
+    request: &CanonicalKnownRequest,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    verify_known_metadata(stored, request)?;
+    let outcome: ApplyOutcome<BatchEditReceiptV2> = decode_canonical(&stored.outcome_json)?;
+    let journal = load_journal_changes(tx, operation_id)?;
+    verify_operation_history_v2(operation_id, known_actor(request), &outcome, &journal)?;
+    match request {
+        CanonicalKnownRequest::UndoV2(request) => {
+            verify_undo_terminal_v2(tx, operation_id, request, &outcome)?
+        }
+        CanonicalKnownRequest::DirectV2(request) => {
+            if let ApplyOutcome::Applied { value, .. } = &outcome {
+                verify_original_history_v2(request, value, &journal)?
+            }
+        }
+        CanonicalKnownRequest::GridV2(request) => {
+            if let ApplyOutcome::Applied { value, .. } = &outcome {
+                verify_grid_history_v2(request, value, &journal)?
+            }
+        }
+        CanonicalKnownRequest::Direct(_)
+        | CanonicalKnownRequest::Grid(_)
+        | CanonicalKnownRequest::Undo(_) => {
+            return Err(invalid_stored(
+                "schema-2 terminal verification received a schema-1 request",
+            ))
+        }
+    }
+    Ok(outcome)
+}
+
+fn decode_required_snapshot_v2(
+    json: Option<&str>,
+    field: &str,
+) -> Result<SegmentSnapshotV2, EditServiceError> {
+    let json = json.ok_or_else(|| invalid_stored(format!("{field} is missing")))?;
+    decode_canonical(json)
+}
+
+fn verify_journal_row_v2(
+    stored: &StoredJournalChange,
+    journal_index: usize,
+    received: &SegmentChangeReceiptV2,
+) -> Result<(), EditServiceError> {
+    let before = decode_required_snapshot_v2(
+        stored.before_json.as_deref(),
+        "operation change before_json",
+    )?;
+    let after = decode_required_snapshot_v2(
+        stored.after_json.as_deref(),
+        "operation change after_json",
+    )?;
+    if stored.ordinal != journal_index as i64
+        || stored.entity_kind != "segment"
+        || stored.entity_id != received.segment_id
+        || stored.before_revision != Some(before.revision.0)
+        || stored.after_revision != Some(after.revision.0)
+        || json_value(&before)? != json_value(&received.before)?
+        || json_value(&after)? != json_value(&received.after)?
+    {
+        return Err(invalid_stored(
+            "operation history disagrees with its public receipt",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_operation_history_v2(
+    operation_id: OperationId,
+    actor_id: &ActorId,
+    outcome: &ApplyOutcome<BatchEditReceiptV2>,
+    journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    let ApplyOutcome::Applied {
+        operation_id: receipt_operation_id,
+        value: receipt,
+    } = outcome
+    else {
+        if journal.is_empty() {
+            return Ok(());
+        }
+        return Err(invalid_stored(
+            "non-applied operation contains changed-row history",
+        ));
+    };
+    if *receipt_operation_id != operation_id {
+        return Err(invalid_stored(
+            "applied outcome carries a different operation ID",
+        ));
+    }
+
+    let mut seen = std::collections::HashSet::with_capacity(receipt.changes.len());
+    let mut journal_index = 0usize;
+    for received in &receipt.changes {
+        received.before.validate().map_err(|error| invalid_stored(error.to_string()))?;
+        received.after.validate().map_err(|error| invalid_stored(error.to_string()))?;
+        if !seen.insert(received.segment_id)
+            || received.before.segment_id != received.segment_id
+            || received.after.segment_id != received.segment_id
+        {
+            return Err(invalid_stored(
+                "operation receipt contains duplicate or inconsistent segment identities",
+            ));
+        }
+        if received.changed {
+            if same_editable_state_v2(&received.before, &received.after)? {
+                return Err(invalid_stored(
+                    "changed operation receipt contains identical editable snapshots",
+                ));
+            }
+            let expected_after_revision = received
+                .before
+                .revision
+                .0
+                .checked_add(1)
+                .ok_or_else(|| invalid_stored("operation receipt revision overflow"))?;
+            if received.after.revision != RevisionToken(expected_after_revision)
+                || received.after.modified_by.as_deref() != Some(actor_id.0.as_str())
+            {
+                return Err(invalid_stored(
+                    "changed receipt has invalid revision or audit identity",
+                ));
+            }
+            let Some(stored) = journal.get(journal_index) else {
+                return Err(invalid_stored(
+                    "applied operation is missing changed-row history",
+                ));
+            };
+            verify_journal_row_v2(stored, journal_index, received)?;
+            journal_index += 1;
+        } else if json_value(&received.before)? != json_value(&received.after)? {
+            return Err(invalid_stored(
+                "unchanged operation receipt contains different snapshots",
+            ));
+        }
+    }
+    if journal_index != journal.len() {
+        return Err(invalid_stored(
+            "operation contains unclaimed changed-row history",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_original_history_v2(
+    request: &CanonicalBatchRequestV2,
+    receipt: &BatchEditReceiptV2,
+    journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    if receipt.changes.len() != request.changes.len() {
+        return Err(invalid_stored(
+            "original receipt does not cover every requested target",
+        ));
+    }
+    let mut journal_index = 0usize;
+    for (requested, received) in request.changes.iter().zip(&receipt.changes) {
+        if requested.segment_id != received.segment_id
+            || received.before.segment_id != received.segment_id
+            || received.after.segment_id != received.segment_id
+            || received.before.revision != requested.expected_revision
+        {
+            return Err(invalid_stored(
+                "original receipt identity or before revision disagrees with its request",
+            ));
+        }
+        let requested_target = match &requested.patch.target {
+            TargetChangeV2::Set(target)
+                if valid_propagation_patch_v2(&requested.patch, target) && !target.is_empty() =>
+            {
+                target
+            }
+            _ => {
+                return Err(invalid_stored(
+                    "original propagation request contains an invalid patch",
+                ));
+            }
+        };
+        let mut expected_after = received.before.clone();
+        expected_after.target = requested_target.clone();
+        expected_after.target_present = true;
+        expected_after.status = SegmentStatus::Draft;
+        let expected_changed = !same_editable_state_v2(&received.before, &expected_after)?;
+        if received.changed != expected_changed {
+            return Err(invalid_stored(
+                "original receipt changed flag disagrees with its snapshots",
+            ));
+        }
+        if received.changed {
+            expected_after.revision = RevisionToken(
+                received
+                    .before
+                    .revision
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| invalid_stored("original receipt revision overflow"))?,
+            );
+            expected_after.modified_by = Some(request.actor_id.0.clone());
+            if json_value(&received.after)? != json_value(&expected_after)? {
+                return Err(invalid_stored(
+                    "original receipt after snapshot disagrees with its propagation patch",
+                ));
+            }
+            let Some(stored) = journal.get(journal_index) else {
+                return Err(invalid_stored(
+                    "original operation is missing changed-row history",
+                ));
+            };
+            verify_journal_row_v2(stored, journal_index, received)?;
+            journal_index += 1;
+        } else if json_value(&received.before)? != json_value(&received.after)? {
+            return Err(invalid_stored(
+                "unchanged original receipt contains different before and after states",
+            ));
+        }
+    }
+    if journal_index != journal.len() {
+        return Err(invalid_stored(
+            "original operation contains unclaimed changed-row history",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_grid_history_v2(
+    request: &CanonicalGridRequestV2,
+    receipt: &BatchEditReceiptV2,
+    journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    let expected_len: usize = request.groups.iter().map(|group| group.targets.len()).sum();
+    if receipt.changes.len() != expected_len {
+        return Err(invalid_stored(
+            "grid receipt does not cover every requested target",
+        ));
+    }
+    let mut receipt_index = 0usize;
+    let mut journal_index = 0usize;
+    for group in &request.groups {
+        let mut group_target: Option<&str> = None;
+        for requested in &group.targets {
+            let received = &receipt.changes[receipt_index];
+            receipt_index += 1;
+            if requested.segment_id != received.segment_id
+                || received.before.segment_id != received.segment_id
+                || received.after.segment_id != received.segment_id
+                || received.before.revision != requested.expected_revision
+            {
+                return Err(invalid_stored(
+                    "grid receipt identity or before revision disagrees with its request",
+                ));
+            }
+            if received.before.target_present {
+                // Protected recipient: reported unchanged, never journaled.
+                if received.changed || json_value(&received.before)? != json_value(&received.after)?
+                {
+                    return Err(invalid_stored(
+                        "grid receipt overwrote a present recipient",
+                    ));
+                }
+                continue;
+            }
+            if !received.changed {
+                return Err(invalid_stored(
+                    "grid receipt left an absent recipient unfilled",
+                ));
+            }
+            let mut expected_after = received.before.clone();
+            expected_after.target = received.after.target.clone();
+            expected_after.target_present = true;
+            expected_after.status = SegmentStatus::Draft;
+            expected_after.revision = RevisionToken(
+                received
+                    .before
+                    .revision
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| invalid_stored("grid receipt revision overflow"))?,
+            );
+            expected_after.modified_by = Some(request.actor_id.0.clone());
+            if received.after.target.is_empty()
+                || received.after.target.contains('\0')
+                || json_value(&expected_after)? != json_value(&received.after)?
+            {
+                return Err(invalid_stored(
+                    "grid receipt after snapshot is not the service-derived propagation state",
+                ));
+            }
+            match group_target {
+                Some(target) if target != received.after.target => {
+                    return Err(invalid_stored(
+                        "grid receipt targets in one donor group contain different translations",
+                    ));
+                }
+                None => group_target = Some(&received.after.target),
+                _ => {}
+            }
+            let Some(stored) = journal.get(journal_index) else {
+                return Err(invalid_stored(
+                    "grid operation is missing changed-row history",
+                ));
+            };
+            verify_journal_row_v2(stored, journal_index, received)?;
+            journal_index += 1;
+        }
+    }
+    if journal_index != journal.len() {
+        return Err(invalid_stored(
+            "grid operation contains unclaimed changed-row history",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_original_history_any_v2(
+    request: &CanonicalPropagationRequest,
+    receipt: &BatchEditReceiptV2,
+    journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    match request {
+        CanonicalPropagationRequest::DirectV2(request) => {
+            verify_original_history_v2(request, receipt, journal)
+        }
+        CanonicalPropagationRequest::GridV2(request) => {
+            verify_grid_history_v2(request, receipt, journal)
+        }
+        CanonicalPropagationRequest::Direct(_) | CanonicalPropagationRequest::Grid(_) => Err(
+            invalid_stored("schema-2 receipt verification received a schema-1 original"),
+        ),
+    }
+}
+
+fn verify_undo_terminal_v2(
+    tx: &Transaction<'_>,
+    undo_operation_id: OperationId,
+    request: &CanonicalUndoRequestV2,
+    outcome: &ApplyOutcome<BatchEditReceiptV2>,
+) -> Result<(), EditServiceError> {
+    if let ApplyOutcome::Rejected { code, message } = outcome {
+        return verify_known_undo_rejection(code, message);
+    }
+    if !valid_scoped_actor(&request.actor_id) {
+        return Err(invalid_stored(
+            "non-rejected undo outcome has an invalid canonical actor",
+        ));
+    }
+    if undo_operation_id == request.original_operation_id {
+        return Err(invalid_stored(
+            "non-rejected undo outcome targets its own operation ID",
+        ));
+    }
+
+    let repo = OperationRepository::new(tx);
+    let Some(original) = repo.find_operation(request.original_operation_id)? else {
+        return Err(invalid_stored(
+            "non-rejected undo outcome has no original operation",
+        ));
+    };
+    let original_request = decode_original_request(&repo, request.original_operation_id, &original)?;
+    if original_request.project_id() != request.project_id {
+        return Err(invalid_stored(
+            "non-rejected undo outcome crosses project scope",
+        ));
+    }
+    let verified = match verify_original_outcome(
+        tx,
+        request.original_operation_id,
+        &original,
+        original_request,
+    )? {
+        OriginalOutcome::Applied(verified) => verified,
+        OriginalOutcome::NotApplied => {
+            return Err(invalid_stored(
+                "non-rejected undo outcome targets an unapplied original operation",
+            ));
+        }
+    };
+
+    match outcome {
+        ApplyOutcome::Applied { value, .. } => {
+            let changed = verified
+                .changes
+                .iter()
+                .filter(|change| change.changed)
+                .collect::<Vec<_>>();
+            if value.changes.len() != changed.len() {
+                return Err(invalid_stored(
+                    "undo receipt does not reverse every changed original target",
+                ));
+            }
+            for (original, undone) in changed.into_iter().zip(&value.changes) {
+                let mut expected_after = original.before.clone();
+                expected_after.revision = RevisionToken(
+                    original
+                        .after
+                        .revision
+                        .0
+                        .checked_add(1)
+                        .ok_or_else(|| invalid_stored("undo receipt revision overflow"))?,
+                );
+                expected_after.modified_by = Some(request.actor_id.0.clone());
+                if undone.segment_id != original.segment_id
+                    || !undone.changed
+                    || json_value(&undone.before)? != json_value(&original.after)?
+                    || json_value(&undone.after)? != json_value(&expected_after)?
+                {
+                    return Err(invalid_stored(
+                        "undo receipt is not the exact reversal of its original receipt",
+                    ));
+                }
+            }
+            Ok(())
+        }
+        ApplyOutcome::Conflict { entity_ids } => {
+            let original_ids = verified
+                .changes
+                .iter()
+                .map(|change| change.segment_id)
+                .collect::<std::collections::HashSet<_>>();
+            let mut seen = std::collections::HashSet::with_capacity(entity_ids.len());
+            if entity_ids.is_empty()
+                || entity_ids
+                    .iter()
+                    .any(|entity_id| !original_ids.contains(entity_id) || !seen.insert(*entity_id))
+            {
+                return Err(invalid_stored(
+                    "undo conflict does not identify original receipt targets",
+                ));
+            }
+            Ok(())
+        }
+        ApplyOutcome::Rejected { .. } => unreachable!(),
+    }
 }
 
 #[cfg(test)]

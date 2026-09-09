@@ -16,7 +16,8 @@ use super::{
     apply_segment_batch, apply_segment_batch_v2, apply_segment_batch_v2_with_failpoints,
     canonical_batch_request_json_v2, canonical_grid_request_json_v2,
     canonical_undo_request_json_v2, discover_batch_recovery, grid_v2_envelope,
-    resume_batch_operation, stage_operation, undo_segment_batch, undo_segment_batch_v2,
+    resume_batch_operation, resume_batch_operation_v2, stage_operation, undo_segment_batch,
+    undo_segment_batch_v2,
     BatchFailPoints, StageResult, BATCH_OPERATION_KIND, BATCH_REQUEST_SCHEMA_V2,
     GRID_OPERATION_KIND, UNDO_OPERATION_KIND,
 };
@@ -28,14 +29,14 @@ use crate::models::{
     GridPropagationRequestV2, GridPropagationTargetV2, NoteType, OperationId,
     RecoverableBatchOperation, RecoverableBatchOperationV2, RecoverableBatchRequest,
     RecoverableBatchRequestV2, RecoveredUndoState,
-    ResumeBatchOperationRequest, RevisionToken, SegmentNote, SegmentPatch, SegmentPatchV2,
+    ResumeBatchOperationRequest, ResumedBatchOutcome, RevisionToken, SegmentNote, SegmentPatch,
+    SegmentPatchV2,
     SegmentSnapshotV2, SegmentStatus, TargetChangeV2, UndoSegmentBatchRequest,
     UndoSegmentBatchRequestV2,
 };
 use crate::services::edit::{apply_edit_v2, sha256, EditServiceError};
 
 const ACTOR: &str = "desktop:local";
-const UNDO_ACTOR: &str = "desktop:undo";
 const SOURCE: &str = "Same source";
 
 type Row = BTreeMap<String, String>;
@@ -116,10 +117,6 @@ fn seed(db: &Database) -> Ids {
 
 fn actor() -> ActorId {
     ActorId(ACTOR.to_string())
-}
-
-fn undo_actor() -> ActorId {
-    ActorId(UNDO_ACTOR.to_string())
 }
 
 fn target(ids: &Ids, segment_id: Uuid, expected_revision: i64) -> GridPropagationTargetV2 {
@@ -214,7 +211,7 @@ fn v1_direct_request(ids: &Ids, operation_id: OperationId) -> BatchSegmentEditRe
 fn undo_request(ids: &Ids, operation_id: OperationId, original: OperationId) -> UndoSegmentBatchRequestV2 {
     UndoSegmentBatchRequestV2 {
         operation_id,
-        actor_id: undo_actor(),
+        actor_id: actor(),
         project_id: ids.project,
         original_operation_id: original,
     }
@@ -417,19 +414,25 @@ fn discover(db: &Database, ids: &Ids) -> crate::models::BatchRecoveryState {
 }
 
 fn resume(db: &Database, ids: &Ids, operation_id: OperationId) -> ApplyOutcome<BatchEditReceiptV2> {
-    let outcome = resume_batch_operation(
-        db,
-        &ResumeBatchOperationRequest {
-            operation_id,
-            project_id: ids.project,
-            actor_id: actor(),
-        },
-    )
-    .unwrap();
-    // A resumed schema-2 dispatch reports its outcome through the schema-2
-    // receipt shape; re-decoding the public value proves the presence field
-    // is on the wire.
-    serde_json::from_value(json(&outcome)).unwrap()
+    let request = ResumeBatchOperationRequest {
+        operation_id,
+        project_id: ids.project,
+        actor_id: actor(),
+    };
+    // The schema-1 resume surface cannot carry presence and refuses the
+    // schema-2 dispatch before planning anything.
+    let before = dump(db);
+    assert!(resume_batch_operation(db, &request).is_err());
+    assert_eq!(dump(db), before);
+    let outcome = resume_batch_operation_v2(db, &request).unwrap();
+    // The tagged wire says which schema came back; re-decoding the public
+    // value proves the presence field is on it.
+    let tagged = json(&outcome);
+    assert_eq!(tagged["schema"], serde_json::json!("v2"));
+    match outcome {
+        ResumedBatchOutcome::V2(outcome) => serde_json::from_value(json(&outcome)).unwrap(),
+        ResumedBatchOutcome::V1(other) => panic!("schema-1 outcome for a schema-2 dispatch: {other:?}"),
+    }
 }
 
 fn ack(db: &Database, ids: &Ids, operation_id: OperationId) -> Result<String, EditServiceError> {
@@ -698,7 +701,7 @@ fn undo_v2_of_a_v1_original_restores_its_lifted_before_state_with_a_v2_receipt()
     assert_eq!(change.after.revision, RevisionToken(4));
     assert_eq!(change.after.status, c_original.status);
     assert_eq!(json(&change.after.notes), json(&c_original.notes));
-    assert_eq!(change.after.modified_by.as_deref(), Some(UNDO_ACTOR));
+    assert_eq!(change.after.modified_by.as_deref(), Some(ACTOR));
 
     let after = dump(&db);
     let c_row = segment_row(&after, ids.c);
@@ -706,7 +709,7 @@ fn undo_v2_of_a_v1_original_restores_its_lifted_before_state_with_a_v2_receipt()
     for (column, value) in c_before_row {
         match column.as_str() {
             "edit_revision" => assert_eq!(c_row[column], integer(4)),
-            "modified_by" => assert_eq!(c_row[column], text(UNDO_ACTOR)),
+            "modified_by" => assert_eq!(c_row[column], text(ACTOR)),
             "modified_at" => {}
             _ => assert_eq!(&c_row[column], value, "segments.{column} restored"),
         }
@@ -804,7 +807,7 @@ fn undo_v2_of_a_v2_original_restores_exact_presence_pairs() {
         for (column, value) in original_row {
             match column.as_str() {
                 "edit_revision" => assert_eq!(row[column], integer(revision)),
-                "modified_by" => assert_eq!(row[column], text(UNDO_ACTOR)),
+                "modified_by" => assert_eq!(row[column], text(ACTOR)),
                 "modified_at" => {}
                 _ => assert_eq!(&row[column], value, "segments.{column} restored for {id}"),
             }
@@ -855,7 +858,7 @@ fn v1_undo_naming_a_v2_original_is_an_unstaged_rejection_with_zero_writes() {
         &db,
         &UndoSegmentBatchRequest {
             operation_id: undo_id,
-            actor_id: undo_actor(),
+            actor_id: actor(),
             project_id: ids.project,
             original_operation_id: original_id,
         },
@@ -1207,15 +1210,17 @@ fn mixed_pending_v1_and_v2_dispatches_resume_under_their_own_codecs() {
         [RecoverableBatchOperationV2::Pending { operation_id, request: RecoverableBatchRequestV2::Grid(_) }] if *operation_id == v2_id
     ));
 
-    let v1_outcome = resume_batch_operation(
-        &reopened,
-        &ResumeBatchOperationRequest {
-            operation_id: v1_id,
-            project_id: ids.project,
-            actor_id: actor(),
-        },
-    )
-    .unwrap();
+    let v1_resume = ResumeBatchOperationRequest {
+        operation_id: v1_id,
+        project_id: ids.project,
+        actor_id: actor(),
+    };
+    let v1_outcome = resume_batch_operation(&reopened, &v1_resume).unwrap();
+    // The version-dispatched surface replays the same schema-1 outcome,
+    // tagged as schema 1.
+    let v1_tagged = resume_batch_operation_v2(&reopened, &v1_resume).unwrap();
+    assert!(matches!(&v1_tagged, ResumedBatchOutcome::V1(outcome) if json(outcome) == json(&v1_outcome)));
+    assert_eq!(json(&v1_tagged)["schema"], serde_json::json!("v1"));
     let v1_json = json(&v1_outcome);
     assert_eq!(v1_json["applied"]["value"]["changes"][0]["changed"], serde_json::json!(true));
     assert!(v1_json["applied"]["value"]["changes"][0]["after"].get("target_present").is_none());
@@ -1320,11 +1325,14 @@ fn v2_request_under_a_reused_operation_id_is_rejected_without_writes() {
     assert_eq!(rejection_code(&undo), "operation_id_reused");
     assert_eq!(dump(&db), before);
 
-    // A schema-2 id reused by a different schema-2 request.
+    // A schema-2 id reused by a different schema-2 request. C moved on
+    // under the schema-1 batch above, so the grid names only A and B.
     let v2_id = OperationId(Uuid::new_v4());
-    applied(&apply_grid_propagation_v2(&db, &grid_request(&ids, v2_id)).unwrap());
+    let mut v2_grid = grid_request(&ids, v2_id);
+    v2_grid.groups[0].targets.truncate(2);
+    applied(&apply_grid_propagation_v2(&db, &v2_grid).unwrap());
     let after_grid = dump(&db);
-    let mut reordered = grid_request(&ids, v2_id);
+    let mut reordered = v2_grid.clone();
     reordered.groups[0].targets.reverse();
     assert_eq!(
         rejection_code(&apply_grid_propagation_v2(&db, &reordered).unwrap()),
@@ -1537,7 +1545,13 @@ fn undo_v2_rejections_and_original_corruption_leave_no_writes() {
         (undo_request(&ids, OperationId(Uuid::new_v4()), OperationId(Uuid::new_v4())), "original_not_found"),
         (undo_request(&other, OperationId(Uuid::new_v4()), original_id), "original_project_mismatch"),
         (undo_request(&ids, OperationId(Uuid::new_v4()), conflict_id), "original_not_applied"),
-        (undo_request(&ids, original_id, original_id), "invalid_original_operation"),
+        (
+            {
+                let same = OperationId(Uuid::new_v4());
+                undo_request(&ids, same, same)
+            },
+            "invalid_original_operation",
+        ),
         (
             UndoSegmentBatchRequestV2 {
                 actor_id: ActorId("no-scope".into()),
@@ -1552,10 +1566,8 @@ fn undo_v2_rejections_and_original_corruption_leave_no_writes() {
         let after = dump(&db);
         assert_eq!(after["segments"], before["segments"], "{code}");
         assert!(rows_for(&after, "operation_changes", request.operation_id).is_empty(), "{code}");
-        if code != "invalid_original_operation" || request.operation_id != original_id {
-            let replay = undo_segment_batch_v2(&db, &request).unwrap();
-            assert_eq!(json(&replay), json(&outcome), "{code}: replay");
-        }
+        let replay = undo_segment_batch_v2(&db, &request).unwrap();
+        assert_eq!(json(&replay), json(&outcome), "{code}: replay");
     }
 
     // Corrupting the original's history makes the undo an error, not a write.
@@ -1681,4 +1693,148 @@ fn static_v2_receipt_fixtures_round_trip_strictly() {
     assert!(grid.changes[0].changed && !grid.changes[0].before.target_present);
     assert!(!grid.changes[1].changed && grid.changes[1].before.target_present);
     assert!(grid.changes[1].before.target.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Admission on open: schema-2 dispatch rows are admitted and validated by
+// `validate_dispatch_ledger_data`; a known kind at schema 3 refuses the open
+// before anything is written, leaving the file byte-identical.
+// ---------------------------------------------------------------------------
+fn file_sha256(path: &std::path::Path) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(std::fs::read(path).unwrap()))
+}
+
+fn raw_ledger_dump(path: &std::path::Path) -> Vec<Vec<String>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut rows = Vec::new();
+    for query in [
+        "SELECT operation_id, kind, request_schema, state FROM operation_dispatches ORDER BY operation_id",
+        "SELECT id, kind, request_schema FROM operations ORDER BY id",
+        "SELECT MAX(version) FROM schema_version",
+    ] {
+        let mut statement = conn.prepare(query).unwrap();
+        let columns = statement.column_count();
+        let mapped = statement
+            .query_map([], |row| {
+                (0..columns)
+                    .map(|index| row.get::<_, rusqlite::types::Value>(index).map(|value| format!("{value:?}")))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows.extend(mapped);
+    }
+    rows
+}
+
+fn insert_completed_dispatch(path: &std::path::Path, ids: &Ids, kind: &str, schema: i64, request_json: &str) -> OperationId {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let operation_id = OperationId(Uuid::new_v4());
+    let now = chrono::Utc::now().to_rfc3339();
+    let hash = sha256(request_json);
+    conn.execute(
+        "INSERT INTO operations
+         (id,kind,actor_id,request_schema,request_sha256,request_json,outcome_json,created_at,committed_at)
+         VALUES (?,?,?,?,?,?,?,?,?)",
+        params![
+            operation_id.0.to_string(),
+            kind,
+            ACTOR,
+            schema,
+            hash,
+            request_json,
+            r#"{"rejected":{"code":"fixture","message":"preserved"}}"#,
+            now,
+            now
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO operation_dispatches
+         (operation_id,project_id,kind,actor_id,request_schema,request_sha256,request_json,
+          state,created_at,completed_at,acknowledged_at)
+         VALUES (?,?,?,?,?,?,?,'completed',?,?,NULL)",
+        params![
+            operation_id.0.to_string(),
+            ids.project.to_string(),
+            kind,
+            ACTOR,
+            schema,
+            hash,
+            request_json,
+            now,
+            now
+        ],
+    )
+    .unwrap();
+    operation_id
+}
+
+#[test]
+fn schema_three_dispatch_row_refuses_open_without_touching_the_file() {
+    for kind in [GRID_OPERATION_KIND, BATCH_OPERATION_KIND, UNDO_OPERATION_KIND] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("schema-three.db");
+        let db = Database::new(path.clone()).unwrap();
+        let ids = seed(&db);
+        drop(db);
+        let request_json = format!(
+            r#"{{"request_schema":3,"kind":"{kind}","actor_id":"{ACTOR}","project_id":"{}"}}"#,
+            ids.project
+        );
+        insert_completed_dispatch(&path, &ids, kind, 3, &request_json);
+        let before_hash = file_sha256(&path);
+        let before_rows = raw_ledger_dump(&path);
+
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("{kind}: schema-3 dispatch was admitted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("unsupported request schema"), "{kind}: {error}");
+        assert_eq!(file_sha256(&path), before_hash, "{kind}: file bytes");
+        assert_eq!(raw_ledger_dump(&path), before_rows, "{kind}: ledger rows");
+        assert!(!path.with_extension("db-wal").exists() || std::fs::metadata(path.with_extension("db-wal")).unwrap().len() == 0);
+    }
+}
+
+#[test]
+fn schema_two_dispatch_rows_are_admitted_and_validated_on_open() {
+    // A genuine schema-2 row admits.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("schema-two-admitted.db");
+    let db = Database::new(path.clone()).unwrap();
+    let ids = seed(&db);
+    let operation_id = OperationId(Uuid::new_v4());
+    applied(&apply_grid_propagation_v2(&db, &grid_request(&ids, operation_id)).unwrap());
+    let committed = dump(&db);
+    drop(db);
+    let reopened = Database::new(path.clone()).unwrap();
+    assert_eq!(dump(&reopened), committed);
+    drop(reopened);
+
+    // A schema-2 row whose canonical bytes claim schema 1 is refused on open
+    // by the identity predicate, exactly as a schema-1 row would be.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("schema-two-mismatch.db");
+    let db = Database::new(path.clone()).unwrap();
+    let ids = seed(&db);
+    drop(db);
+    let request_json = format!(
+        r#"{{"request_schema":1,"kind":"{GRID_OPERATION_KIND}","actor_id":"{ACTOR}","project_id":"{}"}}"#,
+        ids.project
+    );
+    insert_completed_dispatch(&path, &ids, GRID_OPERATION_KIND, 2, &request_json);
+    let before_hash = file_sha256(&path);
+    let error = match Database::new(path.clone()) {
+        Ok(_) => panic!("mismatched schema-2 dispatch was admitted"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("known batch dispatch"), "{error}");
+    assert_eq!(file_sha256(&path), before_hash);
 }
