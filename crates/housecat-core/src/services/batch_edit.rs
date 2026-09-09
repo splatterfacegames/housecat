@@ -1757,6 +1757,8 @@ pub fn discover_batch_recovery(
     Ok(BatchRecoveryState {
         unacknowledged,
         latest_propagation,
+        unacknowledged_v2: Vec::new(),
+        latest_propagation_v2: None,
     })
 }
 
