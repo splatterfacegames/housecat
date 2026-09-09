@@ -23,27 +23,63 @@ npm run tauri:build  # Create production bundle
 npm run lint         # ESLint type checking
 npm run lint:fix     # Auto-fix linting issues
 npm run typecheck    # TypeScript validation (no emit)
+
+cargo check --workspace --all-targets   # Rust build (run from repo root)
+cargo test --workspace                  # Rust test suite
+cargo build --release -p housecat-headless   # CLI / MCP binary
 ```
+
+`tauri.conf.json` has an intentionally empty `beforeDevCommand`, so `tauri dev`
+does **not** start Vite. Run `npm run dev` first, wait for port 1420, then
+`npm run tauri:dev`.
 
 ## Architecture
 
 ### High-Level Structure
 
+The repo is a **cargo workspace with three members**. All logic lives in
+`housecat-core`; the desktop shell and the headless binary are both thin
+front ends over it.
+
 ```
-TAURI SHELL (Native Window)
-├── FRONTEND (React in WebView) ←→ IPC Bridge ←→ RUST BACKEND
-│   ├── React Components (Views, Panels, Modals)
-│   ├── Zustand Stores (project, editor, tm, ui, settings)
-│   └── TailwindCSS (Google Blue theme)
-│
-└── RUST BACKEND
-    ├── commands/    (40+ Tauri IPC handlers)
-    ├── core/        (TM engine, fuzzy matching, QA)
-    ├── db/          (SQLite repository pattern)
-    ├── parser/      (XLIFF, TMX, DOCX, etc.)
-    ├── git/         (Version control via libgit2)
-    ├── mt/          (DeepL, OpenAI, Ollama providers)
+crates/housecat-core        (lib, no tauri dependency) — THE LOGIC
+    ├── models/     Data structures
+    ├── db/         SQLite repository pattern
+    ├── core/       TM engine, fuzzy matching, QA, segmentation
+    ├── parser/     XLIFF, TMX, DOCX, PO, SRT, ...
+    ├── git/        Version control via libgit2
+    ├── mt/         DeepL, OpenAI, Ollama, LM Studio / OpenAI-compatible
+    ├── crypto/     ChaCha20-Poly1305 encryption
+    ├── services/   Orchestration shared by BOTH front ends
+    ├── secrets.rs  OS credential store
+    ├── events.rs   WatchEvent, emitted over a channel
+    ├── watcher/    Filesystem + git watching
+    ├── state.rs    AppState
+    └── init.rs     initialize_database(Option<PathBuf>)
+
+src-tauri                   (bin+lib "housecat") — DESKTOP SHELL
+    ├── commands/   Tauri IPC handlers: thin wrappers over core
+    └── watcher/    Forwards core WatchEvents to app_handle.emit
+        └── FRONTEND (React in WebView) ←→ IPC Bridge
+            ├── React Components (Views, Panels, Modals)
+            ├── Zustand Stores (project, editor, tm, ui, settings)
+            └── TailwindCSS (Google Blue theme)
+
+crates/housecat-headless    (bin) — CLI + MCP SERVER
+    ├── cli/        clap subcommands, JSON to stdout
+    ├── mcp/        rmcp MCP server over stdio (26 tools)
+    └── keys.rs     API key resolution: flag → env → credential store
 ```
+
+**The rule that keeps this honest:** anything that coordinates more than one
+repository or engine belongs in `core::services`, called identically by the
+Tauri command, the CLI, and the MCP tool. Do not reimplement an operation in a
+front end — that duplication previously existed and the copies had silently
+diverged into different behavior.
+
+**stdout is a protocol.** The headless binary prints JSON on stdout and the MCP
+server speaks JSON-RPC there. Nothing in `housecat-core` may `println!`;
+diagnostics go to stderr.
 
 ### Core Concepts
 
@@ -56,7 +92,26 @@ TAURI SHELL (Native Window)
 1. 102% (context before + after match)
 2. 101% (context before match)
 3. 100% exact (Master TM prioritized)
-4. Fuzzy (75% default threshold)
+4. `exact_out_of_voice` — the same words from a different character or
+   narrative phase, demoted rather than dropped
+5. Fuzzy (75% default threshold)
+
+**Voice model:** a character owns ordered *phases*; segments carry
+`speaker_id` and `phase_id`, translation units carry portable
+`voice_character_key` / `voice_phase_key`. `models::character::VoiceScope::compare`
+is the single place that decides whether a unit is in voice — do not
+reimplement that rule anywhere else. Two invariants that are easy to break:
+
+- **Phase boundaries are never inferred.** `services::voice::mark_phase_boundary`
+  is the only writer of `character_phase_boundaries`, and nothing may derive a
+  boundary from segment text. There is a `no_heuristic_phase_detection` test.
+- **Few-shot examples never fall back to unscoped units.** A voice-neutral
+  example teaches neutral voice, which is the failure the feature exists to
+  prevent; returning fewer examples is correct.
+
+Voice is inert unless `ProjectSettings.voice.enabled` is set, and rows
+predating it are all NULL, so existing projects match exactly as before. See
+[MILESTONE-B-PLAN.md](MILESTONE-B-PLAN.md).
 
 ### Frontend Organization
 
@@ -75,16 +130,10 @@ src/
 
 ### Backend Organization
 
-```
-src-tauri/src/
-├── commands/        Tauri IPC command handlers (project, segment, tm, git, mt, qa)
-├── core/            Business logic (tm_engine, fuzzy, context, qa_engine)
-├── db/              Repository pattern (schema, connection, *_repo.rs)
-├── parser/          File format parsers (xliff, tmx, tbx, docx, json_i18n, srt)
-├── git/             Git operations (repo, branch, commit, diff)
-├── mt/              MT provider trait + implementations
-└── models/          Data structures (project, segment, translation_unit, glossary)
-```
+See the workspace layout above. Note that `core/` (the TM engine and friends)
+and `db/`, `parser/`, `git/`, `mt/`, `crypto/`, `models/` all live under
+`crates/housecat-core/src/` — not under `src-tauri/src/`, which now contains
+only `commands/` and `watcher/`.
 
 ### Data Flow Example (Segment Translation)
 
@@ -99,11 +148,17 @@ User types in TargetEditor
 
 ## Extending the Codebase
 
-**Adding a Tauri Command:**
-1. Add handler in `src-tauri/src/commands/<module>.rs`
-2. Register command in `src-tauri/src/main.rs` invoke_handler
-3. Add TypeScript binding in `src/lib/<module>Api.ts`
-4. Update Zustand store if needed
+**Adding an operation:**
+1. Put the logic in `crates/housecat-core/src/services/<name>.rs` if it
+   orchestrates anything; otherwise the relevant core module
+2. Add a thin handler in `src-tauri/src/commands/<module>.rs` that parses args,
+   calls the service, and maps the error with `.map_err(|e| e.to_string())`
+3. Register it in `src-tauri/src/main.rs` invoke_handler
+4. Add a TypeScript binding in `src/lib/<module>Api.ts` (payloads are
+   **snake_case** — the Rust structs have no `rename_all`)
+5. Update the Zustand store if needed
+6. Expose it headlessly too: a subcommand in `crates/housecat-headless/src/cli/`
+   and, if an LLM should reach it, a tool in `src/mcp/server.rs`
 
 **Adding a File Format Parser:**
 1. Create parser in `src-tauri/src/parser/`
@@ -116,13 +171,61 @@ User types in TargetEditor
 
 ## Database
 
-SQLite with 13 tables including FTS5 for concordance search. Key tables:
+SQLite with FTS5 for concordance search. `SCHEMA_VERSION` in
+`crates/housecat-core/src/db/schema.rs` is the authority for the current
+number; do not trust a figure written in prose. Key tables:
 - `translation_memories`, `translation_units` (TM system)
 - `projects`, `segments` (Project data)
 - `glossaries`, `glossary_entries` (Terminology)
+- `characters`, `character_phases`, `character_aliases`, `project_characters`,
+  `character_phase_boundaries` (Voice model)
 - `tu_fts` (Full-text search virtual table)
 
-Schema defined in `src-tauri/src/db/schema.rs`. Indexing uses hash-based lookups for exact matches and context matching.
+Schema defined in `crates/housecat-core/src/db/schema.rs`, migrations in
+`migrations.rs`. The idiom: full DDL goes in **both** `SCHEMA_SQL` (fresh
+databases) and an idempotent migration arm (existing ones), with every `ALTER`
+guarded by a `pragma_table_info` existence check. Columns added to tables that
+already exist are additionally listed in `LADDER_COLUMNS`, and
+`ensure_ladder_columns` re-adds any that are missing at startup — a version
+stamp is not proof a migration ran. Indexing uses hash-based lookups for exact
+matches and context matching.
+
+**Decision (Jetha, 2026-09-08): the numbered migration ladder is not wanted
+long-term.** HouseCat has one user and one database; there are no databases in
+the field at unknown versions. The ladder exists only to carry that one
+database forward, and it has already produced a database that claimed a
+version it had not reached. The intended direction is a *converging* schema:
+`SCHEMA_SQL` as the single source of truth applied on every open, with
+`LADDER_COLUMNS` generalised to every declared column, and the version number
+kept only to refuse databases written by a newer build. Renames, type changes
+and backfills become one-off scripts, not permanent arms. Do not extend the
+ladder for new work without raising this; if a slice needs a new version
+number, that is the moment to do the conversion instead. Until it is done, the
+existing arms stay and the startup repair stays.
+
+**Rule:** `integration/attack-plan` is at schema 10 (target presence). It must
+not merge to `master` before the Wave B6 joint gate in
+`docs/rival-parity/EXECUTION.md` — a database opened by an integration build
+cannot be reopened by a v9 master build.
+
+The headless binary defaults to the **same database the desktop app uses**.
+Pass `--db` when experimenting so you don't touch real user data.
+
+## Active programme
+
+The rival-parity programme is the current body of work. Read, in order:
+`ATTACK_PLAN.md`, `docs/rival-parity/README.md`, `CURRENT_STATE.md`,
+`EXECUTION.md`. Live coordinator state is `docs/implementation/attack/STATUS.md`.
+Every slice is dispatched from a committed packet under
+`docs/implementation/attack/packets/`; a lane name alone is not an assignment.
+Interrupted work is committed as an explicit `wip(...)` checkpoint before
+anyone repairs it — a 4,000-line engine was once found sitting untracked in an
+abandoned worktree.
+
+**Disk:** B: holds ~130 worktrees and several Cargo targets and has filled to
+zero bytes mid-commit. Workers use a private `CARGO_TARGET_DIR`
+(`B:\housecat	arget-<slice>`). `debug/incremental` under any target is
+always safe to delete; nothing else is, without checking what holds it.
 
 ## Key Documentation
 
