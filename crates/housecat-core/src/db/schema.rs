@@ -1,6 +1,24 @@
-//! Database schema definitions
+//! Database schema definitions.
+//!
+//! `SCHEMA_SQL` is the single DDL authority. It is applied on every open and
+//! the database *converges* on it: tables through `CREATE TABLE IF NOT
+//! EXISTS`, columns through a generated guarded `ALTER TABLE … ADD COLUMN` for
+//! every declared column a live table lacks, indexes and triggers through
+//! `IF NOT EXISTS`. `declared_schema()` is the machine-readable view the
+//! convergence in `migrations.rs` derives those statements from; there is no
+//! second list of columns anywhere.
 
-/// SQL to create all tables
+use std::sync::LazyLock;
+
+/// The declared schema. Every object here is created with `IF NOT EXISTS`, so
+/// the batch is idempotent; columns are added to pre-existing tables by
+/// convergence, which reads this text rather than a hand-kept list.
+///
+/// Two ordering rules the tokenizer relies on: a `CREATE TRIGGER` body runs
+/// from `BEGIN` to `END;`, and a column definition is everything after the
+/// column name up to the next top-level comma. Table-level constraints
+/// (`PRIMARY KEY (…)`, `UNIQUE (…)`, `CHECK (…)`, `FOREIGN KEY …`) cannot be
+/// added to an existing table and are not part of convergence.
 pub const SCHEMA_SQL: &str = r#"
 -- ============================================================
 -- Translation Memories
@@ -211,6 +229,35 @@ CREATE INDEX IF NOT EXISTS idx_seg_file ON segments(file_id);
 CREATE INDEX IF NOT EXISTS idx_seg_project ON segments(project_id);
 CREATE INDEX IF NOT EXISTS idx_seg_status ON segments(status);
 CREATE INDEX IF NOT EXISTS idx_seg_file_idx ON segments(file_id, idx);
+-- Voice-model indexes (v6). Convergence creates indexes only after every
+-- declared column exists, so these are safe against a segments table that
+-- predates the speaker columns.
+CREATE INDEX IF NOT EXISTS idx_seg_speaker ON segments(speaker_id);
+CREATE INDEX IF NOT EXISTS idx_seg_phase ON segments(phase_id);
+CREATE INDEX IF NOT EXISTS idx_seg_unattributed ON segments(project_id, speaker_raw);
+CREATE INDEX IF NOT EXISTS idx_tu_voice ON translation_units(voice_character_key, voice_phase_key);
+CREATE INDEX IF NOT EXISTS idx_tu_hash_voice
+    ON translation_units(source_hash, voice_character_key, voice_phase_key);
+
+-- Target presence (v10): exact presence state for current rows, revision
+-- history and durable drafts. Migration 10 validates these against the
+-- live database and backfills the columns it finds newly added; the
+-- definitions here are the ones it checks against.
+CREATE TRIGGER IF NOT EXISTS validate_segments_target_presence_insert
+    BEFORE INSERT ON segments
+    WHEN typeof(NEW.target) <> 'text'
+      OR typeof(NEW.target_present) <> 'integer'
+      OR NEW.target_present NOT IN (0, 1)
+      OR (NEW.target_present = 0 AND NEW.target <> '')
+    BEGIN SELECT RAISE(ABORT, 'invalid segments target presence'); END;
+
+CREATE TRIGGER IF NOT EXISTS validate_segments_target_presence_update
+    BEFORE UPDATE OF target, target_present ON segments
+    WHEN typeof(NEW.target) <> 'text'
+      OR typeof(NEW.target_present) <> 'integer'
+      OR NEW.target_present NOT IN (0, 1)
+      OR (NEW.target_present = 0 AND NEW.target <> '')
+    BEGIN SELECT RAISE(ABORT, 'invalid segments target presence'); END;
 
 -- ============================================================
 -- Clients
@@ -407,9 +454,7 @@ CREATE TABLE IF NOT EXISTS restore_journal (
 );
 
 -- ============================================================
--- Voice model (v6). Also created by migration 6 for existing
--- databases; indexes over the columns added to segments and
--- translation_units live only there.
+-- Voice model (v6).
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS characters (
@@ -501,8 +546,7 @@ CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, c
 CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
 
 -- ============================================================
--- Versioned translation prompts (v7). Also created by migration 7
--- for existing databases.
+-- Versioned translation prompts (v7).
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS translation_prompts (
@@ -527,9 +571,8 @@ CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, vers
 CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
 
 -- ============================================================
--- Segment revisions and the operation log (v8). Also created by
--- migration 8 for existing databases; segments.edit_revision is
--- added there, and declared on the segments table above.
+-- Segment revisions and the operation log (v8). segments.edit_revision
+-- is declared on the segments table above.
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS segment_revisions (
@@ -552,10 +595,32 @@ CREATE TABLE IF NOT EXISTS segment_revisions (
     FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
 );
 
--- The segment_revisions indexes live only in migration 8. This batch is
--- replayed against existing databases before migrations run, and one of those
--- may carry a same-named table from an abandoned lineage whose columns these
--- indexes do not describe.
+-- An abandoned development lineage shipped a same-named segment_revisions
+-- table whose columns these indexes do not describe; convergence creates
+-- them only once segment_id is present.
+CREATE INDEX IF NOT EXISTS idx_sr_segment ON segment_revisions(segment_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sr_segment_version_unique
+    ON segment_revisions(segment_id, version);
+CREATE INDEX IF NOT EXISTS idx_sr_character_card ON segment_revisions(character_card_id);
+CREATE INDEX IF NOT EXISTS idx_sr_prompt ON segment_revisions(prompt_id);
+CREATE INDEX IF NOT EXISTS idx_sr_source_type ON segment_revisions(source_type);
+CREATE INDEX IF NOT EXISTS idx_sr_operation ON segment_revisions(operation_id);
+
+CREATE TRIGGER IF NOT EXISTS validate_segment_revisions_target_presence_insert
+    BEFORE INSERT ON segment_revisions
+    WHEN typeof(NEW.target_text) <> 'text'
+      OR typeof(NEW.target_present) <> 'integer'
+      OR NEW.target_present NOT IN (0, 1)
+      OR (NEW.target_present = 0 AND NEW.target_text <> '')
+    BEGIN SELECT RAISE(ABORT, 'invalid segment revision target presence'); END;
+
+CREATE TRIGGER IF NOT EXISTS validate_segment_revisions_target_presence_update
+    BEFORE UPDATE OF target_text, target_present ON segment_revisions
+    WHEN typeof(NEW.target_text) <> 'text'
+      OR typeof(NEW.target_present) <> 'integer'
+      OR NEW.target_present NOT IN (0, 1)
+      OR (NEW.target_present = 0 AND NEW.target_text <> '')
+    BEGIN SELECT RAISE(ABORT, 'invalid segment revision target presence'); END;
 
 -- The durable audit trail behind every revision-checked edit: what was asked
 -- for, what it changed, and what the caller was told.
@@ -611,6 +676,22 @@ CREATE TABLE IF NOT EXISTS edit_drafts (
 
 CREATE INDEX IF NOT EXISTS idx_edit_drafts_project ON edit_drafts(project_id);
 
+CREATE TRIGGER IF NOT EXISTS validate_edit_drafts_target_presence_insert
+    BEFORE INSERT ON edit_drafts
+    WHEN typeof(NEW.latest_target) <> 'text'
+      OR typeof(NEW.latest_target_present) <> 'integer'
+      OR NEW.latest_target_present NOT IN (0, 1)
+      OR (NEW.latest_target_present = 0 AND NEW.latest_target <> '')
+    BEGIN SELECT RAISE(ABORT, 'invalid edit draft target presence'); END;
+
+CREATE TRIGGER IF NOT EXISTS validate_edit_drafts_target_presence_update
+    BEFORE UPDATE OF latest_target, latest_target_present ON edit_drafts
+    WHEN typeof(NEW.latest_target) <> 'text'
+      OR typeof(NEW.latest_target_present) <> 'integer'
+      OR NEW.latest_target_present NOT IN (0, 1)
+      OR (NEW.latest_target_present = 0 AND NEW.latest_target <> '')
+    BEGIN SELECT RAISE(ABORT, 'invalid edit draft target presence'); END;
+
 -- ============================================================
 -- Operation dispatch recovery ledger (v9). Fresh schema creation
 -- deliberately leaves the provenance tables empty. Migration 9 alone
@@ -649,5 +730,578 @@ CREATE TABLE IF NOT EXISTS operation_dispatch_meta (
 );
 "#;
 
-/// Current schema version
+/// Current schema version. It refuses a database written by a newer build and
+/// keys the few ordered *data* steps that remain in `migrations.rs`; it no
+/// longer implies anything about which columns a database has.
 pub const SCHEMA_VERSION: i32 = 10;
+
+// ============================================================================
+// Machine-readable view of SCHEMA_SQL
+// ============================================================================
+
+/// One statement of `SCHEMA_SQL`, verbatim, with what it declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredStatement {
+    /// The statement text exactly as it appears in the source (comments
+    /// inside it included), terminated by its semicolon.
+    pub sql: String,
+    pub object: DeclaredObject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredObject {
+    Table {
+        name: String,
+        columns: Vec<DeclaredColumn>,
+    },
+    VirtualTable {
+        name: String,
+    },
+    Index {
+        name: String,
+        table: String,
+    },
+    Trigger {
+        name: String,
+        table: String,
+    },
+    /// A seed row (`INSERT OR IGNORE …`).
+    Insert,
+}
+
+/// A column as `SCHEMA_SQL` declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredColumn {
+    pub name: String,
+    /// `name type constraints…`, comment-free, ready to follow `ADD COLUMN`.
+    pub definition: String,
+    /// Why SQLite could not `ALTER TABLE … ADD COLUMN` this definition, if it
+    /// could not: a `PRIMARY KEY` or `UNIQUE` column, `NOT NULL` without a
+    /// default, a parenthesised or `CURRENT_*` default, a `REFERENCES` with a
+    /// non-NULL default, or a generated column.
+    pub unaddable: Option<&'static str>,
+}
+
+impl DeclaredColumn {
+    pub fn is_addable(&self) -> bool {
+        self.unaddable.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredSchema {
+    pub statements: Vec<DeclaredStatement>,
+}
+
+impl DeclaredSchema {
+    pub fn tables(&self) -> impl Iterator<Item = (&str, &[DeclaredColumn], &str)> {
+        self.statements.iter().filter_map(|s| match &s.object {
+            DeclaredObject::Table { name, columns } => Some((name.as_str(), columns.as_slice(), s.sql.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn table(&self, name: &str) -> Option<&DeclaredStatement> {
+        self.statements.iter().find(|s| {
+            matches!(&s.object, DeclaredObject::Table { name: n, .. } if n.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn index(&self, name: &str) -> Option<&DeclaredStatement> {
+        self.statements.iter().find(|s| {
+            matches!(&s.object, DeclaredObject::Index { name: n, .. } if n.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn trigger(&self, name: &str) -> Option<&DeclaredStatement> {
+        self.statements.iter().find(|s| {
+            matches!(&s.object, DeclaredObject::Trigger { name: n, .. } if n.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn column(&self, table: &str, column: &str) -> Option<&DeclaredColumn> {
+        self.tables()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(table))
+            .and_then(|(_, columns, _)| columns.iter().find(|c| c.name.eq_ignore_ascii_case(column)))
+    }
+}
+
+static DECLARED: LazyLock<Result<DeclaredSchema, String>> = LazyLock::new(|| parse_schema(SCHEMA_SQL));
+
+/// `SCHEMA_SQL`, parsed once. An `Err` means `SCHEMA_SQL` uses a construct
+/// the tokenizer does not understand; `schema_sql_parses` fails on it.
+pub fn declared_schema() -> Result<&'static DeclaredSchema, String> {
+    DECLARED.as_ref().map_err(Clone::clone)
+}
+
+// ---- tokenizer -------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Word,
+    Literal,
+    Punct,
+}
+
+#[derive(Debug, Clone)]
+struct Token<'a> {
+    kind: Kind,
+    text: &'a str,
+    start: usize,
+    end: usize,
+    line: usize,
+}
+
+impl Token<'_> {
+    fn is_word(&self, keyword: &str) -> bool {
+        self.kind == Kind::Word && self.text.eq_ignore_ascii_case(keyword)
+    }
+    fn is_punct(&self, c: char) -> bool {
+        self.kind == Kind::Punct && self.text.chars().next() == Some(c)
+    }
+}
+
+/// Split SQL into tokens, dropping comments. Quoted regions (`'…'`, `"…"`,
+/// `` `…` ``, `[…]`) are single tokens with their delimiters.
+fn tokenize(src: &str) -> Result<Vec<Token<'_>>, String> {
+    let bytes = src.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c == '\n' {
+            line += 1;
+            i += 1;
+        } else if c.is_ascii_whitespace() {
+            i += 1;
+        } else if c == '-' && bytes.get(i + 1) == Some(&b'-') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if c == '/' && bytes.get(i + 1) == Some(&b'*') {
+            let start_line = line;
+            i += 2;
+            loop {
+                if i + 1 >= bytes.len() {
+                    return Err(format!("line {start_line}: unterminated block comment"));
+                }
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+        } else if matches!(c, '\'' | '"' | '`' | '[') {
+            let close = if c == '[' { b']' } else { c as u8 };
+            let start = i;
+            i += 1;
+            loop {
+                if i >= bytes.len() {
+                    return Err(format!("line {line}: unterminated quoted region"));
+                }
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                if bytes[i] == close {
+                    if close != b']' && bytes.get(i + 1) == Some(&close) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let kind = if c == '\'' { Kind::Literal } else { Kind::Word };
+            tokens.push(Token { kind, text: &src[start..i], start, end: i, line });
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            let start = i;
+            while i < bytes.len() && ((bytes[i] as char).is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$') {
+                i += 1;
+            }
+            let kind = if c.is_ascii_digit() { Kind::Literal } else { Kind::Word };
+            tokens.push(Token { kind, text: &src[start..i], start, end: i, line });
+        } else if c.is_ascii() {
+            tokens.push(Token { kind: Kind::Punct, text: &src[i..i + 1], start: i, end: i + 1, line });
+            i += 1;
+        } else {
+            return Err(format!("line {line}: unexpected character {c:?} outside a quoted region"));
+        }
+    }
+    Ok(tokens)
+}
+
+/// Rebuild text from tokens: comments gone, any gap collapsed to one space,
+/// adjacent tokens kept adjacent (so `<>` and `strftime(` survive intact).
+fn render(src: &str, tokens: &[Token<'_>]) -> String {
+    let mut out = String::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if index > 0 && tokens[index - 1].end != token.start {
+            let gap = &src[tokens[index - 1].end..token.start];
+            if !gap.is_empty() {
+                out.push(' ');
+            }
+        }
+        out.push_str(token.text);
+    }
+    out
+}
+
+fn unquote(name: &str) -> String {
+    let n = name.len();
+    if n >= 2 {
+        let first = name.as_bytes()[0];
+        let last = name.as_bytes()[n - 1];
+        if (first == b'"' && last == b'"') || (first == b'`' && last == b'`') || (first == b'[' && last == b']') {
+            return name[1..n - 1].to_string();
+        }
+    }
+    name.to_string()
+}
+
+fn parse_schema(src: &str) -> Result<DeclaredSchema, String> {
+    let tokens = tokenize(src)?;
+    let mut statements = Vec::new();
+    let mut start = 0;
+    let mut in_trigger = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if index == start {
+            in_trigger = false;
+        }
+        if index == start + 1 || index == start + 2 {
+            if token.is_word("TRIGGER") && tokens[start].is_word("CREATE") {
+                in_trigger = true;
+            }
+        }
+        if token.is_punct(';') {
+            let ends_body = index > start && tokens[index - 1].is_word("END");
+            if !in_trigger || ends_body {
+                let group = &tokens[start..index];
+                if !group.is_empty() {
+                    let sql = src[group[0].start..token.end].to_string();
+                    let object = classify(src, group)?;
+                    statements.push(DeclaredStatement { sql, object });
+                }
+                start = index + 1;
+            }
+        }
+    }
+    if start < tokens.len() {
+        return Err(format!(
+            "line {}: statement without a terminating semicolon",
+            tokens[start].line
+        ));
+    }
+    Ok(DeclaredSchema { statements })
+}
+
+fn classify(src: &str, group: &[Token<'_>]) -> Result<DeclaredObject, String> {
+    let line = group[0].line;
+    let word = |i: usize, w: &str| group.get(i).is_some_and(|t| t.is_word(w));
+    if word(0, "INSERT") {
+        return Ok(DeclaredObject::Insert);
+    }
+    if !word(0, "CREATE") {
+        return Err(format!("line {line}: unsupported statement `{}`", group[0].text));
+    }
+    let mut i = 1;
+    let unique = word(i, "UNIQUE");
+    if unique {
+        i += 1;
+    }
+    let virtual_table = word(i, "VIRTUAL");
+    if virtual_table {
+        i += 1;
+    }
+    let kind = group
+        .get(i)
+        .ok_or_else(|| format!("line {line}: truncated CREATE"))?
+        .text
+        .to_ascii_uppercase();
+    i += 1;
+    if word(i, "IF") && word(i + 1, "NOT") && word(i + 2, "EXISTS") {
+        i += 3;
+    }
+    let name = unquote(
+        group
+            .get(i)
+            .ok_or_else(|| format!("line {line}: CREATE {kind} without a name"))?
+            .text,
+    );
+    i += 1;
+    match (kind.as_str(), virtual_table) {
+        ("TABLE", true) => Ok(DeclaredObject::VirtualTable { name }),
+        ("TABLE", false) => {
+            let columns = parse_columns(src, &group[i..], line)?;
+            Ok(DeclaredObject::Table { name, columns })
+        }
+        ("INDEX", false) => {
+            if !word(i, "ON") {
+                return Err(format!("line {line}: CREATE INDEX {name} without ON"));
+            }
+            let table = unquote(group.get(i + 1).ok_or_else(|| format!("line {line}: index {name} without a table"))?.text);
+            Ok(DeclaredObject::Index { name, table })
+        }
+        ("TRIGGER", false) => {
+            let on = group[i..]
+                .iter()
+                .position(|t| t.is_word("ON"))
+                .ok_or_else(|| format!("line {line}: CREATE TRIGGER {name} without ON"))?;
+            let table = unquote(
+                group
+                    .get(i + on + 1)
+                    .ok_or_else(|| format!("line {line}: trigger {name} without a table"))?
+                    .text,
+            );
+            Ok(DeclaredObject::Trigger { name, table })
+        }
+        _ => Err(format!("line {line}: unsupported CREATE {kind}")),
+    }
+}
+
+/// `( column-def | table-constraint, … )` after the table name.
+fn parse_columns(src: &str, rest: &[Token<'_>], line: usize) -> Result<Vec<DeclaredColumn>, String> {
+    if !rest.first().is_some_and(|t| t.is_punct('(')) {
+        return Err(format!("line {line}: CREATE TABLE without a column list"));
+    }
+    let mut depth = 0usize;
+    let mut groups: Vec<&[Token<'_>]> = Vec::new();
+    let mut item_start = 1;
+    let mut closed = None;
+    for (index, token) in rest.iter().enumerate() {
+        if token.is_punct('(') {
+            depth += 1;
+        } else if token.is_punct(')') {
+            depth -= 1;
+            if depth == 0 {
+                groups.push(&rest[item_start..index]);
+                closed = Some(index);
+                break;
+            }
+        } else if token.is_punct(',') && depth == 1 {
+            groups.push(&rest[item_start..index]);
+            item_start = index + 1;
+        }
+    }
+    let closed = closed.ok_or_else(|| format!("line {line}: unbalanced parentheses in CREATE TABLE"))?;
+    if rest.len() > closed + 1 {
+        return Err(format!(
+            "line {}: unsupported table option after the column list",
+            rest[closed + 1].line
+        ));
+    }
+    let mut columns = Vec::new();
+    for group in groups {
+        let Some(first) = group.first() else {
+            return Err(format!("line {line}: empty column definition"));
+        };
+        if first.kind != Kind::Word {
+            return Err(format!("line {}: expected a column name, found `{}`", first.line, first.text));
+        }
+        if ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"]
+            .iter()
+            .any(|k| first.is_word(k))
+        {
+            continue;
+        }
+        columns.push(DeclaredColumn {
+            name: unquote(first.text),
+            definition: render(src, group),
+            unaddable: unaddable_reason(&group[1..]),
+        });
+    }
+    Ok(columns)
+}
+
+/// The rules of `ALTER TABLE … ADD COLUMN` as SQLite enforces them.
+fn unaddable_reason(constraints: &[Token<'_>]) -> Option<&'static str> {
+    let mut not_null = false;
+    let mut has_default = false;
+    let mut null_default = false;
+    let mut references = false;
+    for (index, token) in constraints.iter().enumerate() {
+        if token.kind != Kind::Word {
+            continue;
+        }
+        let next = constraints.get(index + 1);
+        if token.is_word("PRIMARY") {
+            return Some("PRIMARY KEY");
+        }
+        if token.is_word("UNIQUE") {
+            return Some("UNIQUE");
+        }
+        if token.is_word("GENERATED") || (token.is_word("AS") && next.is_some_and(|t| t.is_punct('('))) {
+            return Some("generated column");
+        }
+        if token.is_word("NOT") && next.is_some_and(|t| t.is_word("NULL")) {
+            not_null = true;
+        }
+        if token.is_word("REFERENCES") {
+            references = true;
+        }
+        if token.is_word("DEFAULT") {
+            has_default = true;
+            match next {
+                Some(t) if t.is_punct('(') => return Some("parenthesised DEFAULT expression"),
+                Some(t) if t.is_word("CURRENT_TIME") || t.is_word("CURRENT_DATE") || t.is_word("CURRENT_TIMESTAMP") => {
+                    return Some("DEFAULT CURRENT_*")
+                }
+                Some(t) if t.is_word("NULL") => null_default = true,
+                _ => {}
+            }
+        }
+    }
+    if not_null && !has_default {
+        return Some("NOT NULL without a DEFAULT");
+    }
+    if references && has_default && !null_default {
+        return Some("REFERENCES with a non-NULL DEFAULT");
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declared() -> &'static DeclaredSchema {
+        declared_schema().expect("SCHEMA_SQL parses")
+    }
+
+    #[test]
+    fn schema_sql_parses_and_classifies_every_statement() {
+        let schema = declared();
+        let tables = schema.tables().count();
+        let indexes = schema.statements.iter().filter(|s| matches!(s.object, DeclaredObject::Index { .. })).count();
+        let triggers = schema.statements.iter().filter(|s| matches!(s.object, DeclaredObject::Trigger { .. })).count();
+        let virtual_tables = schema.statements.iter().filter(|s| matches!(s.object, DeclaredObject::VirtualTable { .. })).count();
+        let inserts = schema.statements.iter().filter(|s| matches!(s.object, DeclaredObject::Insert)).count();
+        assert_eq!(virtual_tables, 1, "tu_fts");
+        assert_eq!(inserts, 1, "schema_version seed");
+        assert_eq!(triggers, 9, "three tu_fts triggers and six presence triggers");
+        assert!(tables >= 30, "{tables}");
+        assert!(indexes >= 40, "{indexes}");
+        assert_eq!(schema.statements.len(), tables + indexes + triggers + virtual_tables + inserts);
+        // Every statement is reproduced verbatim: replaying them is SCHEMA_SQL.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for statement in &schema.statements {
+            conn.execute_batch(&statement.sql).unwrap();
+        }
+        let via_statements: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let batch = rusqlite::Connection::open_in_memory().unwrap();
+        batch.execute_batch(SCHEMA_SQL).unwrap();
+        let via_batch: Vec<String> = batch
+            .prepare("SELECT name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(via_statements, via_batch);
+    }
+
+    #[test]
+    fn declared_columns_match_what_sqlite_reports_for_a_fresh_table() {
+        let schema = declared();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        for (table, columns, _) in schema.tables() {
+            let live: Vec<String> = conn
+                .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let declared: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+            assert_eq!(declared, live, "{table}");
+        }
+    }
+
+    #[test]
+    fn every_addable_definition_can_actually_be_added_and_matches_the_fresh_column() {
+        let schema = declared();
+        let fresh = rusqlite::Connection::open_in_memory().unwrap();
+        fresh.execute_batch(SCHEMA_SQL).unwrap();
+        let scratch = rusqlite::Connection::open_in_memory().unwrap();
+        scratch.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let shape = |conn: &rusqlite::Connection, table: &str, column: &str| -> (String, i32, Option<String>, i32) {
+            conn.query_row(
+                "SELECT type, \"notnull\", dflt_value, pk FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, column],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        let mut addable = 0;
+        for (table, columns, _) in schema.tables() {
+            scratch
+                .execute_batch(&format!("CREATE TABLE \"{table}\"(\"{}\" TEXT)", columns[0].name))
+                .unwrap();
+            for column in &columns[1..] {
+                if !column.is_addable() {
+                    continue;
+                }
+                scratch
+                    .execute_batch(&format!("ALTER TABLE \"{table}\" ADD COLUMN {}", column.definition))
+                    .unwrap_or_else(|e| panic!("{table}.{}: {e}", column.name));
+                assert_eq!(shape(&scratch, table, &column.name), shape(&fresh, table, &column.name), "{table}.{}", column.name);
+                addable += 1;
+            }
+        }
+        assert!(addable > 50, "{addable}");
+    }
+
+    #[test]
+    fn unaddable_classification_names_the_reason() {
+        let schema = declared();
+        let reason = |t: &str, c: &str| schema.column(t, c).unwrap().unaddable;
+        assert_eq!(reason("segments", "id"), Some("PRIMARY KEY"));
+        assert_eq!(reason("characters", "key"), Some("UNIQUE"));
+        assert_eq!(reason("segments", "file_id"), Some("NOT NULL without a DEFAULT"));
+        assert_eq!(reason("segments", "created_at"), Some("parenthesised DEFAULT expression"));
+        assert_eq!(reason("segments", "staged"), None);
+        assert_eq!(reason("segments", "speaker_id"), None);
+        assert_eq!(reason("segments", "target_present"), None);
+        assert_eq!(reason("segments", "edit_revision"), None);
+        assert_eq!(reason("project_files", "metadata"), None);
+        assert_eq!(reason("restore_journal", "publish_state"), None);
+        assert_eq!(
+            schema.column("segments", "target_present").unwrap().definition,
+            "target_present INTEGER NOT NULL DEFAULT 0 CHECK (target_present IN (0, 1))"
+        );
+        assert_eq!(
+            schema.column("translation_units", "metadata").unwrap().definition,
+            "metadata TEXT"
+        );
+    }
+
+    #[test]
+    fn tokenizer_handles_comments_quotes_and_trigger_bodies() {
+        let parsed = parse_schema(
+            "-- leading\nCREATE TABLE t (a TEXT /* c */ NOT NULL DEFAULT 'x;y', -- trailing\n b INTEGER DEFAULT (1+1), PRIMARY KEY (a));\n\
+             CREATE TRIGGER IF NOT EXISTS tr AFTER INSERT ON t BEGIN INSERT INTO t(a) VALUES ('q'); SELECT 1; END;\n\
+             CREATE UNIQUE INDEX IF NOT EXISTS i ON t(a) WHERE b > 0;",
+        )
+        .unwrap();
+        assert_eq!(parsed.statements.len(), 3);
+        let DeclaredObject::Table { columns, .. } = &parsed.statements[0].object else { panic!() };
+        assert_eq!(columns[0].definition, "a TEXT NOT NULL DEFAULT 'x;y'");
+        assert_eq!(columns[1].unaddable, Some("parenthesised DEFAULT expression"));
+        assert!(matches!(&parsed.statements[1].object, DeclaredObject::Trigger { name, table } if name == "tr" && table == "t"));
+        assert!(matches!(&parsed.statements[2].object, DeclaredObject::Index { name, table } if name == "i" && table == "t"));
+        assert!(parse_schema("CREATE VIEW v AS SELECT 1;").is_err());
+        assert!(parse_schema("CREATE TABLE t (a TEXT) WITHOUT ROWID;").is_err());
+        assert!(parse_schema("CREATE TABLE t (a TEXT)").is_err());
+    }
+}
