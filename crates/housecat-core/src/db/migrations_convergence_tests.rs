@@ -338,10 +338,11 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
                 reason: "parenthesised DEFAULT expression",
             }]
         );
-        // The fixture predates the archive successor relations (L14-04), so
-        // convergence has exactly those four tables and their indexes to
-        // create, and no column to add; the unconvergeable column is still
-        // reported by name rather than hidden behind that work.
+        // The fixture predates the archive successor relations (L14-04) and
+        // the admission record (L14-05), so convergence has exactly those
+        // five tables and the four relations' indexes to create, and no
+        // column to add; the unconvergeable column is still reported by name
+        // rather than hidden behind that work.
         let mut created_tables = report.created_tables.clone();
         created_tables.sort();
         assert_eq!(
@@ -351,6 +352,7 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
                 "asset_versions".to_string(),
                 "operation_project_provenance".to_string(),
                 "preserved_documents".to_string(),
+                "workspace_admission".to_string(),
             ]
         );
         assert!(

@@ -620,13 +620,15 @@ fn backup_then_restore_into_a_fresh_database_is_row_for_row_and_member_for_membe
     for (generation, _, _) in generations(&conn, "project_files", seed.docx_file) {
         expected_members.insert(format!("assets/project-files/{}/{generation}/source", seed.docx_file));
     }
-    // Shared card: only the generations P's chain witnessed (share grant at
-    // A, re-grant at the third generation); Q's private B generation is not
-    // a P member.
+    // Shared card: the generations P's chain witnessed — the grant at A,
+    // the replace to B while linked, and the re-grant recording C. Q's own
+    // chain (its adopt and both replaces under a direct witness) is not a
+    // P member; only the P-witnessed events are.
     let shared_generations = generations(&conn, "character_cards", seed.shared_card);
     assert_eq!(shared_generations.len(), 3);
-    expected_members.insert(format!("assets/character-cards/{}/{}/avatar", seed.shared_card, shared_generations[0].0));
-    expected_members.insert(format!("assets/character-cards/{}/{}/avatar", seed.shared_card, shared_generations[2].0));
+    for (generation, _, _) in &shared_generations {
+        expected_members.insert(format!("assets/character-cards/{}/{generation}/avatar", seed.shared_card));
+    }
     expected_members.insert(format!("assets/preserved/docx/{}/{}.docx", seed.docx_file, seed.e1));
     expected_members.insert(format!("assets/preserved/docx/{}/{}.docx", seed.docx_file, seed.e2));
     let actual_members: BTreeSet<String> = raw_members(&archive).into_iter().map(|(n, _)| n).collect();
@@ -686,8 +688,8 @@ fn backup_then_restore_into_a_fresh_database_is_row_for_row_and_member_for_membe
             continue;
         }
         let key = crate::db::project_archive_v3::table_codec(table).unwrap().key;
-        let expected = sorted(archived_rows_of(&source_dump[table], &read.tables[table], key));
-        let actual = sorted(restored[table].clone());
+        let expected = archived_rows_of(&source_dump[table], &read.tables[table], key);
+        let actual = restored[table].clone();
         let strip = |mut dump: Dump| -> Dump {
             for row in &mut dump {
                 for (t, f) in &projected {
@@ -696,7 +698,7 @@ fn backup_then_restore_into_a_fresh_database_is_row_for_row_and_member_for_membe
                     }
                 }
             }
-            dump
+            sorted(dump)
         };
         assert_eq!(strip(actual.clone()), strip(expected.clone()), "{table}");
         assert_eq!(actual.len(), read.manifest.tables.iter().find(|t| t.name == table).unwrap().rows as usize, "{table} inventory rows");
@@ -727,7 +729,9 @@ fn backup_then_restore_into_a_fresh_database_is_row_for_row_and_member_for_membe
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(chains.iter().all(|(project, _, _)| *project == seed.p.to_string()), "{chains:?}");
-    assert_eq!(chains.iter().map(|(_, _, a)| a.as_str()).collect::<Vec<_>>(), ["share", "share", "share"]);
+    assert_eq!(chains.iter().map(|(_, _, a)| a.as_str()).collect::<Vec<_>>(), ["share", "replace", "share", "share"]);
+    let q_events: i64 = conn.query_row("SELECT COUNT(*) FROM asset_owner_events WHERE project_id=?", [seed.q.to_string()], |r| r.get(0)).unwrap();
+    assert_eq!(q_events, 0, "Q's chain is never imported");
     // Historical epoch and provenance trail (including project_deleted) survive.
     assert_eq!(count(&conn, "preserved_documents"), 2);
     let classifications: Vec<String> = conn

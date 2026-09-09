@@ -1440,7 +1440,7 @@ fn parse_manifest(bytes: &[u8]) -> ArchiveV3Result<Manifest> {
 pub fn peek_format(path: &Path) -> ArchiveV3Result<u32> {
     let file = File::open(path)?;
     let mut zip = ZipArchive::new(file)?;
-    let mut entry = zip.by_name(MANIFEST_MEMBER)?;
+    let entry = zip.by_name(MANIFEST_MEMBER)?;
     if entry.size() > ARCHIVE_LIMITS.max_manifest_bytes {
         return Err(limit("manifest bytes", format!("{} bytes", entry.size())));
     }

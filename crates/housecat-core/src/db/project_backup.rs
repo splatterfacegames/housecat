@@ -816,6 +816,20 @@ pub fn restore_project_to(
         &mut expanded_total,
         limits,
     )?;
+    // L14-05 seam (i): read-time format dispatch. A format-3 archive belongs
+    // to the successor reader (`services::archive`); this reader never
+    // guesses at it.
+    #[derive(Deserialize)]
+    struct ManifestFormat {
+        format: u32,
+    }
+    let declared_format: ManifestFormat = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
+    if declared_format.format == crate::db::project_archive_v3::ARCHIVE_FORMAT {
+        return Err(ProjectBackupError::Invalid(
+            "format 3 project archive: this reader serves format 2 only; restore it through the successor reader".into(),
+        ));
+    }
     let archive_manifest: ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
     let member_count = 1usize
@@ -1385,6 +1399,17 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
+    // L14-05 seam (ii): a journal governed by the admission record is the
+    // successor's (retain-all recovery); one without stays on this path
+    // (contract B2 decision — never both for one journal).
+    if crate::services::archive::journal_is_under_admission(&conn, &pending.restore_id)
+        .map_err(|error| ProjectBackupError::Invalid(error.to_string()))?
+    {
+        drop(conn);
+        return crate::services::archive::recover_journal_under_admission(db, &pending.restore_id)
+            .map(|_| ())
+            .map_err(|error| ProjectBackupError::Invalid(error.to_string()));
+    }
     let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
         journal
     else {
