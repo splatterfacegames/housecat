@@ -11,7 +11,7 @@ use super::*;
 use crate::db::archive_store::*;
 use crate::db::archive_store::archive_store_tests::{
     dump, dump_all, insert_card, insert_file, insert_project, link_card, listing,
-    oracle_manifest, sha256_hex, workspace, Workspace, AVATAR_A, AVATAR_B, SOURCE_GRAPH_DOCX,
+    oracle_manifest, sha256_hex, workspace, AVATAR_A, AVATAR_B, SOURCE_GRAPH_DOCX,
     SOURCE_GRAPH_SHA256,
 };
 use crate::db::{CharacterCardRepository, ProjectRepository};

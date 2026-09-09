@@ -1,6 +1,913 @@
 //! Archive successor producers (packet L14-04): every mutation of the asset
 //! catalog and every provenance decision goes through here.
+//!
+//! A producer opens one IMMEDIATE transaction, acquires the
+//! [`AssetCatalogLease`] for the owner project inside it, checks the live
+//! owner and its current committed generation, captures the complete before
+//! row, performs the owner/version switch or deletion, captures the after
+//! row, and appends the event with its witness and retention references. A
+//! failure anywhere writes nothing; bytes staged for a failed transaction
+//! are discarded unless a committed catalog row already names them.
+//!
+//! Contract: `docs/implementation/attack/archive-successor-contract-proposal.md`,
+//! sections "Ordinary historical source/avatar retention has a concrete
+//! proof codec", "Inclusion, references and storage records" and "Project
+//! history classification and V1 bytes".
+
+use std::time::Duration;
+
+use rusqlite::{Connection, TransactionBehavior};
+use uuid::Uuid;
+
+use crate::db::archive_store::{
+    require_admitted_profile, sha256_hex, ArchiveStoreError, ArchiveStoreResult,
+    AssetCatalogLease, AssetKey, AssetKind, AssetOwnerEventRepository, AssetOwnerEventRow,
+    AssetRole, AssetStore, AssetVersionRepository, AssetVersionRow, CapturedMembership,
+    CapturedOwnerRow,
+    DocumentEpoch, EventAction, EvidenceOrigin, NewOwnerEvent, NewProvenanceDecision,
+    OperationProvenanceRepository, OwnerTable, PreservedDocumentRepository, PreservedDocumentRow,
+    ProjectWitness, ProvenanceDecisionRow, RetainedManifestVerifier, SharedCardLink,
+    DOCX_PRESERVED_V1,
+};
+use crate::db::Database;
 
 #[cfg(test)]
 #[path = "assets_tests.rs"]
 mod tests;
+
+fn validation(message: impl Into<String>) -> ArchiveStoreError {
+    ArchiveStoreError::Validation(message.into())
+}
+
+/// A live owner row of one of the two ordinary owner tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnerRef {
+    pub table: OwnerTable,
+    pub id: Uuid,
+}
+
+/// What a producer did: the owner's own event, the events appended to
+/// every linked project's chain (cards only), and the generation it minted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProducerReceipt {
+    pub owner_event: AssetOwnerEventRow,
+    pub linked_events: Vec<AssetOwnerEventRow>,
+    pub version: Option<AssetVersionRow>,
+}
+
+/// Registration of one preserved original at one document epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreservedOriginalRequest {
+    pub project_id: Uuid,
+    pub file_id: Uuid,
+    pub role: AssetRole,
+    pub format_profile: String,
+    pub document_epoch: DocumentEpoch,
+    pub original_generation: Uuid,
+    pub original_bytes: Vec<u8>,
+    pub source_binding_manifest: String,
+}
+
+pub struct AssetProducers<'a> {
+    db: &'a Database,
+    store: &'a AssetStore,
+}
+
+/// Bytes staged during a transaction, discarded if it does not commit.
+struct StagedPaths(Vec<String>);
+
+impl<'a> AssetProducers<'a> {
+    pub fn new(db: &'a Database, store: &'a AssetStore) -> Self {
+        Self { db, store }
+    }
+
+    /// Run `body` in one IMMEDIATE transaction; clean staged bytes on failure.
+    fn transact<T>(
+        &self,
+        body: impl FnOnce(&Connection, &mut StagedPaths) -> ArchiveStoreResult<T>,
+    ) -> ArchiveStoreResult<T> {
+        let mut conn = self.db.get().map_err(|e| validation(e.to_string()))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut staged = StagedPaths(Vec::new());
+        match body(&tx, &mut staged) {
+            Ok(value) => {
+                tx.commit()?;
+                Ok(value)
+            }
+            Err(error) => {
+                drop(tx);
+                for path in staged.0 {
+                    let _ = self.store.discard_unreferenced(&conn, &path);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Ordinary assets
+    // -----------------------------------------------------------------
+
+    /// Open the owner's chain (contract: `adopt` records the actual initial
+    /// owner and stable adopted bytes; it never invents a predecessor).
+    pub fn adopt(&self, owner: OwnerRef, bytes: Option<&[u8]>) -> ArchiveStoreResult<ProducerReceipt> {
+        self.transact(|tx, staged| {
+            let ctx = OwnerContext::open(tx, self.store, owner)?;
+            if ctx.has_chain {
+                return Err(validation("the owner already has a chain; adopt may only open one"));
+            }
+            if ctx.current.is_some() {
+                return Err(validation("the owner already has a current generation"));
+            }
+            let version = match bytes {
+                Some(bytes) => Some(ctx.commit_generation(tx, self.store, staged, bytes)?),
+                None => None,
+            };
+            let events = AssetOwnerEventRepository::new(tx);
+            let after = events.capture_owner_row(owner.table, owner.id)?;
+            let owner_event = events.append(
+                &ctx.lease,
+                NewOwnerEvent {
+                    project_id: ctx.project_id,
+                    owner_table: owner.table,
+                    owner_row_id: owner.id,
+                    action: EventAction::Adopt,
+                    before: None,
+                    after: Some(after.clone()),
+                    before_asset: None,
+                    after_asset: version.as_ref().map(AssetVersionRow::key),
+                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
+                    membership_before: None,
+                    retained_draft_keys: vec![],
+                    evidence_origin: EvidenceOrigin::Service,
+                    evidence: vec![],
+                },
+            )?;
+            let linked_events = ctx.fan_out(tx, self.store, EventAction::Adopt, Some(after), version.as_ref().map(AssetVersionRow::key))?;
+            Ok(ProducerReceipt { owner_event, linked_events, version })
+        })
+    }
+
+    /// Give an owner without a current generation its first one.
+    pub fn attach(&self, owner: OwnerRef, bytes: &[u8]) -> ArchiveStoreResult<ProducerReceipt> {
+        self.switch_generation(owner, EventAction::Attach, Some(bytes))
+    }
+
+    /// Replace the current generation with a new one; the old one is retained.
+    pub fn replace(&self, owner: OwnerRef, bytes: &[u8]) -> ArchiveStoreResult<ProducerReceipt> {
+        self.switch_generation(owner, EventAction::Replace, Some(bytes))
+    }
+
+    /// Retire the current generation without a successor (for example,
+    /// clearing an avatar). The owner row stays.
+    pub fn remove_asset(&self, owner: OwnerRef) -> ArchiveStoreResult<ProducerReceipt> {
+        self.switch_generation(owner, EventAction::RemoveAsset, None)
+    }
+
+    fn switch_generation(
+        &self,
+        owner: OwnerRef,
+        action: EventAction,
+        bytes: Option<&[u8]>,
+    ) -> ArchiveStoreResult<ProducerReceipt> {
+        self.transact(|tx, staged| {
+            let ctx = OwnerContext::open(tx, self.store, owner)?;
+            ctx.require_chain()?;
+            match (action, &ctx.current) {
+                (EventAction::Attach, Some(_)) => {
+                    return Err(validation("attach requires an owner without a current generation"))
+                }
+                (EventAction::Replace | EventAction::RemoveAsset, None) => {
+                    return Err(validation(format!(
+                        "{} requires a current generation",
+                        action.as_str()
+                    )))
+                }
+                _ => {}
+            }
+            let versions = AssetVersionRepository::new(tx);
+            if let Some(current) = &ctx.current {
+                versions.retire(&ctx.lease, &current.key())?;
+            }
+            let version = match bytes {
+                Some(bytes) => Some(ctx.commit_generation(tx, self.store, staged, bytes)?),
+                None => None,
+            };
+            let events = AssetOwnerEventRepository::new(tx);
+            let after = events.capture_owner_row(owner.table, owner.id)?;
+            let after_asset = version.as_ref().map(AssetVersionRow::key);
+            let owner_event = events.append(
+                &ctx.lease,
+                NewOwnerEvent {
+                    project_id: ctx.project_id,
+                    owner_table: owner.table,
+                    owner_row_id: owner.id,
+                    action,
+                    before: Some(ctx.before.clone()),
+                    after: Some(after.clone()),
+                    before_asset: ctx.before_asset(),
+                    after_asset: after_asset.clone(),
+                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
+                    membership_before: None,
+                    retained_draft_keys: vec![],
+                    evidence_origin: EvidenceOrigin::Service,
+                    evidence: vec![],
+                },
+            )?;
+            let linked_events = ctx.fan_out(tx, self.store, action, Some(after), after_asset)?;
+            Ok(ProducerReceipt { owner_event, linked_events, version })
+        })
+    }
+
+    /// Record a non-asset owner edit performed by `edit` inside the lease.
+    pub fn update(
+        &self,
+        owner: OwnerRef,
+        edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
+    ) -> ArchiveStoreResult<ProducerReceipt> {
+        self.update_inner(owner, Duration::ZERO, edit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn update_with_delay(
+        &self,
+        owner: OwnerRef,
+        hold: Duration,
+        edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
+    ) -> ArchiveStoreResult<ProducerReceipt> {
+        self.update_inner(owner, hold, edit)
+    }
+
+    fn update_inner(
+        &self,
+        owner: OwnerRef,
+        hold: Duration,
+        edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
+    ) -> ArchiveStoreResult<ProducerReceipt> {
+        self.transact(|tx, _| {
+            let ctx = OwnerContext::open(tx, self.store, owner)?;
+            ctx.require_chain()?;
+            if !hold.is_zero() {
+                std::thread::sleep(hold);
+            }
+            edit(tx)?;
+            let events = AssetOwnerEventRepository::new(tx);
+            let after = events.capture_owner_row(owner.table, owner.id)?;
+            let asset = ctx.before_asset();
+            let owner_event = events.append(
+                &ctx.lease,
+                NewOwnerEvent {
+                    project_id: ctx.project_id,
+                    owner_table: owner.table,
+                    owner_row_id: owner.id,
+                    action: EventAction::Update,
+                    before: Some(ctx.before.clone()),
+                    after: Some(after.clone()),
+                    before_asset: asset.clone(),
+                    after_asset: asset.clone(),
+                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
+                    membership_before: None,
+                    retained_draft_keys: vec![],
+                    evidence_origin: EvidenceOrigin::Service,
+                    evidence: vec![],
+                },
+            )?;
+            let linked_events = ctx.fan_out(tx, self.store, EventAction::Update, Some(after), asset)?;
+            Ok(ProducerReceipt { owner_event, linked_events, version: None })
+        })
+    }
+
+    /// Delete the owner row (its live cascade included) after capturing
+    /// everything the chain needs. Generations are retained.
+    pub fn delete(&self, owner: OwnerRef) -> ArchiveStoreResult<ProducerReceipt> {
+        self.transact(|tx, _| {
+            let ctx = OwnerContext::open(tx, self.store, owner)?;
+            ctx.require_chain()?;
+            let versions = AssetVersionRepository::new(tx);
+            if let Some(current) = &ctx.current {
+                versions.retire(&ctx.lease, &current.key())?;
+            }
+            tx.execute(
+                &format!("DELETE FROM {} WHERE id = ?", owner.table.as_str()),
+                [owner.id.to_string()],
+            )?;
+            let events = AssetOwnerEventRepository::new(tx);
+            let owner_event = events.append(
+                &ctx.lease,
+                NewOwnerEvent {
+                    project_id: ctx.project_id,
+                    owner_table: owner.table,
+                    owner_row_id: owner.id,
+                    action: EventAction::Delete,
+                    before: Some(ctx.before.clone()),
+                    after: None,
+                    before_asset: ctx.before_asset(),
+                    after_asset: None,
+                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
+                    membership_before: None,
+                    retained_draft_keys: vec![],
+                    evidence_origin: EvidenceOrigin::Service,
+                    evidence: vec![],
+                },
+            )?;
+            let linked_events = ctx.fan_out(tx, self.store, EventAction::Delete, None, None)?;
+            Ok(ProducerReceipt { owner_event, linked_events, version: None })
+        })
+    }
+
+    // -----------------------------------------------------------------
+    // Shared cards
+    // -----------------------------------------------------------------
+
+    /// Move a shared card's canonical owner to a project that is linked to
+    /// it (contract `transfer`). The event lives in the new owner's chain.
+    pub fn transfer_card(&self, card_id: Uuid, to_project: Uuid) -> ArchiveStoreResult<ProducerReceipt> {
+        self.transact(|tx, _| transfer_card_in_tx(tx, self.store, card_id, to_project))
+    }
+
+    /// Link a foreign-owned card to `project_id` and record `share false/true`.
+    pub fn grant_share(&self, project_id: Uuid, card_id: Uuid) -> ArchiveStoreResult<AssetOwnerEventRow> {
+        self.transact(|tx, _| grant_share_in_tx(tx, self.store, project_id, card_id))
+    }
+
+    /// Remove the link and record `share true/false`. Speaker links and
+    /// rework rows are the card repository's business, not this producer's.
+    pub fn revoke_share(&self, project_id: Uuid, card_id: Uuid) -> ArchiveStoreResult<AssetOwnerEventRow> {
+        self.transact(|tx, _| revoke_share_in_tx(tx, self.store, project_id, card_id))
+    }
+
+    // -----------------------------------------------------------------
+    // Preserved originals
+    // -----------------------------------------------------------------
+
+    pub fn register_preserved_original(
+        &self,
+        request: PreservedOriginalRequest,
+        verifier: &dyn RetainedManifestVerifier,
+    ) -> ArchiveStoreResult<PreservedDocumentRow> {
+        require_admitted_profile(&request.format_profile)?;
+        if verifier.format_profile() != request.format_profile {
+            return Err(validation(format!(
+                "verifier for {} cannot verify {}",
+                verifier.format_profile(),
+                request.format_profile
+            )));
+        }
+        if request.format_profile == DOCX_PRESERVED_V1 {
+            // DOCX v1 profile rule: UUID epoch, and generation == epoch.
+            match &request.document_epoch {
+                DocumentEpoch::Uuid(epoch) if *epoch == request.original_generation => {}
+                DocumentEpoch::Uuid(_) => {
+                    return Err(validation("docx_preserved_v1 requires original_generation == document_epoch"))
+                }
+                DocumentEpoch::Revision(_) => {
+                    return Err(validation("docx_preserved_v1 uses a UUID epoch; a revision is never coerced"))
+                }
+            }
+        }
+        if request.source_binding_manifest.trim().is_empty() {
+            return Err(validation("a preserved epoch requires its complete source binding manifest"));
+        }
+        let verified = verifier.verify_retained_manifest(
+            &request.original_bytes,
+            &request.document_epoch,
+            &request.source_binding_manifest,
+        )?;
+        let original_sha256 = sha256_hex(&request.original_bytes);
+        if verified.package_sha256 != original_sha256 {
+            return Err(ArchiveStoreError::Integrity(
+                "verified package digest disagrees with the original bytes".into(),
+            ));
+        }
+        let profile_dir = match request.format_profile.as_str() {
+            DOCX_PRESERVED_V1 => "docx",
+            _ => unreachable!("admitted profiles are enumerated above"),
+        };
+        let artifact_relative_path = format!(
+            ".housecat/preserved/{profile_dir}/{}/{}.{profile_dir}",
+            request.file_id,
+            request.document_epoch.storage_value()
+        );
+
+        self.transact(|tx, staged| {
+            let lease = AssetCatalogLease::acquire(tx, self.store, request.project_id)?;
+            let documents = PreservedDocumentRepository::new(tx);
+            if documents.find_epoch(request.file_id, &request.document_epoch)?.is_some() {
+                return Err(validation("this document epoch is already retained for the file"));
+            }
+            match request.role {
+                AssetRole::Current => {
+                    let live: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM project_files WHERE id = ? AND project_id = ?)",
+                        rusqlite::params![request.file_id.to_string(), request.project_id.to_string()],
+                        |row| row.get(0),
+                    )?;
+                    if !live {
+                        return Err(validation("a current epoch requires its live project file"));
+                    }
+                    if documents.current_for_file(request.file_id)?.is_some() {
+                        return Err(validation("the file already has a current epoch"));
+                    }
+                }
+                AssetRole::Historical => {
+                    if !documents.project_owns_file(request.project_id, request.file_id)? {
+                        return Err(validation(
+                            "a historical epoch requires positive retained project ownership of the file",
+                        ));
+                    }
+                }
+            }
+            let stage = self.store.stage(
+                request.project_id,
+                AssetKind::PreservedDocumentOriginal,
+                &request.original_bytes,
+            )?;
+            staged.0.push(stage.relative_path.clone());
+            let record = PreservedDocumentRow {
+                record_id: Uuid::new_v4(),
+                file_id: request.file_id,
+                project_id: request.project_id,
+                role: request.role,
+                format_profile: request.format_profile.clone(),
+                document_epoch: request.document_epoch.clone(),
+                original_generation: request.original_generation,
+                artifact_relative_path: artifact_relative_path.clone(),
+                original_bytes: request.original_bytes.len() as i64,
+                original_sha256: original_sha256.clone(),
+                unit_manifest_sha256: verified.unit_manifest_sha256.clone(),
+                source_binding_manifest: request.source_binding_manifest.clone(),
+            };
+            documents.insert(&lease, &record)?;
+            AssetVersionRepository::new(tx).insert(
+                &lease,
+                &AssetVersionRow {
+                    owner_project_id: request.project_id,
+                    owner_table: "preserved_documents".into(),
+                    owner_row_id: record.record_id,
+                    kind: AssetKind::PreservedDocumentOriginal,
+                    generation: request.original_generation,
+                    role: request.role,
+                    storage_relative_path: stage.relative_path,
+                    bytes: stage.bytes as i64,
+                    sha256: stage.sha256,
+                },
+            )?;
+            Ok(record)
+        })
+    }
+
+    // -----------------------------------------------------------------
+    // Provenance
+    // -----------------------------------------------------------------
+
+    pub fn append_provenance_decision(
+        &self,
+        decision: NewProvenanceDecision,
+    ) -> ArchiveStoreResult<ProvenanceDecisionRow> {
+        self.transact(|tx, _| OperationProvenanceRepository::new(tx).append(decision))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Owner context shared by the ordinary-asset producers
+// ---------------------------------------------------------------------------
+
+/// Everything a producer needs, captured before it mutates anything: the
+/// owner's live row, its current generation, the lease, and every linked
+/// project's membership. Chains that exist are brought up to the live row
+/// here, so the event each producer appends starts from an agreed state.
+struct OwnerContext<'a> {
+    owner: OwnerRef,
+    project_id: Uuid,
+    lease: AssetCatalogLease<'a>,
+    current: Option<AssetVersionRow>,
+    /// The live row before the producer's change.
+    before: CapturedOwnerRow,
+    has_chain: bool,
+    /// Linked projects (cards only) with their captured membership and
+    /// whether they already hold a chain for this card.
+    linked: Vec<LinkedProject>,
+}
+
+#[derive(Clone, Copy)]
+struct LinkedProject {
+    project_id: Uuid,
+    membership: CapturedMembership,
+    has_chain: bool,
+}
+
+impl<'a> OwnerContext<'a> {
+    fn open(tx: &'a Connection, store: &AssetStore, owner: OwnerRef) -> ArchiveStoreResult<Self> {
+        let events = AssetOwnerEventRepository::new(tx);
+        let captured = events.capture_owner_row(owner.table, owner.id)?;
+        let Some(row) = captured.row() else {
+            return Err(validation(format!(
+                "{} {} does not exist",
+                owner.table.as_str(),
+                owner.id
+            )));
+        };
+        let project_id = row.project_id()?;
+        let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+        let current = AssetVersionRepository::new(tx).current(owner.table.as_str(), owner.id, owner.table.asset_kind())?;
+        let has_chain = events.latest(project_id, owner.table, owner.id)?.is_some();
+        let before = if has_chain {
+            reconcile_chain(tx, store, project_id, owner, ProjectWitness::Direct { project_id }, None)?
+        } else {
+            captured
+        };
+        let mut linked = Vec::new();
+        if owner.table == OwnerTable::CharacterCards {
+            for project in events.linked_projects(owner.id)? {
+                if project == project_id {
+                    continue;
+                }
+                let membership = events.capture_membership(project, owner.id)?;
+                let has_chain = events.latest(project, owner.table, owner.id)?.is_some();
+                if has_chain {
+                    reconcile_chain(tx, store, project, owner, shared_witness(project, owner.id, true, true), Some(membership))?;
+                }
+                linked.push(LinkedProject { project_id: project, membership, has_chain });
+            }
+        }
+        Ok(Self { owner, project_id, lease, current, before, has_chain, linked })
+    }
+
+    fn require_chain(&self) -> ArchiveStoreResult<()> {
+        if self.has_chain {
+            Ok(())
+        } else {
+            Err(validation("the owner has no chain yet; adopt it first"))
+        }
+    }
+
+    fn before_asset(&self) -> Option<AssetKey> {
+        self.current.as_ref().map(AssetVersionRow::key)
+    }
+
+    fn commit_generation(
+        &self,
+        tx: &Connection,
+        store: &AssetStore,
+        staged: &mut StagedPaths,
+        bytes: &[u8],
+    ) -> ArchiveStoreResult<AssetVersionRow> {
+        let stage = store.stage(self.project_id, self.owner.table.asset_kind(), bytes)?;
+        staged.0.push(stage.relative_path.clone());
+        let version = AssetVersionRow {
+            owner_project_id: self.project_id,
+            owner_table: self.owner.table.as_str().into(),
+            owner_row_id: self.owner.id,
+            kind: self.owner.table.asset_kind(),
+            generation: Uuid::new_v4(),
+            role: AssetRole::Current,
+            storage_relative_path: stage.relative_path,
+            bytes: stage.bytes as i64,
+            sha256: stage.sha256,
+        };
+        AssetVersionRepository::new(tx).insert(&self.lease, &version)?;
+        Ok(version)
+    }
+
+    /// Append the owner's transition to every linked project's chain with a
+    /// shared-card witness. A linked project without a chain opens it with
+    /// `adopt true/true` (contract: pre-existing links); after a delete the
+    /// link is gone, which the witness records as `true/false`.
+    fn fan_out(
+        &self,
+        tx: &Connection,
+        store: &AssetStore,
+        action: EventAction,
+        after: Option<CapturedOwnerRow>,
+        after_asset: Option<AssetKey>,
+    ) -> ArchiveStoreResult<Vec<AssetOwnerEventRow>> {
+        let events = AssetOwnerEventRepository::new(tx);
+        let mut appended = Vec::new();
+        for link in &self.linked {
+            let after_present = after.is_some();
+            let witness = shared_witness(link.project_id, self.owner.id, true, after_present);
+            let (action, before, before_asset) = match (link.has_chain, action) {
+                // Nothing of the linked project's own to end.
+                (false, EventAction::Delete) => continue,
+                (false, _) => (EventAction::Adopt, None, None),
+                // The linked chain predates the owner's adoption (a share
+                // grant came first); the owner's adoption is visible to it
+                // only as the bytes it committed.
+                (true, EventAction::Adopt) => {
+                    if after_asset.is_none() {
+                        continue;
+                    }
+                    (EventAction::Attach, Some(self.before.clone()), None)
+                }
+                (true, action) => (action, Some(self.before.clone()), self.before_asset()),
+            };
+            let lease = AssetCatalogLease::acquire(tx, store, link.project_id)?;
+            appended.push(events.append(
+                &lease,
+                NewOwnerEvent {
+                    project_id: link.project_id,
+                    owner_table: self.owner.table,
+                    owner_row_id: self.owner.id,
+                    action,
+                    before,
+                    after: after.clone(),
+                    before_asset,
+                    after_asset: after_asset.clone(),
+                    witness,
+                    membership_before: Some(link.membership),
+                    retained_draft_keys: vec![],
+                    evidence_origin: EvidenceOrigin::Service,
+                    evidence: vec![],
+                },
+            )?);
+        }
+        Ok(appended)
+    }
+}
+
+fn shared_witness(project_id: Uuid, card_id: Uuid, before_present: bool, after_present: bool) -> ProjectWitness {
+    ProjectWitness::SharedCard {
+        project_id,
+        link: SharedCardLink { project_id, character_card_id: card_id },
+        before_present,
+        after_present,
+    }
+}
+
+/// Bring one project/owner chain up to the live row. Returns the live
+/// capture. When the chain's latest after-row differs from the live row (an
+/// edit made outside the producers), an `update` event records exactly that
+/// transition first; the chain never silently skips a state.
+fn reconcile_chain(
+    tx: &Connection,
+    store: &AssetStore,
+    project_id: Uuid,
+    owner: OwnerRef,
+    witness: ProjectWitness,
+    membership: Option<CapturedMembership>,
+) -> ArchiveStoreResult<CapturedOwnerRow> {
+    let events = AssetOwnerEventRepository::new(tx);
+    let live = events.capture_owner_row(owner.table, owner.id)?;
+    let Some(latest) = events.latest(project_id, owner.table, owner.id)? else {
+        return Ok(live);
+    };
+    if latest.after_row.as_ref() == live.row() {
+        return Ok(live);
+    }
+    if latest.action == EventAction::Delete {
+        return Err(validation("the owner chain ended with a delete event"));
+    }
+    let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+    events.append(
+        &lease,
+        NewOwnerEvent {
+            project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action: EventAction::Update,
+            before: Some(events.chain_state_of(&latest)?),
+            after: Some(live.clone()),
+            before_asset: latest.after_asset.clone(),
+            after_asset: latest.after_asset.clone(),
+            witness,
+            membership_before: membership,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    Ok(live)
+}
+
+// ---------------------------------------------------------------------------
+// In-transaction cores shared with the repositories that own the live rows
+// ---------------------------------------------------------------------------
+
+/// `transfer` inside the caller's transaction (used by
+/// `ProjectRepository::delete_project` before `DELETE FROM projects`).
+pub(crate) fn transfer_card_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    card_id: Uuid,
+    to_project: Uuid,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    let owner = OwnerRef { table: OwnerTable::CharacterCards, id: card_id };
+    let events = AssetOwnerEventRepository::new(tx);
+    let captured = events.capture_owner_row(owner.table, owner.id)?;
+    let Some(row) = captured.row() else {
+        return Err(validation(format!("character card {card_id} does not exist")));
+    };
+    let from_project = row.project_id()?;
+    if from_project == to_project {
+        return Err(validation("the card already belongs to that project"));
+    }
+    let membership = events.capture_membership(to_project, card_id)?;
+    if !membership.present() {
+        return Err(validation("a card can only be transferred to a project linked to it"));
+    }
+    let lease = AssetCatalogLease::acquire(tx, store, to_project)?;
+    let current = AssetVersionRepository::new(tx).current(owner.table.as_str(), card_id, AssetKind::CharacterCardAvatar)?;
+    let asset = current.as_ref().map(AssetVersionRow::key);
+    let shared_witness = ProjectWitness::SharedCard {
+        project_id: to_project,
+        link: SharedCardLink { project_id: to_project, character_card_id: card_id },
+        before_present: true,
+        after_present: true,
+    };
+    // The new owner was a linked project: its chain exists, or the link
+    // predates the catalog and opens the chain now with `adopt true/true`.
+    let before = if events.latest(to_project, owner.table, card_id)?.is_none() {
+        events.append(
+            &lease,
+            NewOwnerEvent {
+                project_id: to_project,
+                owner_table: owner.table,
+                owner_row_id: card_id,
+                action: EventAction::Adopt,
+                before: None,
+                after: Some(captured.clone()),
+                before_asset: None,
+                after_asset: asset.clone(),
+                witness: shared_witness,
+                membership_before: Some(membership),
+                retained_draft_keys: vec![],
+                evidence_origin: EvidenceOrigin::Service,
+                evidence: vec![],
+            },
+        )?;
+        captured
+    } else {
+        reconcile_chain(tx, store, to_project, owner, shared_witness, Some(membership))?
+    };
+    tx.execute(
+        "UPDATE character_cards SET project_id = ? WHERE id = ?",
+        rusqlite::params![to_project.to_string(), card_id.to_string()],
+    )?;
+    let after = events.capture_owner_row(owner.table, card_id)?;
+    let owner_event = events.append(
+        &lease,
+        NewOwnerEvent {
+            project_id: to_project,
+            owner_table: owner.table,
+            owner_row_id: card_id,
+            action: EventAction::Transfer,
+            before: Some(before),
+            after: Some(after),
+            before_asset: asset.clone(),
+            after_asset: asset,
+            witness: ProjectWitness::Direct { project_id: to_project },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    Ok(ProducerReceipt { owner_event, linked_events: vec![], version: None })
+}
+
+/// `share false/true` inside the caller's transaction: inserts the link row
+/// and appends the grant to `project_id`'s chain for the card.
+pub(crate) fn grant_share_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    project_id: Uuid,
+    card_id: Uuid,
+) -> ArchiveStoreResult<AssetOwnerEventRow> {
+    let owner = OwnerRef { table: OwnerTable::CharacterCards, id: card_id };
+    let events = AssetOwnerEventRepository::new(tx);
+    let captured = events.capture_owner_row(owner.table, card_id)?;
+    let Some(row) = captured.row() else {
+        return Err(validation(format!("character card {card_id} does not exist")));
+    };
+    if row.project_id()? == project_id {
+        return Err(validation("the owning project does not share its own card with itself"));
+    }
+    let project_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)",
+        [project_id.to_string()],
+        |r| r.get(0),
+    )?;
+    if !project_exists {
+        return Err(validation(format!("project {project_id} does not exist")));
+    }
+    let membership = events.capture_membership(project_id, card_id)?;
+    if membership.present() {
+        return Err(validation("that character card is already linked to the project"));
+    }
+    let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+    tx.execute(
+        "INSERT INTO project_character_cards (project_id, character_card_id) VALUES (?, ?)",
+        rusqlite::params![project_id.to_string(), card_id.to_string()],
+    )?;
+    let asset = AssetVersionRepository::new(tx)
+        .current(owner.table.as_str(), card_id, AssetKind::CharacterCardAvatar)?
+        .map(|v| v.key());
+    let after = events.capture_owner_row(owner.table, card_id)?;
+    events.append(
+        &lease,
+        NewOwnerEvent {
+            project_id,
+            owner_table: owner.table,
+            owner_row_id: card_id,
+            action: EventAction::Share,
+            before: Some(after.clone()),
+            after: Some(after),
+            before_asset: asset.clone(),
+            after_asset: asset,
+            witness: ProjectWitness::SharedCard {
+                project_id,
+                link: SharedCardLink { project_id, character_card_id: card_id },
+                before_present: false,
+                after_present: true,
+            },
+            membership_before: Some(membership),
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )
+}
+
+/// `share true/false` inside the caller's transaction: removes the link row
+/// and appends the revocation. A link that predates the catalog first
+/// opens the chain with `adopt true/true`.
+pub(crate) fn revoke_share_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    project_id: Uuid,
+    card_id: Uuid,
+) -> ArchiveStoreResult<AssetOwnerEventRow> {
+    let owner = OwnerRef { table: OwnerTable::CharacterCards, id: card_id };
+    let events = AssetOwnerEventRepository::new(tx);
+    let captured = events.capture_owner_row(owner.table, card_id)?;
+    let Some(row) = captured.row() else {
+        return Err(validation(format!("character card {card_id} does not exist")));
+    };
+    if row.project_id()? == project_id {
+        return Err(validation("the owning project cannot unlink its character card"));
+    }
+    let membership = events.capture_membership(project_id, card_id)?;
+    if !membership.present() {
+        return Err(validation("that character card is not linked to the project"));
+    }
+    let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+    let asset = AssetVersionRepository::new(tx)
+        .current(owner.table.as_str(), card_id, AssetKind::CharacterCardAvatar)?
+        .map(|v| v.key());
+    let linked_witness = ProjectWitness::SharedCard {
+        project_id,
+        link: SharedCardLink { project_id, character_card_id: card_id },
+        before_present: true,
+        after_present: true,
+    };
+    let before = if events.latest(project_id, owner.table, card_id)?.is_none() {
+        events.append(
+            &lease,
+            NewOwnerEvent {
+                project_id,
+                owner_table: owner.table,
+                owner_row_id: card_id,
+                action: EventAction::Adopt,
+                before: None,
+                after: Some(captured.clone()),
+                before_asset: None,
+                after_asset: asset.clone(),
+                witness: linked_witness,
+                membership_before: Some(membership),
+                retained_draft_keys: vec![],
+                evidence_origin: EvidenceOrigin::Service,
+                evidence: vec![],
+            },
+        )?;
+        captured
+    } else {
+        reconcile_chain(tx, store, project_id, owner, linked_witness, Some(membership))?
+    };
+    tx.execute(
+        "DELETE FROM project_character_cards WHERE project_id = ? AND character_card_id = ?",
+        rusqlite::params![project_id.to_string(), card_id.to_string()],
+    )?;
+    events.append(
+        &lease,
+        NewOwnerEvent {
+            project_id,
+            owner_table: owner.table,
+            owner_row_id: card_id,
+            action: EventAction::Share,
+            before: Some(before.clone()),
+            after: Some(before),
+            before_asset: asset.clone(),
+            after_asset: asset,
+            witness: ProjectWitness::SharedCard {
+                project_id,
+                link: SharedCardLink { project_id, character_card_id: card_id },
+                before_present: true,
+                after_present: false,
+            },
+            membership_before: Some(membership),
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )
+}

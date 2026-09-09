@@ -13,6 +13,7 @@ use tempfile::{tempdir, TempDir};
 use uuid::Uuid;
 
 use super::*;
+use crate::db::schema::declared_schema;
 use crate::db::Database;
 
 pub(crate) const AVATAR_A: &[u8] =
@@ -136,7 +137,8 @@ pub(crate) fn dump_all(conn: &Connection, tables: &[&str]) -> BTreeMap<String, V
         .collect()
 }
 
-/// Sorted relative paths of every regular file under `root`.
+/// Sorted relative paths of every regular file under `root`, except the
+/// dot-named lease files, which are locks rather than content.
 pub(crate) fn listing(root: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -146,6 +148,8 @@ pub(crate) fn listing(root: &Path) -> Vec<String> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 walk(root, &path, out);
+            } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')) {
+                continue;
             } else {
                 let relative = path.strip_prefix(root).unwrap();
                 out.push(relative.to_string_lossy().replace('\\', "/"));
