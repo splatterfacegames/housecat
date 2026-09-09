@@ -47,7 +47,11 @@ use crate::db::{Database, DbError};
 
 #[cfg(test)]
 #[path = "archive_tests.rs"]
-mod archive_tests;
+pub(crate) mod archive_tests;
+
+#[cfg(test)]
+#[path = "archive_drafts_tests.rs"]
+mod archive_drafts_tests;
 
 // ---------------------------------------------------------------------------
 // Errors
