@@ -1,0 +1,14 @@
+{
+  "request": {
+    "operation_id": "10000000-0000-4000-8000-000000000020",
+    "actor_id": "translator:local",
+    "segment_id": "10000000-0000-4000-8000-000000000001",
+    "expected_revision": 0,
+    "patch": {
+      "target": { "set": "" }
+    },
+    "draft_key": null
+  },
+  "canonical": "{\"request_schema\":2,\"kind\":\"edit_segment\",\"actor_id\":\"translator:local\",\"segment_id\":\"10000000-0000-4000-8000-000000000001\",\"expected_revision\":0,\"patch\":{\"target\":{\"set\":\"\"},\"status\":\"keep\",\"notes\":\"keep\",\"locked\":\"keep\",\"match_info\":\"keep\",\"voice\":\"keep\"},\"draft_key\":null}",
+  "sha256": "95f2d8de60514848704a3e23fb82ab0263b59ed212c39a5634e6d7225bd073fd"
+}

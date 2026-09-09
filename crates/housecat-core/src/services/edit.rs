@@ -726,3 +726,7 @@ pub(crate) fn apply_planned_changes(
     }
     Ok(outcome)
 }
+
+#[cfg(test)]
+#[path = "edit_v2_tests.rs"]
+mod edit_v2_tests;
