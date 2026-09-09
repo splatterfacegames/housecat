@@ -33,11 +33,31 @@
 //! `speaker_id` if the user built characters and aliases in the first place,
 //! this cannot change behaviour for any pre-existing data: those segments have
 //! NULL speakers and produce NULL keys either way.
+//!
+//! # The confirm-to-TM participant (L04-05)
+//!
+//! [`confirm_to_tm_in_tx`] is the one exception to the first paragraph, and it
+//! is deliberately not a moment that fires by itself. It is a *transaction
+//! participant*: the review transition that confirms a segment (a later L10
+//! slice) opens the transaction, applies the status change under its
+//! expected-revision check, and then hands this function the committed
+//! after-state together with an explicit [`ConfirmTmPolicy`]. With
+//! [`ConfirmTmPolicy::None`] nothing is read or written. With a named project
+//! resource, exactly one unit is written *on that transaction*, so the status
+//! change and the learned unit commit together or not at all.
+//!
+//! Nothing in this module is wired to a caller yet.
 
+use rusqlite::Transaction;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::db::tm_repo::{
+    self, CONFIRM_FILE_ID_KEY, CONFIRM_OPERATION_ID_KEY, CONFIRM_REVISION_KEY,
+    CONFIRM_SEGMENT_ID_KEY,
+};
 use crate::db::{Database, DbError, ProjectRepository, SegmentRepository, TmRepository};
-use crate::models::{TranslationUnit, VoiceScope};
+use crate::models::{ActorId, OperationId, RevisionToken, TmType, TranslationUnit, VoiceScope};
 use crate::services::voice::{self, VoiceError};
 
 /// Errors from writing a segment into a TM.
@@ -73,6 +93,115 @@ pub enum TmWriteError {
     /// permanent blank 100% match into the corpus.
     #[error("Segment {0} has no translation to store")]
     EmptyTarget(Uuid),
+
+    /// The named memory is not a project resource. A Master memory is the
+    /// translator's career corpus and a Reference memory is read-only; neither
+    /// can be taught by a confirm, whatever a policy says.
+    #[error("Translation memory {tm_id} is a {} and cannot be a confirm destination", tm_type.display_name())]
+    ProtectedResource {
+        /// The memory that was named.
+        tm_id: Uuid,
+        /// What it actually is.
+        tm_type: TmType,
+    },
+
+    /// The named project memory is not linked to the confirming segment's
+    /// project in `project_tm_links`. A policy may only name a resource the
+    /// project has been given.
+    #[error("Translation memory {tm_id} is not linked to project {project_id}")]
+    ResourceNotLinked {
+        /// The memory that was named.
+        tm_id: Uuid,
+        /// The project the segment belongs to.
+        project_id: Uuid,
+    },
+
+    /// A unit already records this segment at this revision, and its text is
+    /// not the text being confirmed. One revision cannot have produced two
+    /// texts, so this is corruption or forgery; fail closed rather than pick.
+    #[error("Unit {tu_id} already records segment {segment_id} at revision {} with different text", revision.0)]
+    ProvenanceMismatch {
+        /// The unit that already exists.
+        tu_id: Uuid,
+        /// The segment both claim.
+        segment_id: Uuid,
+        /// The revision both claim.
+        revision: RevisionToken,
+    },
+}
+
+// ============================================================
+// Confirm-to-TM contract
+// ============================================================
+
+/// What a confirmed segment teaches the project's memories.
+///
+/// Explicit and closed: there is no default that writes, and no variant that
+/// could name a Master or Reference memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConfirmTmPolicy {
+    /// Confirmation teaches nothing. The only safe default.
+    None,
+    /// Write to this project-scoped memory. Must be [`TmType::Project`] and
+    /// linked to the segment's project.
+    ProjectResource {
+        /// The destination memory.
+        tm_id: Uuid,
+    },
+}
+
+/// Exactly which unit a confirm produced or found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TmWriteReceipt {
+    /// The memory written to.
+    pub tm_id: Uuid,
+    /// The unit that now records the confirm.
+    pub tu_id: Uuid,
+    /// true when this call created the unit; false when an identical
+    /// confirmed unit for (tm, segment, revision) already existed and was
+    /// returned instead.
+    pub created: bool,
+}
+
+/// The committed after-state of a confirmed segment, as the transition that
+/// confirmed it already holds it.
+///
+/// Borrowed text rather than a [`crate::models::Segment`]: the caller has a
+/// snapshot, not a row, and the participant must not go and fetch one.
+pub struct ConfirmedSegment<'a> {
+    /// The segment confirmed.
+    pub segment_id: Uuid,
+    /// Its project — the one the destination memory must be linked to.
+    pub project_id: Uuid,
+    /// Its file, recorded as provenance.
+    pub file_id: Uuid,
+    /// The revision the confirm produced. Part of the unit's identity: the
+    /// same segment confirmed again at a later revision is a new fact.
+    pub revision: RevisionToken,
+    /// Source text.
+    pub source: &'a str,
+    /// Target text.
+    pub target: &'a str,
+    /// Whether the target is present at all. A present-empty target is a
+    /// deliberate silence and is refused the same as an absent one.
+    pub target_present: bool,
+    /// Source of the preceding segment, for 101%/102% matching.
+    pub context_prev: Option<&'a str>,
+    /// Source of the following segment.
+    pub context_next: Option<&'a str>,
+    /// The segment's voice scope, resolved by the caller through
+    /// [`voice::scope_for_segment`] before the transaction was opened.
+    ///
+    /// Pre-resolved rather than looked up here because `scope_for_segment`
+    /// runs on `&Database` — it takes a fresh pooled connection, which a
+    /// caller mid-transaction cannot allow it (the in-memory pool holds one
+    /// connection, and on disk a second connection would not be this
+    /// transaction) — and because it wants a full `Segment` row the caller
+    /// does not have. The keys pass through [`normalize_scope`] on the way
+    /// in, so a phase without a character is dropped as everywhere else.
+    pub voice: VoiceScope,
 }
 
 /// Drop a phase key that has no character key to belong to.
@@ -153,6 +282,188 @@ pub fn add_segment_to_tm(
     tm_repo.add_tu(&tu)?;
 
     Ok(tu)
+}
+
+// ============================================================
+// The transaction participant
+// ============================================================
+
+/// Write a confirmed segment into the project memory its policy names, on
+/// the caller's transaction.
+///
+/// The caller has already applied the segment's status change to `tx` under
+/// an expected-revision check. This either writes (or finds) the unit on the
+/// same transaction and returns its receipt, or returns an error — and on
+/// `Err` the caller must roll back: a confirm whose TM effect failed did not
+/// happen.
+///
+/// The rules, in the order they are applied:
+///
+/// 1. [`ConfirmTmPolicy::None`] ⇒ `Ok(None)`. No reads, no writes.
+/// 2. [`ConfirmTmPolicy::ProjectResource`]: the memory is loaded on `tx`.
+///    Missing ⇒ [`TmWriteError::TmNotFound`]; not [`TmType::Project`] ⇒
+///    [`TmWriteError::ProtectedResource`]; not in `project_tm_links` for the
+///    segment's project ⇒ [`TmWriteError::ResourceNotLinked`].
+/// 3. An absent, empty or blank target ⇒ [`TmWriteError::EmptyTarget`]; a
+///    blank source ⇒ [`TmWriteError::EmptySource`].
+/// 4. A unit already recording this segment at this revision is returned
+///    with `created: false` if its text matches, and is
+///    [`TmWriteError::ProvenanceMismatch`] if it does not.
+/// 5. Otherwise the unit is built as [`add_segment_to_tm`] builds one —
+///    context, voice scope, project and file provenance — with
+///    `origin = "confirm"`, `created_by` = the actor, and the four
+///    `confirm.*` properties, and inserted on `tx`.
+/// 6. Every error is returned; none is swallowed.
+pub fn confirm_to_tm_in_tx(
+    tx: &Transaction<'_>,
+    confirmed: &ConfirmedSegment<'_>,
+    policy: &ConfirmTmPolicy,
+    operation_id: OperationId,
+    actor_id: &ActorId,
+) -> Result<Option<TmWriteReceipt>, TmWriteError> {
+    // 1. No policy, no effect — and no SQL, which a test checks with a trace.
+    let tm_id = match policy {
+        ConfirmTmPolicy::None => return Ok(None),
+        ConfirmTmPolicy::ProjectResource { tm_id } => *tm_id,
+    };
+
+    // 2. The destination must be a project resource this project was given.
+    let tm = tm_repo::find_tm(tx, &tm_id)?.ok_or(TmWriteError::TmNotFound(tm_id))?;
+    if tm.tm_type != TmType::Project {
+        return Err(TmWriteError::ProtectedResource {
+            tm_id,
+            tm_type: tm.tm_type,
+        });
+    }
+    if !tm_repo::is_tm_linked(tx, &confirmed.project_id, &tm_id)? {
+        return Err(TmWriteError::ResourceNotLinked {
+            tm_id,
+            project_id: confirmed.project_id,
+        });
+    }
+
+    // 3. Nothing to reuse.
+    if !confirmed.target_present || confirmed.target.trim().is_empty() {
+        return Err(TmWriteError::EmptyTarget(confirmed.segment_id));
+    }
+    if confirmed.source.trim().is_empty() {
+        return Err(TmWriteError::EmptySource(confirmed.segment_id));
+    }
+
+    // 4. Idempotent on (tm, segment, revision).
+    if let Some(existing) = tm_repo::find_confirmed_tu(
+        tx,
+        &tm_id,
+        &confirmed.segment_id,
+        confirmed.revision.0,
+    )? {
+        if existing.source == confirmed.source && existing.target == confirmed.target {
+            return Ok(Some(TmWriteReceipt {
+                tm_id,
+                tu_id: existing.id,
+                created: false,
+            }));
+        }
+        return Err(TmWriteError::ProvenanceMismatch {
+            tu_id: existing.id,
+            segment_id: confirmed.segment_id,
+            revision: confirmed.revision,
+        });
+    }
+
+    // 5. Build and insert on the caller's transaction.
+    let project = find_project_provenance(tx, &confirmed.project_id)?
+        .ok_or(TmWriteError::ProjectNotFound(confirmed.project_id))?;
+
+    let mut tu = TranslationUnit::with_context(
+        tm_id,
+        project.source_lang,
+        project.target_lang,
+        confirmed.source.to_string(),
+        confirmed.target.to_string(),
+        confirmed.context_prev.map(str::to_string),
+        confirmed.context_next.map(str::to_string),
+    );
+
+    let scope = normalize_scope(confirmed.voice.clone());
+    tu.voice_character_key = scope.character_key;
+    tu.voice_phase_key = scope.phase_key;
+
+    tu.origin = Some("confirm".to_string());
+    tu.created_by = Some(actor_id.0.clone());
+    tu.metadata.project = Some(project.name);
+    tu.metadata.filename = find_filename(tx, &confirmed.file_id)?;
+    let properties = &mut tu.metadata.properties;
+    properties.insert(
+        CONFIRM_SEGMENT_ID_KEY.to_string(),
+        confirmed.segment_id.to_string(),
+    );
+    properties.insert(
+        CONFIRM_REVISION_KEY.to_string(),
+        confirmed.revision.0.to_string(),
+    );
+    properties.insert(
+        CONFIRM_OPERATION_ID_KEY.to_string(),
+        operation_id.0.to_string(),
+    );
+    properties.insert(CONFIRM_FILE_ID_KEY.to_string(), confirmed.file_id.to_string());
+
+    tm_repo::insert_tu(tx, &tu)?;
+
+    Ok(Some(TmWriteReceipt {
+        tm_id,
+        tu_id: tu.id,
+        created: true,
+    }))
+}
+
+/// What the unit takes from the project row: its language pair and its name.
+struct ProjectProvenance {
+    name: String,
+    source_lang: crate::models::LanguageCode,
+    target_lang: crate::models::LanguageCode,
+}
+
+/// The project row's language pair and name, read on the caller's
+/// connection. `ProjectRepository` only speaks to the pool, so this is the
+/// one project read the participant performs itself.
+fn find_project_provenance(
+    conn: &rusqlite::Connection,
+    project_id: &Uuid,
+) -> Result<Option<ProjectProvenance>, DbError> {
+    use rusqlite::OptionalExtension;
+    let row = conn
+        .query_row(
+            "SELECT name, source_lang, target_lang FROM projects WHERE id = ?",
+            [project_id.to_string()],
+            |row| {
+                Ok(ProjectProvenance {
+                    name: row.get(0)?,
+                    source_lang: crate::models::LanguageCode::new_unchecked(
+                        &row.get::<_, String>(1)?,
+                    ),
+                    target_lang: crate::models::LanguageCode::new_unchecked(
+                        &row.get::<_, String>(2)?,
+                    ),
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// The file's name, for provenance; `None` when the file row is gone, which
+/// is how [`add_segment_to_tm`] treats it too.
+fn find_filename(conn: &rusqlite::Connection, file_id: &Uuid) -> Result<Option<String>, DbError> {
+    use rusqlite::OptionalExtension;
+    let name = conn
+        .query_row(
+            "SELECT filename FROM project_files WHERE id = ?",
+            [file_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(name)
 }
 
 #[cfg(test)]
