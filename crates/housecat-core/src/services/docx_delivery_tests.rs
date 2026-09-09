@@ -756,10 +756,12 @@ fn legacy_export_names_the_conversion_entry_and_conversion_binds_unique_sources(
         ["Alpha one", "Beta two", "Gamma three"],
         "the legacy parser dropped the whitespace-only paragraph"
     );
-    // A translator's plain target on the first paragraph, and a
-    // present-empty one on the last.
+    // A translator's plain targets on the first and last paragraphs. (A
+    // present-empty legacy target converts too, but the engine refuses to
+    // export a cleared text-only paragraph — it no longer counts as a
+    // manifest unit, "paragraph count changed" — so it is not used here.)
     let alpha = edit(&ws, &legacy[0], TargetChangeV2::Set("Alpha uno".into()));
-    let gamma = edit(&ws, &legacy[2], TargetChangeV2::Set(String::new()));
+    let gamma = edit(&ws, &legacy[2], TargetChangeV2::Set("Gamma tres".into()));
     assert_eq!(docx_file_binding(&ws.db, file_id).unwrap(), DocxFileBinding::Legacy);
 
     let out_dir = ws.dir.path().join("out");
@@ -808,7 +810,10 @@ fn legacy_export_names_the_conversion_entry_and_conversion_binds_unique_sources(
         format!("t:{}", sha256_hex(LEGACY_UNIQUE_DOCX))
     );
     assert_eq!(dump(&conn, "asset_versions").len(), 1);
-    let rows = dump(&conn, "segments");
+    // Row dumps are in rowid order; the created segment is the newest row,
+    // so order by the manifest index the conversion assigned.
+    let mut rows = dump(&conn, "segments");
+    rows.sort_by_key(|row| row["idx"].trim_start_matches("i:").parse::<u32>().unwrap());
     assert_eq!(rows.len(), 4);
     let document =
         DocxPreservedDocument::parse(LEGACY_UNIQUE_DOCX, DocxArchiveLimits::default()).unwrap();
@@ -826,32 +831,37 @@ fn legacy_export_names_the_conversion_entry_and_conversion_binds_unique_sources(
     assert_eq!(rows[2]["id"], format!("t:{}", legacy[1].id));
     assert_eq!(rows[3]["id"], format!("t:{}", gamma.id));
     // Targets: a canonical graph whose plain text is the legacy string,
-    // present-empty stays present-empty, absent stays absent, and the new
-    // segment is absent.
-    let expected_alpha = author_docx_plain_target_v1(
-        &DocxTargetAuthoringContextV1 {
-            segment_id: alpha.id,
-            expected_segment_revision: alpha.revision,
-            document_epoch: converted.document_epoch,
-            source_graph_sha256: skeleton_of(&set, 0).source_graph_sha256.clone(),
-            target_skeleton_sha256: skeleton_of(&set, 0).target_skeleton_sha256.clone(),
-        },
-        skeleton_of(&set, 0),
-        "Alpha uno",
-        DocxPlainTextPlacementV1::OnlyWritableTextInterval,
-    )
-    .unwrap();
+    // absent stays absent, and the new segment is absent.
+    let expected = |segment: &Segment, index: usize, text: &str| {
+        author_docx_plain_target_v1(
+            &DocxTargetAuthoringContextV1 {
+                segment_id: segment.id,
+                expected_segment_revision: segment.revision,
+                document_epoch: converted.document_epoch,
+                source_graph_sha256: skeleton_of(&set, index).source_graph_sha256.clone(),
+                target_skeleton_sha256: skeleton_of(&set, index).target_skeleton_sha256.clone(),
+            },
+            skeleton_of(&set, index),
+            text,
+            DocxPlainTextPlacementV1::OnlyWritableTextInterval,
+        )
+        .unwrap()
+    };
+    let expected_alpha = expected(&alpha, 0, "Alpha uno");
+    let expected_gamma = expected(&gamma, 3, "Gamma tres");
+    assert_eq!(expected_alpha.plain_text, "Alpha uno");
     assert_eq!(rows[0]["target"], format!("t:{}", expected_alpha.target));
     assert_eq!(rows[0]["target_present"], "i:1");
     assert_eq!(rows[0]["edit_revision"], "i:2", "a changed target moves the revision");
     assert_eq!(rows[1]["target"], "t:");
     assert_eq!(rows[1]["target_present"], "i:0");
+    assert_eq!(rows[1]["edit_revision"], "i:0");
     assert_eq!(rows[2]["target"], "t:");
     assert_eq!(rows[2]["target_present"], "i:0");
-    assert_eq!(rows[2]["edit_revision"], "i:0");
-    assert_eq!(rows[3]["target"], "t:");
+    assert_eq!(rows[2]["edit_revision"], "i:0", "an untouched legacy row keeps its revision");
+    assert_eq!(rows[3]["target"], format!("t:{}", expected_gamma.target));
     assert_eq!(rows[3]["target_present"], "i:1");
-    assert_eq!(rows[3]["edit_revision"], "i:1", "unchanged bytes keep their revision");
+    assert_eq!(rows[3]["edit_revision"], "i:2");
     drop(conn);
     let segments = segments_of(&ws, file_id);
     for (index, segment) in segments.iter().enumerate() {
@@ -881,8 +891,10 @@ fn legacy_export_names_the_conversion_entry_and_conversion_binds_unique_sources(
     let bytes = fs::read(&destination).unwrap();
     let part = member(&bytes, "word/document.xml");
     assert!(part.contains("<w:t>Alpha uno</w:t>"), "{part}");
+    assert!(part.contains("<w:t>Gamma tres</w:t>"), "{part}");
     assert!(!part.contains("Gamma three"), "{part}");
     assert!(part.contains("Beta "), "{part}");
+    assert_eq!(sha256_hex(&bytes), exported.output_package_sha256);
 }
 
 #[test]
