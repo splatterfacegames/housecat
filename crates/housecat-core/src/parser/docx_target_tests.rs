@@ -57,7 +57,7 @@ fn limits() -> DocxTargetCodecLimitsV1 {
 fn snapshots(
     set: &VerifiedDocxTargetSkeletonSetV1,
     states: &[(usize, DocxTargetStateV1)],
-) -> Vec<DocxTargetUnitSnapshotV1> {
+) -> Vec<DocxSegmentTargetSnapshotV1> {
     set.units()
         .iter()
         .enumerate()
@@ -70,17 +70,58 @@ fn snapshots(
                 })
                 .map(|(_, state)| state.clone())
                 .unwrap_or(DocxTargetStateV1::Absent);
-            DocxTargetUnitSnapshotV1 {
+            let (target, target_present) = pair(&state);
+            DocxSegmentTargetSnapshotV1 {
                 segment_id: Uuid::from_u128(1000 + ordinal as u128),
+                segment_index: ordinal,
                 segment_revision: 3,
+                target,
+                target_present,
                 part_uri: unit.part_uri.clone(),
                 paragraph_path: unit.paragraph_path.clone(),
                 source_graph_sha256: unit.source_graph_sha256.clone(),
                 target_skeleton_sha256: unit.target_skeleton_sha256.clone(),
-                state,
             }
         })
         .collect()
+}
+
+fn pair(state: &DocxTargetStateV1) -> (String, bool) {
+    match state {
+        DocxTargetStateV1::Absent => (String::new(), false),
+        DocxTargetStateV1::PresentEmpty => (String::new(), true),
+        DocxTargetStateV1::PresentGraph(fragment) => (fragment.clone(), true),
+    }
+}
+
+fn target_state(state: &DocxTargetStateV1) -> TargetState {
+    let (target, target_present) = pair(state);
+    TargetState {
+        target,
+        target_present,
+    }
+}
+
+fn coverage(
+    document: &DocxPreservedDocument,
+    set: &VerifiedDocxTargetSkeletonSetV1,
+    snapshots: &[DocxSegmentTargetSnapshotV1],
+) -> Result<VerifiedDocxTargetCoverageV1, DocxTargetError> {
+    verify_docx_target_coverage_v1(document, set, epoch(), snapshots, limits())
+}
+
+/// prepare -> render (staged beside the destination) -> publish.
+fn write(
+    document: &DocxPreservedDocument,
+    set: &VerifiedDocxTargetSkeletonSetV1,
+    coverage: VerifiedDocxTargetCoverageV1,
+    destination: &std::path::Path,
+) -> Result<DocxExportReceiptV1, DocxTargetError> {
+    let lease = DocxExportLease::unguarded(document.package_sha256(), coverage.document_epoch());
+    let plan = prepare_docx_export_v1(&lease, set, coverage)?;
+    let staged_path = destination.with_extension("docx.staged");
+    let staged = render_docx_export_v1(document, set, &plan, &staged_path)?;
+    publish_docx_export_v1(&lease, document, set, staged, destination)
 }
 
 fn runs(skeleton: &VerifiedDocxTargetSkeletonV1) -> Vec<String> {
@@ -211,7 +252,7 @@ fn f(id: &str) -> Draft {
 fn author(
     skeleton: &VerifiedDocxTargetSkeletonV1,
     roots: Vec<Draft>,
-) -> Result<DocxCanonicalTargetStateV1, DocxTargetError> {
+) -> Result<CanonicalDocxTargetStateV1, DocxTargetError> {
     author_docx_target_v1(
         &context(skeleton),
         skeleton,
@@ -231,15 +272,11 @@ fn export(
     document: &DocxPreservedDocument,
     set: &VerifiedDocxTargetSkeletonSetV1,
     states: &[(usize, DocxTargetStateV1)],
-) -> (Vec<u8>, DocxTargetExportReceiptV1) {
-    let coverage = document
-        .verify_target_coverage_v1(set, epoch(), &snapshots(set, states), limits())
-        .unwrap();
+) -> (Vec<u8>, DocxExportReceiptV1) {
+    let verified = coverage(document, set, &snapshots(set, states)).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("out.docx");
-    let receipt = document
-        .write_target_document_v1(&output, set, &coverage)
-        .unwrap();
+    let receipt = write(document, set, verified, &output).unwrap();
     (fs::read(output).unwrap(), receipt)
 }
 
@@ -320,8 +357,8 @@ fn skeleton_is_deterministic_complete_and_source_only() {
     assert_eq!(first.units().len(), document.paragraph_manifests_v1().len());
     assert_eq!(
         first.units().len(),
-        28,
-        "22 body + header + footer + 4 footnote paragraphs"
+        35,
+        "29 body + header + footer + 4 footnote paragraphs"
     );
     for (left, right) in first.units().iter().zip(second.units()) {
         assert_eq!(left.target_skeleton_sha256, right.target_skeleton_sha256);
@@ -332,15 +369,12 @@ fn skeleton_is_deterministic_complete_and_source_only() {
         // arrangement decodes to itself.
         assert!(!unit.source_tree.is_empty() || unit.source_canonical().is_empty());
         if unit.capability == DocxTargetCapabilityV1::Editable {
-            match decode(unit, unit.source_canonical()) {
-                Ok(decoded) => assert_eq!(decoded.canonical(), unit.source_canonical()),
-                // A Run whose shell is not writable cannot spell its own
-                // source text; paragraph 19 is that case.
-                Err(DocxTargetError::InvalidContainerParent(_)) => {
-                    assert_eq!(unit.paragraph_path, paragraph_path(19));
-                }
-                Err(other) => panic!("{other:?}"),
-            }
+            let decoded = decode(unit, unit.source_canonical()).unwrap();
+            assert_eq!(decoded.canonical(), unit.source_canonical());
+            assert_eq!(
+                encode_docx_target_fragment_v1(&decoded).as_str(),
+                unit.source_canonical()
+            );
         }
         for template in &unit.text_templates {
             assert!(unit.container(&template.source_run_id).is_some());
@@ -1197,12 +1231,20 @@ fn literal_special_characters_and_whitespace_round_trip_exactly() {
     let projected = project_docx_target_v1(
         &context(skeleton),
         skeleton,
-        &DocxTargetStateV1::PresentGraph(authored.target.clone()),
+        &target_state(&DocxTargetStateV1::PresentGraph(authored.target.clone())),
         &limits(),
     )
     .unwrap();
-    assert_eq!(projected.plain_text, text);
-    assert_eq!(projected.target_graph_sha256, authored.target_graph_sha256);
+    let TargetContentProjection::DocxInline {
+        plain_text,
+        target_graph_sha256,
+        ..
+    } = projected
+    else {
+        panic!("DOCX-bound units always project inline");
+    };
+    assert_eq!(plain_text, text);
+    assert_eq!(target_graph_sha256, authored.target_graph_sha256);
     let (package, _) = export(
         &document,
         &set,
@@ -1238,26 +1280,41 @@ fn absence_and_present_empty_are_distinct_typed_states() {
     let absent = project_docx_target_v1(
         &context(skeleton),
         skeleton,
-        &DocxTargetStateV1::Absent,
+        &target_state(&DocxTargetStateV1::Absent),
         &limits(),
     )
     .unwrap();
     let empty = project_docx_target_v1(
         &context(skeleton),
         skeleton,
-        &DocxTargetStateV1::PresentEmpty,
+        &target_state(&DocxTargetStateV1::PresentEmpty),
         &limits(),
     )
     .unwrap();
-    assert!(!absent.present && absent.nodes.is_empty());
-    assert!(empty.present);
+    let TargetContentProjection::DocxInline {
+        present: absent_present,
+        nodes: absent_nodes,
+        ..
+    } = absent
+    else {
+        panic!()
+    };
+    let TargetContentProjection::DocxInline {
+        present: empty_present,
+        nodes: empty_nodes,
+        ..
+    } = empty
+    else {
+        panic!()
+    };
+    assert!(!absent_present && absent_nodes.is_empty());
+    assert!(empty_present);
     assert_eq!(
-        empty.nodes.len(),
+        empty_nodes.len(),
         3,
         "structural clear keeps every container"
     );
-    assert!(!empty
-        .nodes
+    assert!(!empty_nodes
         .iter()
         .any(|node| matches!(node, DocxTargetNodeV1::Text { .. })));
     // The typed pair rule, without any string sniffing.
@@ -1282,7 +1339,7 @@ fn absence_and_present_empty_are_distinct_typed_states() {
         project_docx_target_v1(
             &context(skeleton),
             skeleton,
-            &DocxTargetStateV1::PresentGraph("Hello".into()),
+            &target_state(&DocxTargetStateV1::PresentGraph("Hello".into())),
             &limits()
         ),
         Err(DocxTargetError::MalformedTargetGraph(_))
@@ -1490,12 +1547,13 @@ fn malformed_and_oversized_fragments_fail_before_materialization() {
     tight.max_fragment_bytes = source.len() as u64;
     assert!(decode_docx_target_fragment_v1(skeleton, source.as_bytes(), &tight).is_ok());
     let mut nodes = limits();
-    nodes.max_nodes = 7;
+    // 8 elements + 3 text nodes.
+    nodes.max_nodes = 10;
     assert_eq!(
         decode_docx_target_fragment_v1(skeleton, source.as_bytes(), &nodes).unwrap_err(),
         DocxTargetError::TargetLimitExceeded("nodes")
     );
-    nodes.max_nodes = 8;
+    nodes.max_nodes = 11;
     assert!(decode_docx_target_fragment_v1(skeleton, source.as_bytes(), &nodes).is_ok());
     let mut depth = limits();
     depth.max_depth = 2;
@@ -1547,8 +1605,13 @@ fn stale_identity_and_wrong_witnesses_are_rejected() {
     let mut stale = context(skeleton);
     stale.target_skeleton_sha256 = "00".repeat(32);
     assert_eq!(
-        project_docx_target_v1(&stale, skeleton, &DocxTargetStateV1::Absent, &limits())
-            .unwrap_err(),
+        project_docx_target_v1(
+            &stale,
+            skeleton,
+            &target_state(&DocxTargetStateV1::Absent),
+            &limits()
+        )
+        .unwrap_err(),
         DocxTargetError::StaleTargetSkeleton
     );
     let mut stale = context(skeleton);
@@ -1567,47 +1630,51 @@ fn stale_identity_and_wrong_witnesses_are_rejected() {
     let mut snaps = snapshots(&set, &[]);
     snaps[0].source_graph_sha256 = "00".repeat(32);
     assert_eq!(
-        document
-            .verify_target_coverage_v1(&set, epoch(), &snaps, limits())
-            .unwrap_err(),
+        coverage(&document, &set, &snaps).unwrap_err(),
         DocxTargetError::StaleSourceGraph
     );
     let mut snaps = snapshots(&set, &[]);
     snaps[0].target_skeleton_sha256 = "00".repeat(32);
     assert_eq!(
-        document
-            .verify_target_coverage_v1(&set, epoch(), &snaps, limits())
-            .unwrap_err(),
+        coverage(&document, &set, &snaps).unwrap_err(),
         DocxTargetError::StaleTargetSkeleton
     );
     assert_eq!(
-        document
-            .verify_target_coverage_v1(&set, Uuid::nil(), &snapshots(&set, &[]), limits())
-            .unwrap_err(),
+        verify_docx_target_coverage_v1(
+            &document,
+            &set,
+            Uuid::nil(),
+            &snapshots(&set, &[]),
+            limits()
+        )
+        .unwrap_err(),
         DocxTargetError::StaleDocumentEpoch
     );
     let other =
         DocxPreservedDocument::parse(SOURCE_GRAPH_FIXTURE, DocxArchiveLimits::default()).unwrap();
     assert_eq!(
-        other
-            .verify_target_coverage_v1(&set, epoch(), &snapshots(&set, &[]), limits())
-            .unwrap_err(),
+        coverage(&other, &set, &snapshots(&set, &[])).unwrap_err(),
         DocxTargetError::WrongFile
     );
     // Digest witnesses bind epoch and segment identity.
-    let coverage = document
-        .verify_target_coverage_v1(&set, epoch(), &snapshots(&set, &[]), limits())
-        .unwrap();
-    let other_epoch = document
-        .verify_target_coverage_v1(&set, Uuid::from_u128(9), &snapshots(&set, &[]), limits())
-        .unwrap();
+    let coverage = coverage(&document, &set, &snapshots(&set, &[])).unwrap();
+    let other_epoch = verify_docx_target_coverage_v1(
+        &document,
+        &set,
+        Uuid::from_u128(9),
+        &snapshots(&set, &[]),
+        limits(),
+    )
+    .unwrap();
     let directory = tempfile::tempdir().unwrap();
-    let a = document
-        .write_target_document_v1(&directory.path().join("a.docx"), &set, &coverage)
-        .unwrap();
-    let b = document
-        .write_target_document_v1(&directory.path().join("b.docx"), &set, &other_epoch)
-        .unwrap();
+    let a = write(&document, &set, coverage, &directory.path().join("a.docx")).unwrap();
+    let b = write(
+        &document,
+        &set,
+        other_epoch,
+        &directory.path().join("b.docx"),
+    )
+    .unwrap();
     assert_ne!(
         a.witnesses[0].target_graph_sha256,
         b.witnesses[0].target_graph_sha256
@@ -1620,38 +1687,49 @@ fn full_file_coverage_requires_every_unit_exactly_once() {
     let document = parsed();
     let set = document.target_skeletons_v1().unwrap();
     let complete = snapshots(&set, &[]);
-    assert!(document
-        .verify_target_coverage_v1(&set, epoch(), &complete, limits())
-        .is_ok());
+    assert!(coverage(&document, &set, &complete).is_ok());
     let mut missing = complete.clone();
     missing.pop();
     assert!(matches!(
-        document.verify_target_coverage_v1(&set, epoch(), &missing, limits()),
+        coverage(&document, &set, &missing),
         Err(DocxTargetError::TargetCoverageMismatch(_))
     ));
     let mut duplicate = complete.clone();
     duplicate[1] = duplicate[0].clone();
     assert!(matches!(
-        document.verify_target_coverage_v1(&set, epoch(), &duplicate, limits()),
+        coverage(&document, &set, &duplicate),
         Err(DocxTargetError::TargetCoverageMismatch(_))
     ));
     let mut extra = complete.clone();
     extra.push(complete[0].clone());
     assert!(matches!(
-        document.verify_target_coverage_v1(&set, epoch(), &extra, limits()),
+        coverage(&document, &set, &extra),
         Err(DocxTargetError::TargetCoverageMismatch(_))
     ));
     let mut same_segment = complete.clone();
     same_segment[1].segment_id = same_segment[0].segment_id;
     assert!(matches!(
-        document.verify_target_coverage_v1(&set, epoch(), &same_segment, limits()),
+        coverage(&document, &set, &same_segment),
         Err(DocxTargetError::TargetCoverageMismatch(_))
     ));
     // A malformed present unit fails the whole file before any write.
-    let mut malformed = complete.clone();
-    malformed[0].state = DocxTargetStateV1::PresentGraph("<c id=\"1\">".into());
+    let mut shifted = complete.clone();
+    shifted[1].segment_index = 5;
     assert!(matches!(
-        document.verify_target_coverage_v1(&set, epoch(), &malformed, limits()),
+        coverage(&document, &set, &shifted),
+        Err(DocxTargetError::TargetCoverageMismatch(_))
+    ));
+    let mut absent_with_bytes = complete.clone();
+    absent_with_bytes[0].target = "<c id=\"1\"></c>".into();
+    assert!(matches!(
+        coverage(&document, &set, &absent_with_bytes),
+        Err(DocxTargetError::MalformedTargetGraph(_))
+    ));
+    let mut malformed = complete.clone();
+    malformed[0].target = "<c id=\"1\">".into();
+    malformed[0].target_present = true;
+    assert!(matches!(
+        coverage(&document, &set, &malformed),
         Err(DocxTargetError::MalformedTargetGraph(_))
     ));
     // Edits in header, footer and footnote parts are delivered together.
@@ -1668,17 +1746,14 @@ fn full_file_coverage_requires_every_unit_exactly_once() {
     let mut states = complete.clone();
     for snapshot in &mut states {
         if snapshot.part_uri == "word/footer1.xml" {
-            snapshot.state = DocxTargetStateV1::PresentGraph(footer_text.target.clone());
+            snapshot.target = footer_text.target.clone();
+            snapshot.target_present = true;
         }
     }
-    let coverage = document
-        .verify_target_coverage_v1(&set, epoch(), &states, limits())
-        .unwrap();
+    let verified = coverage(&document, &set, &states).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("footer.docx");
-    let receipt = document
-        .write_target_document_v1(&output, &set, &coverage)
-        .unwrap();
+    let receipt = write(&document, &set, verified, &output).unwrap();
     assert_eq!(receipt.changed_paragraph_count, 1);
     let package = fs::read(output).unwrap();
     assert!(member(&package, "word/footer1.xml").contains("<w:t>フッター</w:t>"));
@@ -1692,43 +1767,68 @@ fn full_file_coverage_requires_every_unit_exactly_once() {
 fn failed_writes_leave_an_existing_destination_untouched() {
     let document = parsed();
     let set = document.target_skeletons_v1().unwrap();
-    let coverage = document
-        .verify_target_coverage_v1(&set, epoch(), &snapshots(&set, &[]), limits())
-        .unwrap();
+    let verified = coverage(&document, &set, &snapshots(&set, &[])).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("sentinel.docx");
     fs::write(&output, b"SENTINEL").unwrap();
-    // Coverage from another package.
+    // A lease for another package or epoch never yields a plan.
     let other =
         DocxPreservedDocument::parse(SOURCE_GRAPH_FIXTURE, DocxArchiveLimits::default()).unwrap();
     let other_set = other.target_skeletons_v1().unwrap();
+    let wrong_lease = DocxExportLease::unguarded(other.package_sha256(), epoch());
     assert_eq!(
-        document
-            .write_target_document_v1(&output, &other_set, &coverage)
-            .unwrap_err(),
+        prepare_docx_export_v1(&wrong_lease, &set, verified.clone()).unwrap_err(),
         DocxTargetError::WrongFile
     );
+    let stale_lease = DocxExportLease::unguarded(document.package_sha256(), Uuid::from_u128(2));
     assert_eq!(
-        other
-            .write_target_document_v1(&output, &set, &coverage)
-            .unwrap_err(),
+        prepare_docx_export_v1(&stale_lease, &set, verified.clone()).unwrap_err(),
+        DocxTargetError::StaleDocumentEpoch
+    );
+    let lease = DocxExportLease::unguarded(document.package_sha256(), epoch());
+    assert_eq!(
+        prepare_docx_export_v1(&lease, &other_set, verified.clone()).unwrap_err(),
         DocxTargetError::WrongFile
     );
-    assert_eq!(fs::read(&output).unwrap(), b"SENTINEL");
-    // A destination whose parent cannot be written is an I/O failure that
+    let plan = prepare_docx_export_v1(&lease, &set, verified.clone()).unwrap();
+    // Rendering against another document or into an unwritable place
     // publishes nothing.
-    let missing_parent = directory.path().join("missing").join("out.docx");
+    let staged_path = directory.path().join("staged.docx");
+    assert_eq!(
+        render_docx_export_v1(&other, &set, &plan, &staged_path).unwrap_err(),
+        DocxTargetError::WrongFile
+    );
+    assert!(!staged_path.exists());
+    let missing_parent = directory.path().join("missing").join("staged.docx");
     assert!(matches!(
-        document.write_target_document_v1(&missing_parent, &set, &coverage),
+        render_docx_export_v1(&document, &set, &plan, &missing_parent),
         Err(DocxTargetError::Io(_))
     ));
-    assert!(!missing_parent.exists());
     assert_eq!(fs::read(&output).unwrap(), b"SENTINEL");
-    // A successful write replaces the sentinel atomically.
-    document
-        .write_target_document_v1(&output, &set, &coverage)
-        .unwrap();
+    // A staged file altered after rendering, or a lease that no longer
+    // matches, is refused before the destination is touched.
+    let staged = render_docx_export_v1(&document, &set, &plan, &staged_path).unwrap();
+    fs::write(&staged_path, b"TAMPERED").unwrap();
+    assert!(matches!(
+        publish_docx_export_v1(&lease, &document, &set, staged.clone(), &output),
+        Err(DocxTargetError::OutputValidationFailed(_))
+    ));
+    assert_eq!(fs::read(&output).unwrap(), b"SENTINEL");
+    let staged = render_docx_export_v1(&document, &set, &plan, &staged_path).unwrap();
+    assert_eq!(
+        publish_docx_export_v1(&stale_lease, &document, &set, staged.clone(), &output).unwrap_err(),
+        DocxTargetError::StaleDocumentEpoch
+    );
+    assert_eq!(
+        publish_docx_export_v1(&lease, &other, &set, staged.clone(), &output).unwrap_err(),
+        DocxTargetError::WrongFile
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"SENTINEL");
+    // A successful publish replaces the sentinel atomically.
+    let receipt = publish_docx_export_v1(&lease, &document, &set, staged, &output).unwrap();
+    assert!(!receipt.changed);
     assert_eq!(fs::read(&output).unwrap(), FIXTURE);
+    assert!(!staged_path.exists());
 }
 
 #[test]
@@ -1756,16 +1856,16 @@ fn locked_visible_opaque_rejects_every_present_state() {
         DocxTargetStateV1::PresentGraph(skeleton.source_canonical().into()),
     ] {
         assert!(matches!(
-            project_docx_target_v1(&context(skeleton), skeleton, &state, &limits()),
+            project_docx_target_v1(
+                &context(skeleton),
+                skeleton,
+                &target_state(&state),
+                &limits()
+            ),
             Err(DocxTargetError::UnsupportedVisibleOpaque(_))
         ));
         assert!(matches!(
-            document.verify_target_coverage_v1(
-                &set,
-                epoch(),
-                &snapshots(&set, &[(7, state)]),
-                limits()
-            ),
+            coverage(&document, &set, &snapshots(&set, &[(7, state)])),
             Err(DocxTargetError::UnsupportedVisibleOpaque(_))
         ));
     }
@@ -1822,7 +1922,7 @@ fn fixed_semantic_container_keeps_parent_while_children_reorder() {
     let authored = author(
         skeleton,
         vec![
-            c(&post, vec![t(skeleton, &post, "後")]),
+            c(&pre, vec![t(skeleton, &pre, "前")]),
             c(
                 &sdt.container_id,
                 vec![
@@ -1830,10 +1930,33 @@ fn fixed_semantic_container_keeps_parent_while_children_reorder() {
                     c(&s1, vec![t(skeleton, &s1, "一")]),
                 ],
             ),
-            c(&pre, vec![t(skeleton, &pre, "前")]),
+            c(&post, vec![t(skeleton, &post, "後")]),
         ],
     )
     .unwrap();
+    // The container keeps its position: no Run may cross it.
+    for roots in [
+        vec![
+            c(&post, vec![]),
+            c(&sdt.container_id, vec![c(&s1, vec![]), c(&s2, vec![])]),
+            c(&pre, vec![]),
+        ],
+        vec![
+            c(&pre, vec![]),
+            c(&post, vec![]),
+            c(&sdt.container_id, vec![c(&s1, vec![]), c(&s2, vec![])]),
+        ],
+        vec![
+            c(&sdt.container_id, vec![c(&s1, vec![]), c(&s2, vec![])]),
+            c(&pre, vec![]),
+            c(&post, vec![]),
+        ],
+    ] {
+        assert!(matches!(
+            author(skeleton, roots),
+            Err(DocxTargetError::UnsupportedMovement(_))
+        ));
+    }
     let (package, _) = export(
         &document,
         &set,
@@ -1908,59 +2031,204 @@ fn fixed_semantic_container_keeps_parent_while_children_reorder() {
 }
 
 #[test]
-fn incompatible_text_shells_lock_only_their_run() {
+fn unwritable_text_shells_lock_the_unit_and_never_lose_source_text() {
     let document = parsed();
     let set = document.target_skeletons_v1().unwrap();
     let skeleton = unit(&set, 19);
-    assert_eq!(skeleton.capability, DocxTargetCapabilityV1::Editable);
-    let [locked, free] = <[String; 2]>::try_from(runs(skeleton)).unwrap();
-    assert_eq!(skeleton.text_intervals.len(), 2);
-    let writable = skeleton.writable_text_intervals();
-    assert_eq!(writable.len(), 1);
-    assert_eq!(writable[0].source_run_id, free);
-    let authored = author_docx_plain_target_v1(
-        &context(skeleton),
-        skeleton,
-        "自由",
-        DocxPlainTextPlacementV1::OnlyWritableTextInterval,
-    )
-    .unwrap();
+    // The foreign attribute on the first `w:t` locks the whole unit rather
+    // than letting present-empty or an edit delete "locked shell".
     assert_eq!(
-        authored.target,
-        "<c id=\"1\"></c><c id=\"2\"><t>自由</t></c>"
+        skeleton.capability,
+        DocxTargetCapabilityV1::InvalidFixedOccurrenceTopology {
+            canonical_code: diagnostic::UNWRITABLE_TEXT_SHELL.into()
+        }
     );
-    assert!(matches!(
-        decode(skeleton, "<c id=\"1\"><t>x</t></c><c id=\"2\"></c>"),
-        Err(DocxTargetError::InvalidContainerParent(_))
-    ));
+    assert_eq!(skeleton.text_intervals.len(), 2);
+    assert!(skeleton.writable_text_intervals().is_empty());
+    for intent in [
+        DocxTargetIntentV1::Clear,
+        DocxTargetIntentV1::Graph(DocxTargetGraphDraftV1 {
+            roots: nodes_to_draft(skeleton.source_nodes()),
+        }),
+    ] {
+        assert_eq!(
+            author_docx_target_v1(&context(skeleton), skeleton, intent).unwrap_err(),
+            DocxTargetError::UnsupportedFixedOccurrenceTopology(
+                diagnostic::UNWRITABLE_TEXT_SHELL.into()
+            )
+        );
+    }
     assert_eq!(
         author_docx_plain_target_v1(
             &context(skeleton),
             skeleton,
-            "x",
-            DocxPlainTextPlacementV1::ExactTextInterval {
-                interval_id: interval_id(skeleton, &locked, None, None)
-            },
+            "自由",
+            DocxPlainTextPlacementV1::OnlyWritableTextInterval,
         )
         .unwrap_err(),
-        DocxTargetError::AmbiguousTextPlacement
+        DocxTargetError::UnsupportedFixedOccurrenceTopology(
+            diagnostic::UNWRITABLE_TEXT_SHELL.into()
+        )
     );
+    for state in [
+        DocxTargetStateV1::PresentEmpty,
+        DocxTargetStateV1::PresentGraph("<c id=\"1\"></c><c id=\"2\"><t>自由</t></c>".into()),
+    ] {
+        assert!(matches!(
+            coverage(&document, &set, &snapshots(&set, &[(19, state)])),
+            Err(DocxTargetError::UnsupportedFixedOccurrenceTopology(_))
+        ));
+    }
+    // Absence keeps the package, and therefore the text, byte-exact.
+    let (package, receipt) = export(&document, &set, &[(19, DocxTargetStateV1::Absent)]);
+    assert_eq!(package, FIXTURE);
+    assert!(!receipt.changed);
+    assert!(member(&package, "word/document.xml").contains("locked shell"));
     // Runs with several compatible shells stay writable and render through
     // exactly one shell per chunk.
     let multi = unit(&set, 18);
+    assert_eq!(multi.capability, DocxTargetCapabilityV1::Editable);
     assert_eq!(multi.writable_text_intervals().len(), 1);
+}
+
+#[test]
+fn field_instructions_with_language_text_lock_and_text_free_fields_do_not() {
+    let document = parsed();
+    let set = document.target_skeletons_v1().unwrap();
+    for index in [24, 25, 26, 27, 28] {
+        let skeleton = unit(&set, index);
+        let DocxTargetCapabilityV1::LockedVisibleOpaque { codes } = &skeleton.capability else {
+            panic!("paragraph {index}: {:?}", skeleton.capability);
+        };
+        assert_eq!(codes[0].1, DocxOpaqueKindV1::Field, "paragraph {index}");
+        assert!(matches!(
+            author_docx_target_v1(&context(skeleton), skeleton, DocxTargetIntentV1::Clear),
+            Err(DocxTargetError::UnsupportedVisibleOpaque(_))
+        ));
+    }
+    for index in [5, 21] {
+        assert_eq!(
+            unit(&set, index).capability,
+            DocxTargetCapabilityV1::Editable
+        );
+    }
+    use super::skeleton::field_instruction_is_text_free as text_free;
+    for instruction in [
+        " PAGE ",
+        "PAGE \\* MERGEFORMAT",
+        " DATE \\@ \"d MMMM yyyy\" ",
+        " REF _Ref1 \\h ",
+        "= SUM(ABOVE)",
+        "toc \\o",
+    ] {
+        assert!(text_free(instruction), "{instruction}");
+    }
+    for instruction in [
+        "",
+        "   ",
+        " QUOTE \"x\" ",
+        " TC \"x\" ",
+        " XE \"x\" ",
+        " HYPERLINK \"u\" \\o \"tip\" ",
+        " ASK name \"prompt\" ",
+        " FILLIN \"p\" ",
+        " MACROBUTTON Name Display ",
+        " UNKNOWNFIELD ",
+    ] {
+        assert!(!text_free(instruction), "{instruction}");
+    }
+    let (package, _) = export(&document, &set, &[]);
+    assert_eq!(package, FIXTURE);
+}
+
+#[test]
+fn text_shell_prefix_is_a_run_dependency_closed_at_the_destination() {
+    let document = parsed();
+    let set = document.target_skeletons_v1().unwrap();
+    let skeleton = unit(&set, 22);
+    assert_eq!(skeleton.capability, DocxTargetCapabilityV1::Editable);
+    let hyperlink = &hyperlinks(skeleton)[0];
+    let [inside, shell_run] = <[String; 2]>::try_from(runs(skeleton)).unwrap();
+    assert!(skeleton
+        .container(&shell_run)
+        .unwrap()
+        .namespace_dependencies
+        .contains(&DocxNamespaceDependencyV1 {
+            prefix: DocxNamespacePrefixV1::Named("w2".into()),
+            namespace_uri: W.into(),
+            use_site: DocxNamespaceUseV1::ElementName,
+        }));
+    // Moving the Run under the hyperlink that shadows `w2` is closed by a
+    // proven-safe local redeclaration on the Run; the shell keeps its
+    // WordprocessingML expanded name in the output.
+    let authored = author(
+        skeleton,
+        vec![c(
+            hyperlink,
+            vec![
+                c(&inside, vec![t(skeleton, &inside, "内")]),
+                c(&shell_run, vec![t(skeleton, &shell_run, "殻")]),
+            ],
+        )],
+    )
+    .unwrap();
+    let decoded = decode(skeleton, &authored.target).unwrap();
+    let patches = namespace_closure_patches(skeleton, decoded.nodes()).unwrap();
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0].wrapper_source_id, shell_run);
+    assert_eq!(
+        patches[0].ordered_declarations,
+        [(Some("w2".to_string()), W.to_string())]
+    );
     let (package, _) = export(
         &document,
         &set,
-        &[(19, DocxTargetStateV1::PresentGraph(authored.target))],
+        &[(22, DocxTargetStateV1::PresentGraph(authored.target))],
     );
-    let observed = observe(&member(&package, "word/document.xml"), 19);
+    let part = member(&package, "word/document.xml");
+    assert!(part.contains("<w:r xmlns:w2=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w2:t>殻</w2:t></w:r>"));
+    let observed = observe(&part, 22);
     let texts: Vec<_> = observed
         .iter()
         .filter(|(name, _, _)| name.ends_with("}t"))
+        .map(|(name, _, text)| (name.clone(), text.clone().unwrap()))
         .collect();
-    assert_eq!(texts.len(), 1);
-    assert_eq!(texts[0].2.as_deref(), Some("自由"));
+    assert_eq!(
+        texts,
+        [
+            (format!("{{{W}}}t"), "内".to_string()),
+            (format!("{{{W}}}t"), "殻".to_string())
+        ]
+    );
+    let reopened = DocxPreservedDocument::parse(&package, DocxArchiveLimits::default()).unwrap();
+    assert!(reopened
+        .spans()
+        .iter()
+        .any(|span| span.source == "殻" && span.relationship_id.as_deref() == Some("rIdLink")));
+}
+
+#[test]
+fn anchor_only_hyperlinks_are_locked() {
+    let document = parsed();
+    let set = document.target_skeletons_v1().unwrap();
+    let skeleton = unit(&set, 23);
+    assert_eq!(
+        skeleton.capability,
+        DocxTargetCapabilityV1::InvalidFixedOccurrenceTopology {
+            canonical_code: diagnostic::HYPERLINK_WITHOUT_RELATIONSHIP.into()
+        }
+    );
+    assert!(skeleton
+        .container(&hyperlinks(skeleton)[0])
+        .unwrap()
+        .relationship_id
+        .is_none());
+    assert!(matches!(
+        author_docx_target_v1(&context(skeleton), skeleton, DocxTargetIntentV1::Clear),
+        Err(DocxTargetError::UnsupportedFixedOccurrenceTopology(_))
+    ));
+    let (package, _) = export(&document, &set, &[(23, DocxTargetStateV1::Absent)]);
+    assert_eq!(package, FIXTURE);
 }
 
 #[test]
@@ -1989,9 +2257,43 @@ fn skeleton_transcript_uses_frozen_framing_not_rust_discriminants() {
     let document = parsed();
     let set = document.target_skeletons_v1().unwrap();
     let skeleton = unit(&set, 4);
-    // Recompute the transcript digest independently of the builder.
-    let recomputed = super::skeleton::target_skeleton_digest(skeleton).unwrap();
-    assert_eq!(recomputed, skeleton.target_skeleton_sha256);
+    // The footer unit's transcript is frozen by an independent Python
+    // oracle from literal inputs; the engine must reproduce every ID and
+    // the digest exactly.
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/docx-target-graph/skeleton-transcript-v1.json"
+    ))
+    .unwrap();
+    let footer = set
+        .unit(
+            case["part_uri"].as_str().unwrap(),
+            case["paragraph_path"].as_str().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        document.package_sha256(),
+        case["package_sha256"].as_str().unwrap()
+    );
+    assert_eq!(
+        footer.source_graph_sha256,
+        case["source_graph_sha256"].as_str().unwrap()
+    );
+    assert_eq!(
+        footer.containers[0].container_id,
+        case["container_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        footer.containers[0].movement_zone_id,
+        case["movement_zone_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        footer.text_intervals[0].interval_id,
+        case["interval_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        footer.target_skeleton_sha256,
+        case["expected_target_skeleton_sha256"].as_str().unwrap()
+    );
     // The digest changes when any catalog field changes.
     let mut altered = skeleton.clone();
     altered.fixed_occurrences[0].source_left_neighbor_id = Some("x".into());

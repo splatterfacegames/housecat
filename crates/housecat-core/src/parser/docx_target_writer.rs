@@ -10,8 +10,7 @@ use roxmltree::Node;
 use zip::{ZipArchive, ZipWriter};
 
 use super::super::{
-    escape_xml_text, invalid, needs_xml_space_preserve, publish_atomically, sha256,
-    DocxParagraphItemV1, DocxPreservedDocument,
+    escape_xml_text, needs_xml_space_preserve, sha256, DocxParagraphItemV1, DocxPreservedDocument,
 };
 use super::codec::{
     carrier_closure, clear_graph, container_closure, decode_docx_target_fragment_v1,
@@ -24,7 +23,7 @@ pub(super) fn verify_target_coverage(
     document: &DocxPreservedDocument,
     skeletons: &VerifiedDocxTargetSkeletonSetV1,
     document_epoch: Uuid,
-    snapshots: &[DocxTargetUnitSnapshotV1],
+    snapshots: &[DocxSegmentTargetSnapshotV1],
     limits: DocxTargetCodecLimitsV1,
 ) -> Result<VerifiedDocxTargetCoverageV1, DocxTargetError> {
     if skeletons.package_sha256 != document.package_sha256 {
@@ -66,13 +65,20 @@ pub(super) fn verify_target_coverage(
                 "duplicate segment identity".into(),
             ));
         }
+        if snapshot.segment_index != index {
+            return Err(DocxTargetError::TargetCoverageMismatch(format!(
+                "segment index {} does not match unit ordinal {index}",
+                snapshot.segment_index
+            )));
+        }
         if snapshot.source_graph_sha256 != skeleton.source_graph_sha256 {
             return Err(DocxTargetError::StaleSourceGraph);
         }
         if snapshot.target_skeleton_sha256 != skeleton.target_skeleton_sha256 {
             return Err(DocxTargetError::StaleTargetSkeleton);
         }
-        let graph = match &snapshot.state {
+        let state = DocxTargetStateV1::from_pair(&snapshot.target, snapshot.target_present)?;
+        let graph = match &state {
             DocxTargetStateV1::Absent => None,
             DocxTargetStateV1::PresentEmpty => {
                 require_editable(skeleton)?;
@@ -84,7 +90,7 @@ pub(super) fn verify_target_coverage(
                 &limits,
             )?),
         };
-        let canonical = match &snapshot.state {
+        let canonical = match &state {
             DocxTargetStateV1::PresentGraph(fragment) => fragment.as_str(),
             _ => "",
         };
@@ -93,14 +99,14 @@ pub(super) fn verify_target_coverage(
             snapshot.segment_id,
             &skeleton.source_graph_sha256,
             &skeleton.target_skeleton_sha256,
-            snapshot.state.present(),
+            state.present(),
             canonical,
         )?;
         verified.push(VerifiedTargetUnit {
             skeleton_index: index,
             segment_id: snapshot.segment_id,
             segment_revision: snapshot.segment_revision,
-            state: snapshot.state.clone(),
+            state,
             graph,
             target_graph_sha256,
         });
@@ -138,41 +144,39 @@ fn changed_units<'a>(
     Ok(out)
 }
 
-pub(super) fn write_target_document(
-    document: &DocxPreservedDocument,
-    destination: &Path,
+pub(super) fn prepare_export(
+    lease: &DocxExportLease,
     skeletons: &VerifiedDocxTargetSkeletonSetV1,
-    coverage: &VerifiedDocxTargetCoverageV1,
-) -> Result<DocxTargetExportReceiptV1, DocxTargetError> {
-    if skeletons.package_sha256 != document.package_sha256
-        || coverage.package_sha256 != document.package_sha256
+    coverage: VerifiedDocxTargetCoverageV1,
+) -> Result<VerifiedDocxWritePlanV1, DocxTargetError> {
+    if lease.package_sha256 != coverage.package_sha256
+        || skeletons.package_sha256 != coverage.package_sha256
     {
         return Err(DocxTargetError::WrongFile);
+    }
+    if lease.document_epoch != coverage.document_epoch {
+        return Err(DocxTargetError::StaleDocumentEpoch);
     }
     if coverage.units.len() != skeletons.units.len() {
         return Err(DocxTargetError::TargetCoverageMismatch(
             "DOCX target write witnesses do not match".into(),
         ));
     }
-    let changed = changed_units(skeletons, coverage)?;
-    let bytes = if changed.is_empty() {
-        document.original_package.clone()
-    } else {
-        render_package(document, &changed)?
-    };
-    validate_target_output(document, &changed, &bytes)?;
-    publish_atomically(destination, &bytes, |reopened| {
-        validate_target_output(document, &changed, reopened)
-            .map_err(|error| invalid(error.to_string()))
-    })
-    .map_err(|error| DocxTargetError::Io(error.to_string()))?;
-    Ok(DocxTargetExportReceiptV1 {
+    let changed = changed_units(skeletons, &coverage)?
+        .into_iter()
+        .map(|(skeleton, graph)| {
+            let index = skeletons
+                .units
+                .iter()
+                .position(|unit| std::ptr::eq(unit, skeleton))
+                .expect("changed unit comes from this skeleton set");
+            (index, graph.clone())
+        })
+        .collect();
+    Ok(VerifiedDocxWritePlanV1 {
+        package_sha256: coverage.package_sha256.clone(),
         document_epoch: coverage.document_epoch,
-        source_package_sha256: document.package_sha256.clone(),
-        output_package_sha256: sha256(&bytes),
-        byte_length: bytes.len() as u64,
-        changed_paragraph_count: changed.len(),
-        changed: !changed.is_empty(),
+        changed,
         witnesses: coverage
             .units
             .iter()
@@ -182,6 +186,118 @@ pub(super) fn write_target_document(
                 target_graph_sha256: unit.target_graph_sha256.clone(),
             })
             .collect(),
+    })
+}
+
+fn plan_units<'a>(
+    skeletons: &'a VerifiedDocxTargetSkeletonSetV1,
+    plan: &'a VerifiedDocxWritePlanV1,
+) -> Result<
+    Vec<(
+        &'a VerifiedDocxTargetSkeletonV1,
+        &'a VerifiedDocxTargetGraphV1,
+    )>,
+    DocxTargetError,
+> {
+    plan.changed
+        .iter()
+        .map(|(index, graph)| {
+            skeletons
+                .units
+                .get(*index)
+                .map(|skeleton| (skeleton, graph))
+                .ok_or_else(|| {
+                    DocxTargetError::TargetCoverageMismatch(
+                        "write plan skeleton index is invalid".into(),
+                    )
+                })
+        })
+        .collect()
+}
+
+pub(super) fn render_export(
+    document: &DocxPreservedDocument,
+    skeletons: &VerifiedDocxTargetSkeletonSetV1,
+    plan: &VerifiedDocxWritePlanV1,
+    staged_destination: &Path,
+) -> Result<DocxStagedOutputV1, DocxTargetError> {
+    if plan.package_sha256 != document.package_sha256
+        || skeletons.package_sha256 != document.package_sha256
+    {
+        return Err(DocxTargetError::WrongFile);
+    }
+    let changed = plan_units(skeletons, plan)?;
+    let bytes = if changed.is_empty() {
+        document.original_package.clone()
+    } else {
+        render_package(document, &changed)?
+    };
+    validate_target_output(document, &changed, &bytes)?;
+    let mut staged = std::fs::File::create(staged_destination)?;
+    staged.write_all(&bytes)?;
+    staged.flush()?;
+    staged.sync_all()?;
+    drop(staged);
+    let reopened = std::fs::read(staged_destination)?;
+    if reopened != bytes {
+        return Err(DocxTargetError::OutputValidationFailed(
+            "staged bytes differ from rendered bytes".into(),
+        ));
+    }
+    validate_target_output(document, &changed, &reopened)?;
+    Ok(DocxStagedOutputV1 {
+        package_sha256: plan.package_sha256.clone(),
+        document_epoch: plan.document_epoch,
+        staged_path: staged_destination.to_path_buf(),
+        output_package_sha256: sha256(&bytes),
+        byte_length: bytes.len() as u64,
+        changed_paragraph_count: changed.len(),
+        witnesses: plan.witnesses.clone(),
+    })
+}
+
+pub(super) fn publish_export(
+    lease: &DocxExportLease,
+    document: &DocxPreservedDocument,
+    skeletons: &VerifiedDocxTargetSkeletonSetV1,
+    staged: DocxStagedOutputV1,
+    destination: &Path,
+) -> Result<DocxExportReceiptV1, DocxTargetError> {
+    if lease.package_sha256 != staged.package_sha256
+        || staged.package_sha256 != document.package_sha256
+        || skeletons.package_sha256 != document.package_sha256
+    {
+        return Err(DocxTargetError::WrongFile);
+    }
+    if lease.document_epoch != staged.document_epoch {
+        return Err(DocxTargetError::StaleDocumentEpoch);
+    }
+    let bytes = std::fs::read(&staged.staged_path)?;
+    if sha256(&bytes) != staged.output_package_sha256 {
+        return Err(DocxTargetError::OutputValidationFailed(
+            "staged package changed after rendering".into(),
+        ));
+    }
+    if staged.changed_paragraph_count == 0 {
+        if bytes != document.original_package {
+            return Err(DocxTargetError::OutputValidationFailed(
+                "no-op export changed package bytes".into(),
+            ));
+        }
+    } else if DocxPreservedDocument::parse(&bytes, document.limits).is_err() {
+        return Err(DocxTargetError::OutputValidationFailed(
+            "staged package does not reopen".into(),
+        ));
+    }
+    std::fs::rename(&staged.staged_path, destination)?;
+    Ok(DocxExportReceiptV1 {
+        document_epoch: staged.document_epoch,
+        source_package_sha256: document.package_sha256.clone(),
+        output_package_sha256: staged.output_package_sha256,
+        byte_length: staged.byte_length,
+        changed_paragraph_count: staged.changed_paragraph_count,
+        changed: staged.changed_paragraph_count > 0,
+        witnesses: staged.witnesses,
     })
 }
 

@@ -69,10 +69,7 @@ fn canonical_escape(value: &str) -> Result<String, DocxTargetError> {
     Ok(out)
 }
 
-fn index_of<T>(
-    items: &[T],
-    predicate: impl FnMut(&T) -> bool,
-) -> Result<usize, DocxTargetError> {
+fn index_of<T>(items: &[T], predicate: impl FnMut(&T) -> bool) -> Result<usize, DocxTargetError> {
     items
         .iter()
         .position(predicate)
@@ -140,8 +137,10 @@ fn encode(
 }
 
 /// The canonical fragment of a verified graph.
-pub fn encode_docx_target_fragment_v1(graph: &VerifiedDocxTargetGraphV1) -> &str {
-    graph.canonical()
+pub fn encode_docx_target_fragment_v1(
+    graph: &VerifiedDocxTargetGraphV1,
+) -> CanonicalDocxTargetFragmentV1 {
+    CanonicalDocxTargetFragmentV1(graph.canonical().to_owned())
 }
 
 pub(super) fn collect_plain_text(nodes: &[DocxTargetNodeV1]) -> String {
@@ -220,6 +219,14 @@ fn preflight_fragment(
                 })?;
             }
             Event::Text(value) => {
+                // Text nodes are tree nodes too; the tree budget below is the
+                // preserved-engine budget, so count them here.
+                nodes = nodes
+                    .checked_add(1)
+                    .ok_or(DocxTargetError::TargetLimitExceeded("nodes"))?;
+                if nodes > limits.max_nodes.saturating_add(1) {
+                    return Err(DocxTargetError::TargetLimitExceeded("nodes"));
+                }
                 let unescaped = value
                     .unescape()
                     .map_err(|error| DocxTargetError::MalformedTargetGraph(error.to_string()))?;
@@ -259,10 +266,10 @@ pub fn decode_docx_target_fragment_v1(
     let wrapped = wrap(text);
     let options = ParsingOptions {
         allow_dtd: false,
-        // roxmltree counts the document node, the synthetic root and text
-        // nodes; the streaming preflight already bounded elements and text.
-        nodes_limit: u32::try_from(limits.max_nodes.saturating_mul(2).saturating_add(2))
-            .unwrap_or(u32::MAX),
+        // The preflight counted elements and text nodes against
+        // `max_nodes`; roxmltree adds the document node and the synthetic
+        // root, so this equals the preserved-engine tree budget.
+        nodes_limit: u32::try_from(limits.max_nodes.saturating_add(2)).unwrap_or(u32::MAX),
         entity_resolver: None,
     };
     let document = Document::parse_with_options(&wrapped, options)
@@ -441,8 +448,9 @@ struct GraphInventory {
     fixed: HashMap<String, usize>,
     /// Pre-order sequence of every boundary node.
     boundary_sequence: Vec<DocxTargetBoundaryIdV1>,
-    /// Fixed semantic containers per zone, in order.
-    fixed_semantic_order: HashMap<String, Vec<String>>,
+    /// Number of fixed semantic containers preceding each movable node in
+    /// its effective sibling list; a movable node may not cross one.
+    partitions: HashMap<String, usize>,
 }
 
 fn bump(map: &mut HashMap<String, usize>, id: &str) -> Result<(), DocxTargetError> {
@@ -497,13 +505,22 @@ pub(super) fn verify_graph(
         &fixed_code,
         &mut source.boundary_sequence,
     );
-    for item in &skeleton.containers {
-        if item.movement == DocxTargetContainerMovementV1::FixedSemanticBoundary {
-            source
-                .fixed_semantic_order
-                .entry(item.movement_zone_id.clone())
-                .or_default()
-                .push(item.container_id.clone());
+    partition_map(
+        skeleton,
+        &skeleton.source_nodes,
+        0,
+        false,
+        &mut source.partitions,
+    );
+    for item in &skeleton.opaque_codes {
+        if item.placement == DocxTargetOpaquePlacementV1::MovablePointCode {
+            if let Some(run) = item
+                .carrier_run_id
+                .as_deref()
+                .and_then(|run| source.partitions.get(run).copied())
+            {
+                source.partitions.insert(item.code_id.clone(), run);
+            }
         }
     }
     if inventory.boundary_sequence != source.boundary_sequence {
@@ -529,10 +546,13 @@ pub(super) fn verify_graph(
             None => DocxTargetError::UnsupportedMovement("boundary order changed".into()),
         });
     }
-    if inventory.fixed_semantic_order != source.fixed_semantic_order {
-        return Err(DocxTargetError::UnsupportedMovement(
-            "fixed semantic container order changed".into(),
-        ));
+    partition_map(skeleton, nodes, 0, false, &mut inventory.partitions);
+    for (id, partition) in &inventory.partitions {
+        if source.partitions.get(id) != Some(partition) {
+            return Err(DocxTargetError::UnsupportedMovement(format!(
+                "{id} crosses a fixed semantic container"
+            )));
+        }
     }
     namespace_closure_patches(skeleton, nodes)?;
     Ok(())
@@ -607,6 +627,51 @@ fn check_complete(
         }
     }
     Ok(())
+}
+
+/// Fixed semantic containers keep their position: every movable sibling
+/// records how many of them precede it. Children of a hyperlink inherit the
+/// hyperlink's count (the hyperlink is transparent for movement); Runs and
+/// fixed semantic containers start their own count. Codes inside a Run are
+/// not sibling-level movables and are skipped.
+fn partition_map(
+    skeleton: &VerifiedDocxTargetSkeletonV1,
+    nodes: &[DocxTargetNodeV1],
+    inherited: usize,
+    in_run: bool,
+    out: &mut HashMap<String, usize>,
+) {
+    let mut seen = inherited;
+    for node in nodes {
+        match node {
+            DocxTargetNodeV1::Container {
+                container_id,
+                kind,
+                children,
+            } => {
+                out.insert(container_id.clone(), seen);
+                let fixed = skeleton.container(container_id).is_some_and(|item| {
+                    item.movement == DocxTargetContainerMovementV1::FixedSemanticBoundary
+                });
+                match kind {
+                    DocxTargetContainerKindV1::Hyperlink => {
+                        partition_map(skeleton, children, seen, false, out)
+                    }
+                    DocxTargetContainerKindV1::Run => {
+                        partition_map(skeleton, children, 0, true, out)
+                    }
+                    _ => partition_map(skeleton, children, 0, false, out),
+                }
+                if fixed {
+                    seen += 1;
+                }
+            }
+            DocxTargetNodeV1::OpaqueCode { code_id, .. } if !in_run => {
+                out.insert(code_id.clone(), seen);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn flatten_boundaries(
@@ -688,11 +753,6 @@ fn verify_nodes(
                                 container_id.clone(),
                             ));
                         }
-                        inventory
-                            .fixed_semantic_order
-                            .entry(zone.zone_id.clone())
-                            .or_default()
-                            .push(container_id.clone());
                     }
                 }
                 if item.movement_zone_id != zone.zone_id {
@@ -1309,14 +1369,16 @@ fn validate_authoring_context(
     Ok(())
 }
 
-/// Read-only typed projection of an explicit target state.
+/// Read-only typed projection of the authoritative target pair for a
+/// DOCX-bound unit. Dispatch is by the typed pair rule, never by sniffing.
 pub fn project_docx_target_v1(
     context: &DocxTargetAuthoringContextV1,
     skeleton: &VerifiedDocxTargetSkeletonV1,
-    state: &DocxTargetStateV1,
+    state: &TargetState,
     limits: &DocxTargetCodecLimitsV1,
-) -> Result<DocxTargetContentProjectionV1, DocxTargetError> {
+) -> Result<TargetContentProjection, DocxTargetError> {
     validate_authoring_context(context, skeleton)?;
+    let state = DocxTargetStateV1::from_pair(&state.target, state.target_present)?;
     let (present, canonical, nodes, plain_text) = match state {
         DocxTargetStateV1::Absent => (false, String::new(), Vec::new(), String::new()),
         DocxTargetStateV1::PresentEmpty => {
@@ -1329,7 +1391,7 @@ pub fn project_docx_target_v1(
             (true, graph.canonical, graph.nodes, graph.plain_text)
         }
     };
-    Ok(DocxTargetContentProjectionV1 {
+    Ok(TargetContentProjection::DocxInline {
         present,
         plain_text,
         nodes,
@@ -1342,7 +1404,7 @@ pub fn author_docx_target_v1(
     context: &DocxTargetAuthoringContextV1,
     skeleton: &VerifiedDocxTargetSkeletonV1,
     intent: DocxTargetIntentV1,
-) -> Result<DocxCanonicalTargetStateV1, DocxTargetError> {
+) -> Result<CanonicalDocxTargetStateV1, DocxTargetError> {
     validate_authoring_context(context, skeleton)?;
     let (target, target_present, plain_text) = match intent {
         DocxTargetIntentV1::Unset => (String::new(), false, String::new()),
@@ -1368,7 +1430,7 @@ pub fn author_docx_target_v1(
         }
     };
     let target_graph_sha256 = context_digest(context, target_present, &target)?;
-    Ok(DocxCanonicalTargetStateV1 {
+    Ok(CanonicalDocxTargetStateV1 {
         target,
         target_present,
         plain_text,
@@ -1540,7 +1602,7 @@ pub fn author_docx_plain_target_v1(
     skeleton: &VerifiedDocxTargetSkeletonV1,
     text: &str,
     placement: DocxPlainTextPlacementV1,
-) -> Result<DocxCanonicalTargetStateV1, DocxTargetError> {
+) -> Result<CanonicalDocxTargetStateV1, DocxTargetError> {
     validate_authoring_context(context, skeleton)?;
     require_editable(skeleton)?;
     if !is_valid_xml_text(text) {

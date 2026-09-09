@@ -510,20 +510,49 @@ pub struct DocxTargetAuthoringContextV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocxCanonicalTargetStateV1 {
+pub struct CanonicalDocxTargetStateV1 {
     pub target: String,
     pub target_present: bool,
     pub plain_text: String,
     pub target_graph_sha256: String,
 }
 
-/// The `DocxInline` projection: typed nodes plus derived plain text.
+/// The authoritative database pair for one segment, as given to the
+/// engine. Only [`DocxTargetStateV1::from_pair`] interprets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocxTargetContentProjectionV1 {
-    pub present: bool,
-    pub plain_text: String,
-    pub nodes: Vec<DocxTargetNodeV1>,
-    pub target_graph_sha256: String,
+pub struct TargetState {
+    pub target: String,
+    pub target_present: bool,
+}
+
+/// Typed content projection. The pure engine only ever produces
+/// `DocxInline`; `PlainText` exists for the format-binding dispatch that the
+/// persistence slice owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetContentProjection {
+    PlainText {
+        present: bool,
+        text: String,
+    },
+    DocxInline {
+        present: bool,
+        plain_text: String,
+        nodes: Vec<DocxTargetNodeV1>,
+        target_graph_sha256: String,
+    },
+}
+
+/// Canonical fragment bytes: the only durable spelling of a target graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalDocxTargetFragmentV1(String);
+
+impl CanonicalDocxTargetFragmentV1 {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_string(self) -> String {
+        self.0
+    }
 }
 
 /// A decoded, fully validated target graph. Private constructor.
@@ -688,16 +717,21 @@ impl VerifiedDocxTargetSkeletonSetV1 {
     }
 }
 
-/// One segment's target state as snapshotted for a complete-file export.
+/// One segment's authoritative target pair as snapshotted for a
+/// complete-file export, with the unit binding evidence that the
+/// persistence slice's `VerifiedDocxSourceCoverageV1` will supply.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocxTargetUnitSnapshotV1 {
+pub struct DocxSegmentTargetSnapshotV1 {
     pub segment_id: Uuid,
+    /// Ordinal in manifest order; must agree with the unit's position.
+    pub segment_index: usize,
     pub segment_revision: i64,
+    pub target: String,
+    pub target_present: bool,
     pub part_uri: String,
     pub paragraph_path: String,
     pub source_graph_sha256: String,
     pub target_skeleton_sha256: String,
-    pub state: DocxTargetStateV1,
 }
 
 #[derive(Debug, Clone)]
@@ -739,9 +773,65 @@ pub struct DocxTargetUnitWitnessV1 {
     pub target_graph_sha256: String,
 }
 
+/// Export lease witness. The pure engine has no database, so this token
+/// only binds package identity and document epoch; the persistence slice
+/// must replace `unguarded` with a real file-scoped lease before any adapter
+/// can reach `prepare_docx_export_v1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocxExportLease {
+    package_sha256: String,
+    document_epoch: Uuid,
+}
+
+impl DocxExportLease {
+    pub fn unguarded(package_sha256: &str, document_epoch: Uuid) -> Self {
+        Self {
+            package_sha256: package_sha256.to_owned(),
+            document_epoch,
+        }
+    }
+    pub fn package_sha256(&self) -> &str {
+        &self.package_sha256
+    }
+    pub fn document_epoch(&self) -> Uuid {
+        self.document_epoch
+    }
+}
+
+/// Verified write plan. Private fields: it can only come from verified
+/// coverage under a lease, never from strings or a subset of units.
+#[derive(Debug, Clone)]
+pub struct VerifiedDocxWritePlanV1 {
+    package_sha256: String,
+    document_epoch: Uuid,
+    changed: Vec<(usize, VerifiedDocxTargetGraphV1)>,
+    witnesses: Vec<DocxTargetUnitWitnessV1>,
+}
+
+/// A rendered, revalidated package staged beside its destination.
+#[derive(Debug, Clone)]
+pub struct DocxStagedOutputV1 {
+    package_sha256: String,
+    document_epoch: Uuid,
+    staged_path: std::path::PathBuf,
+    output_package_sha256: String,
+    byte_length: u64,
+    changed_paragraph_count: usize,
+    witnesses: Vec<DocxTargetUnitWitnessV1>,
+}
+
+impl DocxStagedOutputV1 {
+    pub fn staged_path(&self) -> &std::path::Path {
+        &self.staged_path
+    }
+    pub fn output_package_sha256(&self) -> &str {
+        &self.output_package_sha256
+    }
+}
+
 /// Receipt for a published export.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocxTargetExportReceiptV1 {
+pub struct DocxExportReceiptV1 {
     pub document_epoch: Uuid,
     pub source_package_sha256: String,
     pub output_package_sha256: String,
@@ -757,27 +847,48 @@ impl DocxPreservedDocument {
     pub fn target_skeletons_v1(&self) -> Result<VerifiedDocxTargetSkeletonSetV1, DocxTargetError> {
         skeleton::build_skeleton_set(self)
     }
+}
 
-    /// Verify one snapshot per source-bound unit against this package.
-    pub fn verify_target_coverage_v1(
-        &self,
-        skeletons: &VerifiedDocxTargetSkeletonSetV1,
-        document_epoch: Uuid,
-        snapshots: &[DocxTargetUnitSnapshotV1],
-        limits: DocxTargetCodecLimitsV1,
-    ) -> Result<VerifiedDocxTargetCoverageV1, DocxTargetError> {
-        writer::verify_target_coverage(self, skeletons, document_epoch, snapshots, limits)
-    }
+/// Verify one snapshot per source-bound unit against the immutable package.
+/// The skeleton set stands in for the persistence slice's
+/// `VerifiedDocxSourceCoverageV1` source witness.
+pub fn verify_docx_target_coverage_v1(
+    document: &DocxPreservedDocument,
+    skeletons: &VerifiedDocxTargetSkeletonSetV1,
+    document_epoch: Uuid,
+    snapshots: &[DocxSegmentTargetSnapshotV1],
+    limits: DocxTargetCodecLimitsV1,
+) -> Result<VerifiedDocxTargetCoverageV1, DocxTargetError> {
+    writer::verify_target_coverage(document, skeletons, document_epoch, snapshots, limits)
+}
 
-    /// Render verified coverage to a staged temporary file beside the
-    /// destination, revalidate the staged bytes, then replace atomically.
-    /// Any failure leaves an existing destination untouched.
-    pub fn write_target_document_v1(
-        &self,
-        destination: &std::path::Path,
-        skeletons: &VerifiedDocxTargetSkeletonSetV1,
-        coverage: &VerifiedDocxTargetCoverageV1,
-    ) -> Result<DocxTargetExportReceiptV1, DocxTargetError> {
-        writer::write_target_document(self, destination, skeletons, coverage)
-    }
+/// Turn verified coverage into a private write plan under a lease.
+pub fn prepare_docx_export_v1(
+    lease: &DocxExportLease,
+    source: &VerifiedDocxTargetSkeletonSetV1,
+    targets: VerifiedDocxTargetCoverageV1,
+) -> Result<VerifiedDocxWritePlanV1, DocxTargetError> {
+    writer::prepare_export(lease, source, targets)
+}
+
+/// Render the plan to `staged_destination`, then reopen and revalidate it.
+pub fn render_docx_export_v1(
+    document: &DocxPreservedDocument,
+    skeletons: &VerifiedDocxTargetSkeletonSetV1,
+    plan: &VerifiedDocxWritePlanV1,
+    staged_destination: &std::path::Path,
+) -> Result<DocxStagedOutputV1, DocxTargetError> {
+    writer::render_export(document, skeletons, plan, staged_destination)
+}
+
+/// Revalidate the staged bytes and replace `destination` atomically. Any
+/// failure leaves an existing destination untouched.
+pub fn publish_docx_export_v1(
+    lease: &DocxExportLease,
+    document: &DocxPreservedDocument,
+    skeletons: &VerifiedDocxTargetSkeletonSetV1,
+    staged: DocxStagedOutputV1,
+    destination: &std::path::Path,
+) -> Result<DocxExportReceiptV1, DocxTargetError> {
+    writer::publish_export(lease, document, skeletons, staged, destination)
 }
