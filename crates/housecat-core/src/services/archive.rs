@@ -167,7 +167,7 @@ pub fn admission_record(conn: &Connection) -> ArchiveResult<Option<AdmissionReco
 
 /// The crash-released OS lock keyed to the installation (its data
 /// directory). Shared for ordinary work, exclusive for restore/recovery.
-struct AdmissionGate {
+pub(crate) struct AdmissionGate {
     _file: File,
 }
 
@@ -192,7 +192,7 @@ impl AdmissionGate {
         Ok(Self { _file: file })
     }
 
-    fn exclusive(store: &AssetStore) -> ArchiveResult<Self> {
+    pub(crate) fn exclusive(store: &AssetStore) -> ArchiveResult<Self> {
         let file = Self::open(store)?;
         file.try_lock_exclusive().map_err(|_| ArchiveError::AdmissionBusy)?;
         Ok(Self { _file: file })

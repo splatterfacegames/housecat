@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
-use uuid::Uuid;
 
 use super::*;
 use crate::db::archive_store::archive_store_tests::{dump, listing, sha256_hex};
@@ -247,7 +246,8 @@ fn a_recovery_owned_snapshot_under_blocked_admission_captures_the_pending_journa
     let seed = seed(&source);
     let project_archive = source.dir.path().join("p.housecat");
     backup_project_v3(&source.db, &source.store, seed.p, &project_archive).unwrap();
-    let (blocked, _) = seeded_workspace();
+    let blocked = workspace();
+    blocked.db.get().unwrap().execute_batch(&fixture()).unwrap();
     let root = blocked.dir.path().join("restored").join("P");
     set_restore_fault(Some(RestoreFault::AfterCommit));
     assert!(restore_project_v3(&blocked.db, &blocked.store, &project_archive, &root).is_err());
@@ -365,13 +365,16 @@ fn a_required_asset_that_cannot_be_captured_fails_the_snapshot_and_retains_an_in
     let archive = snapshot_path(&ws, "lossless.housecat-workspace");
     let error = snapshot_workspace(&ws.db, &ws.store, &archive).unwrap_err();
     let WorkspaceSnapshotError::IncompleteAsset { detail, diagnostic } = &error else { panic!("{error}") };
-    assert!(detail.contains(&generation) || detail.contains(&path), "{detail}");
+    // Capture stops at the first generation that cannot be read stably: the
+    // removed one or the rewritten one, whichever the catalog orders first.
+    let names_a_failure = |text: &str| text.contains(&generation) || text.contains(&path) || text.contains(&corrupted);
+    assert!(names_a_failure(detail), "{detail}");
     assert!(!archive.exists(), "never called a lossless workspace backup");
     assert!(diagnostic.is_file());
     assert_ne!(diagnostic, &archive);
     let read = read_snapshot(diagnostic).unwrap();
     assert_eq!(read.manifest.completeness, Completeness::IncompleteDiagnostic);
-    assert!(read.manifest.failure.as_deref().is_some_and(|f| f.contains(&generation) || f.contains(&path)));
+    assert!(read.manifest.failure.as_deref().is_some_and(names_a_failure));
     let members = members_of(diagnostic);
     let database = &members[&read.manifest.database.member];
     assert_eq!(sha256_hex(database), read.manifest.database.sha256, "the DB snapshot is verified");
@@ -386,13 +389,18 @@ fn a_required_asset_that_cannot_be_captured_fails_the_snapshot_and_retains_an_in
 
 #[test]
 fn a_workspace_snapshot_is_never_admitted_by_the_project_archive_reader_and_vice_versa() {
-    let (ws, seed) = seeded_workspace();
+    let (ws, _seed) = seeded_workspace();
     let archive = snapshot_path(&ws, "ws.housecat-workspace");
     snapshot_workspace(&ws.db, &ws.store, &archive).unwrap();
     let error = crate::services::archive::restore_archive(&ws.db, &ws.store, &archive, &ws.dir.path().join("never")).unwrap_err().to_string();
     assert!(error.contains("format"), "{error}");
-    let project = ws.dir.path().join("p.housecat");
-    backup_project_v3(&ws.db, &ws.store, seed.p, &project).unwrap();
+    // A project archive from a workspace without the unknown table (a
+    // complete project claim is refused beside one; the workspace path is
+    // what retains it).
+    let plain = workspace();
+    let plain_seed = seed(&plain);
+    let project = plain.dir.path().join("p.housecat");
+    backup_project_v3(&plain.db, &plain.store, plain_seed.p, &project).unwrap();
     assert!(read_snapshot(&project).is_err());
     assert!(restore_workspace_snapshot(&project, &ws.dir.path().join("never2")).is_err());
     assert!(!ws.dir.path().join("never2").exists());

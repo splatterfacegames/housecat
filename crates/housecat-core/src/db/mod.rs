@@ -20,6 +20,7 @@ pub mod schema;
 pub mod segment_repo;
 pub mod tm_repo;
 pub mod voice_repo;
+pub mod workspace_snapshot_v1;
 
 pub use character_card_repo::CharacterCardRepository;
 pub use character_repo::CharacterRepository;
