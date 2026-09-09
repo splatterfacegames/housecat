@@ -502,6 +502,70 @@ fn srt_template_and_standalone_writers_choose_on_presence() {
     assert!(output.contains("00:00:05,000 --> 00:00:06,000\nUntouched\n"), "{output}");
 }
 
+/// Root ruling on the SRT caveat: a present-empty cue exports as an empty
+/// cue block, and re-import must not drop it. The lift makes its target
+/// absent, but its index and timing survive as a segment.
+#[test]
+fn srt_silent_cue_survives_export_and_reimport_at_the_same_index_and_timing() {
+    let parser = SrtParser::new();
+    let input = "1\n00:00:01,000 --> 00:00:02,000\nCleared\n\n2\n00:00:03,000 --> 00:00:04,000\nFilled\n\n3\n00:00:05,000 --> 00:00:06,000\nUntouched\n\n";
+    let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+    stage_three(&mut parsed, "Rempli");
+    let exported = write_to_string(&parser, "silent.srt", &parsed);
+    let reimported = parser.parse_bytes(exported.as_bytes()).unwrap();
+    assert_eq!(reimported.segments.len(), 3, "the silent cue is not dropped: {exported:?}");
+    let silent = &reimported.segments[0];
+    assert_eq!(silent.id.as_deref(), Some("1"));
+    assert_eq!(silent.properties.get("timecode_start").map(String::as_str), Some("00:00:01,000"));
+    assert_eq!(silent.properties.get("timecode_end").map(String::as_str), Some("00:00:02,000"));
+    assert_eq!(silent.source, "");
+    assert_eq!((silent.target.as_str(), silent.target_present), ("", false), "import lifts by emptiness");
+    assert_eq!(reimported.segments[1].source, "Rempli");
+    assert_eq!(reimported.segments[1].id.as_deref(), Some("2"));
+    assert_eq!(reimported.segments[2].source, "Untouched");
+    assert_eq!(reimported.segments[2].id.as_deref(), Some("3"));
+
+    // The re-imported file's template writer still addresses all three cues:
+    // filling the silent one again, or leaving it silent, both round-trip.
+    let mut again = reimported;
+    again.segments[0].target = "Voix".into();
+    again.segments[0].target_present = true;
+    let refilled = write_to_string(&parser, "refilled.srt", &again);
+    assert_eq!(
+        refilled,
+        "1\n00:00:01,000 --> 00:00:02,000\nVoix\n\n2\n00:00:03,000 --> 00:00:04,000\nRempli\n\n3\n00:00:05,000 --> 00:00:06,000\nUntouched\n\n"
+    );
+    again.segments[0].target = String::new();
+    let untouched = write_to_string(&parser, "still-silent.srt", &again);
+    assert_eq!(untouched, exported);
+}
+
+#[test]
+fn srt_all_silent_file_reimports_every_cue() {
+    let parser = SrtParser::new();
+    let input = "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n\n3\n00:00:05,000 --> 00:00:06,000\nC\n\n";
+    let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+    for segment in &mut parsed.segments {
+        segment.target = String::new();
+        segment.target_present = true;
+    }
+    let exported = write_to_string(&parser, "all-silent.srt", &parsed);
+    let reimported = parser.parse_bytes(exported.as_bytes()).unwrap();
+    let ids: Vec<Option<&str>> = reimported.segments.iter().map(|s| s.id.as_deref()).collect();
+    assert_eq!(ids, vec![Some("1"), Some("2"), Some("3")]);
+    assert!(reimported.segments.iter().all(|s| s.source.is_empty() && !s.target_present));
+    assert_eq!(
+        reimported.segments[2].properties.get("timecode_end").map(String::as_str),
+        Some("00:00:06,000")
+    );
+
+    // CRLF, and a silent cue at end of file without a trailing separator.
+    let crlf = b"1\r\n00:00:01,000 --> 00:00:02,000\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n";
+    let parsed = parser.parse_bytes(crlf).unwrap();
+    assert_eq!(parsed.segments.len(), 2);
+    assert!(parsed.segments.iter().all(|s| !s.target_present));
+}
+
 #[test]
 fn vtt_template_writer_chooses_on_presence() {
     let parser = VttParser::new();

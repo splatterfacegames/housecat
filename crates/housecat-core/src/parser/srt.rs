@@ -74,16 +74,34 @@ impl BilingualParser for SrtParser {
         let content = raw_content.replace("\r\n", "\n");
         let mut segments = Vec::new();
 
-        // Split by blank lines (subtitle blocks)
-        let blocks: Vec<&str> = content.split("\n\n").collect();
+        // Split by blank lines (subtitle blocks). Consecutive blank lines —
+        // the shape an exported silent cue leaves behind — separate the same
+        // way a single one does, so the following cue keeps its index line.
+        let mut blocks: Vec<Vec<&str>> = Vec::new();
+        let mut current: Vec<&str> = Vec::new();
+        for line in content.lines() {
+            if line.trim().is_empty() {
+                if !current.is_empty() {
+                    blocks.push(std::mem::take(&mut current));
+                }
+            } else {
+                current.push(line);
+            }
+        }
+        if !current.is_empty() {
+            blocks.push(current);
+        }
 
         let timecode_re =
             Regex::new(r"^\s*(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})\s*$")
                 .unwrap();
 
-        for block in blocks {
-            let lines: Vec<&str> = block.lines().collect();
-            if lines.len() < 3 {
+        for lines in blocks {
+            // An index and a timecode make a cue. A cue with no text line is
+            // a deliberately silent line — the export of a present-empty
+            // target — and its index and timing survive re-import as a
+            // segment; the import lift makes its target absent.
+            if lines.len() < 2 {
                 continue;
             }
 
@@ -107,12 +125,8 @@ impl BilingualParser for SrtParser {
                 ));
             };
 
-            // Rest is subtitle text
+            // Rest is subtitle text (empty for a silent cue)
             let text = lines[2..].join("\n");
-
-            if text.trim().is_empty() {
-                continue;
-            }
 
             let mut properties = std::collections::HashMap::new();
             let start_ms = Self::parse_timecode(&start)
@@ -178,7 +192,25 @@ impl BilingualParser for SrtParser {
                             lines[text_start_line].start,
                             lines[text_end_line - 1].content_end,
                             lines[text_end_line - 1].ending.len(),
+                            false,
                         ));
+                    } else {
+                        // A silent cue. When the export left its empty text
+                        // line before the separator (two blank lines), that
+                        // line is the slot; otherwise the slot is a zero-width
+                        // insertion at the blank line or at end of file.
+                        let slot = lines.get(text_start_line);
+                        let has_own_line = slot.is_some()
+                            && lines
+                                .get(text_start_line + 1)
+                                .is_some_and(|line| line.content.trim().is_empty());
+                        match slot {
+                            Some(line) if has_own_line => {
+                                cues.push((line.start, line.content_end, line.ending.len(), true));
+                            }
+                            Some(line) => cues.push((line.start, line.start, 0, true)),
+                            None => cues.push((output.len(), output.len(), 0, true)),
+                        }
                     }
                     i = text_end_line;
                 } else {
@@ -190,7 +222,9 @@ impl BilingualParser for SrtParser {
                     "SRT template cue structure does not match imported segments".to_string(),
                 ));
             }
-            for (segment, (start, end, ending_len)) in file.segments.iter().zip(cues.iter()).rev() {
+            for (segment, (start, end, ending_len, silent)) in
+                file.segments.iter().zip(cues.iter()).rev()
+            {
                 let value = segment.export_text();
                 let start_ms = Self::parse_timecode(
                     segment
@@ -214,7 +248,18 @@ impl BilingualParser for SrtParser {
                     }
                 }
                 let mut replacement = value.replace('\n', newline);
-                if *ending_len != 0 {
+                if *silent {
+                    // Leaving it silent writes the slot back unchanged;
+                    // filling it puts a text line before the separator.
+                    if replacement.is_empty() {
+                        replacement = output[*start..*end + ending_len].to_string();
+                    } else {
+                        if *start == output.len() && !output.ends_with('\n') {
+                            replacement.insert_str(0, newline);
+                        }
+                        replacement.push_str(newline);
+                    }
+                } else if *ending_len != 0 {
                     replacement.push_str(newline);
                 }
                 output.replace_range(*start..*end + ending_len, &replacement);
