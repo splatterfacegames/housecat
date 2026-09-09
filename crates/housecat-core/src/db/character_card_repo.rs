@@ -218,11 +218,34 @@ impl<'a> CharacterCardRepository<'a> {
         Ok(saved)
     }
 
+    /// Share a card owned by another project with `project_id`.
+    ///
+    /// This is the share-grant producer the archive contract was missing:
+    /// the link row and the `share false/true` event on the project's chain
+    /// for the card are written in one transaction (archive contract,
+    /// "Ordinary historical source/avatar retention"). The owner cannot
+    /// share its own card, and an existing link is refused rather than
+    /// recorded twice.
+    pub fn link_card_to_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        crate::services::assets::grant_share_in_tx(&tx, &store, *project_id, *id)
+            .map_err(|e| super::DbError::Validation(e.to_string()))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Remove a shared card from one project without touching its owner or any
     /// other project's state.
+    ///
+    /// The link removal is recorded as a `share true/false` event on the
+    /// project's chain for the card; a link that predates the catalog opens
+    /// that chain with `adopt true/true` first. The rest of the unlink
+    /// (speaker links, rework requests) is unchanged.
     pub fn unlink_card_from_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
         let mut conn = self.db.get()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(card) = Self::card_for_project_on(&tx, project_id, id)? else {
             return Err(super::DbError::Validation(
                 "That character card is not available in the active project".to_string(),
@@ -235,16 +258,12 @@ impl<'a> CharacterCardRepository<'a> {
             ));
         }
 
-        let removed = tx.execute(
-            "DELETE FROM project_character_cards
-             WHERE project_id = ? AND character_card_id = ?",
-            params![project_id.to_string(), id.to_string()],
-        )?;
-        if removed == 0 {
-            return Err(super::DbError::Validation(
-                "That character card is not linked to the active project".to_string(),
-            ));
-        }
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        crate::services::assets::revoke_share_in_tx(&tx, &store, *project_id, *id).map_err(|e| {
+            super::DbError::Validation(format!(
+                "That character card is not linked to the active project: {e}"
+            ))
+        })?;
         tx.execute(
             "DELETE FROM speaker_card_links WHERE project_id = ? AND card_id = ?",
             params![project_id.to_string(), id.to_string()],

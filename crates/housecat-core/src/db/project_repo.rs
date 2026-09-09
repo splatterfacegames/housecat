@@ -163,19 +163,41 @@ impl<'a> ProjectRepository<'a> {
     /// Delete project
     pub fn delete_project(&self, id: &Uuid) -> DbResult<()> {
         let mut conn = self.db.get()?;
-        let tx = conn.transaction()?;
+        // IMMEDIATE: the shared-card transfers below append to the asset
+        // catalog, which is only mutated under its lease inside an
+        // IMMEDIATE transaction (archive contract, rule 1).
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Move shared cards' canonical owner before the project's cascading
         // delete, so cards linked to another project remain usable there.
-        tx.execute(
-            "UPDATE character_cards SET project_id = (
-               SELECT pcc.project_id FROM project_character_cards pcc
-               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ? LIMIT 1
-             ) WHERE project_id = ? AND EXISTS (
-               SELECT 1 FROM project_character_cards pcc
-               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ?
-             )",
-            rusqlite::params![id.to_string(), id.to_string(), id.to_string()],
-        )?;
+        // Each move is a `transfer` event in the new owner's chain (archive
+        // contract: "transfer ... is recorded by the deleting service before
+        // DELETE FROM projects"); the new owner is the lowest linked project
+        // id, so the choice is deterministic.
+        let shared: Vec<(Uuid, Uuid)> = {
+            let mut statement = tx.prepare(
+                "SELECT c.id, (
+                   SELECT pcc.project_id FROM project_character_cards pcc
+                   WHERE pcc.character_card_id = c.id AND pcc.project_id <> ?1
+                   ORDER BY pcc.project_id LIMIT 1
+                 ) AS new_owner
+                 FROM character_cards c
+                 WHERE c.project_id = ?1 AND new_owner IS NOT NULL
+                 ORDER BY c.id",
+            )?;
+            let rows = statement
+                .query_map([id.to_string()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(card, owner)| Ok((super::parse_db_uuid(&card)?, super::parse_db_uuid(&owner)?)))
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        for (card, new_owner) in shared {
+            crate::services::assets::transfer_card_in_tx(&tx, &store, card, new_owner)
+                .map_err(|e| super::DbError::Validation(e.to_string()))?;
+        }
         // Terminal operations are not children of projects, while their
         // dispatch rows are. Remove the terminal side first so the project
         // cascade cannot leave a post-v9 operation without provenance.
