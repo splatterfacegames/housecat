@@ -359,16 +359,16 @@ impl<'a> OperationRepository<'a> {
             "SELECT operation_id, project_id, kind, actor_id, request_schema,
                     request_sha256, request_json, state, created_at, completed_at, acknowledged_at
              FROM operation_dispatches d
-             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)
+             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2))
                 OR CASE WHEN json_valid(d.request_json) AND json_type(d.request_json, '$') = 'object'
                      THEN (json_extract(d.request_json, '$.kind') = 'edit_segment_batch'
-                           AND json_extract(d.request_json, '$.request_schema') = 1)
+                           AND json_extract(d.request_json, '$.request_schema') IN (1, 2))
                        OR (json_extract(d.request_json, '$.kind') = 'edit_segment_grid_batch'
-                           AND json_extract(d.request_json, '$.request_schema') = 1)
+                           AND json_extract(d.request_json, '$.request_schema') IN (1, 2))
                        OR (json_extract(d.request_json, '$.kind') = 'undo_segment_batch'
-                           AND json_extract(d.request_json, '$.request_schema') = 1)
+                           AND json_extract(d.request_json, '$.request_schema') IN (1, 2))
                      ELSE 0 END
              ORDER BY created_at, operation_id",
         )?;
@@ -427,19 +427,19 @@ impl<'a> OperationRepository<'a> {
                     o.request_json, o.outcome_json
              FROM operations o
              LEFT JOIN operation_dispatches d ON d.operation_id = o.id
-             WHERE (o.kind = 'edit_segment_batch' AND o.request_schema = 1)
-                OR (o.kind = 'edit_segment_grid_batch' AND o.request_schema = 1)
-                OR (o.kind = 'undo_segment_batch' AND o.request_schema = 1)
-                OR (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)
+             WHERE (o.kind = 'edit_segment_batch' AND o.request_schema IN (1, 2))
+                OR (o.kind = 'edit_segment_grid_batch' AND o.request_schema IN (1, 2))
+                OR (o.kind = 'undo_segment_batch' AND o.request_schema IN (1, 2))
+                OR (d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2))
                 OR CASE WHEN json_valid(o.request_json) AND json_type(o.request_json, '$') = 'object'
                      THEN (json_extract(o.request_json, '$.kind') = 'edit_segment_batch'
-                           AND json_extract(o.request_json, '$.request_schema') = 1)
+                           AND json_extract(o.request_json, '$.request_schema') IN (1, 2))
                        OR (json_extract(o.request_json, '$.kind') = 'edit_segment_grid_batch'
-                           AND json_extract(o.request_json, '$.request_schema') = 1)
+                           AND json_extract(o.request_json, '$.request_schema') IN (1, 2))
                        OR (json_extract(o.request_json, '$.kind') = 'undo_segment_batch'
-                           AND json_extract(o.request_json, '$.request_schema') = 1)
+                           AND json_extract(o.request_json, '$.request_schema') IN (1, 2))
                      ELSE 0 END
              ORDER BY o.committed_at DESC, o.id DESC",
         )?;
