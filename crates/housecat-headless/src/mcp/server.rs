@@ -2015,7 +2015,21 @@ mod tests {
         "voice_set_speaker",
         "voice_add_alias",
         "voice_few_shot",
+        // L02-08: version-fixed V2 surface (explicit target presence).
+        "segment_edit_v2",
+        "segment_batch_v2",
+        "segment_grid_v2",
+        "segment_undo_v2",
+        "segment_resume_v2",
     ];
+
+    /// The catalogue count is recorded here on purpose so a tool added or
+    /// dropped by accident is a visible change. L02-08 raised it from 39 to 44.
+    #[test]
+    fn tool_catalogue_count_is_recorded() {
+        assert_eq!(tools().len(), 44);
+        assert_eq!(EXPECTED.len(), 44);
+    }
 
     #[test]
     fn tool_catalogue_matches_expected_set() {
@@ -3084,5 +3098,239 @@ mod tests {
                 && written.contains("00:00:05.500 --> 00:00:07.000"),
             "the export invented timings instead of using the file's own:\n{written}",
         );
+    }
+
+    // -- V2 (explicit target presence) ---------------------------------------
+
+    const V2_TOOLS: &[&str] = &[
+        "segment_edit_v2",
+        "segment_batch_v2",
+        "segment_grid_v2",
+        "segment_undo_v2",
+        "segment_resume_v2",
+    ];
+
+    /// Dispatch a tool and return `(is_error, structured body)`, asserting the
+    /// text content and the structured content carry the same JSON.
+    async fn structured_result(
+        mcp: &HousecatMcp,
+        name: &str,
+        params: &JsonObject,
+    ) -> (bool, Value) {
+        let response = mcp
+            .dispatch(name, params)
+            .await
+            .unwrap_or_else(|error| panic!("{name} returned a protocol error: {error:?}"));
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result.structured_content.as_ref(), Some(&body));
+        (result.is_error.unwrap_or(false), body)
+    }
+
+    fn object(value: Value) -> JsonObject {
+        value.as_object().unwrap().clone()
+    }
+
+    /// A project with one file and three segments sharing a source, all absent.
+    fn repeated_fixture() -> (TempDir, HousecatMcp, Uuid, Uuid, Vec<Uuid>) {
+        use housecat_core::db::{ProjectRepository, SegmentRepository};
+        use housecat_core::models::{FileFormat, FileStats, ProjectFile, Segment};
+
+        let dir = TempDir::new("v2-contract");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        let now = chrono::Utc::now();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: "repeated.txt".to_owned(),
+            format: FileFormat::Txt,
+            relative_path: PathBuf::from("repeated.txt"),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats::default(),
+            metadata: Default::default(),
+        };
+        ProjectRepository::new(&mcp.rt.db).add_file(&file).unwrap();
+        let repo = SegmentRepository::new(&mcp.rt.db);
+        let ids = (0..3)
+            .map(|index| {
+                let segment = Segment::new(file.id, project_id, index, "Repeated line".to_owned());
+                repo.create_segment(&segment).unwrap();
+                segment.id
+            })
+            .collect();
+        (dir, mcp, project_id, file.id, ids)
+    }
+
+    #[test]
+    fn mcp_v2_tools_are_catalogued_and_state_explicit_presence() {
+        for name in V2_TOOLS {
+            let tool = tool(name);
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(
+                description.contains("presence"),
+                "{name} must tell the model it takes an explicit target presence: {description}"
+            );
+            let required: Vec<&str> = tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(required.contains(&"operation_id"), "{name} must require operation_id");
+            assert!(
+                !properties(&tool).contains_key("actor_id"),
+                "{name} must not expose actor_id"
+            );
+        }
+        let edit = tool("segment_edit_v2");
+        let required = edit.input_schema["required"].as_array().unwrap();
+        assert!(required.contains(&json!("expected_revision")));
+        assert!(required.contains(&json!("patch")));
+        assert_eq!(edit.input_schema["properties"]["expected_revision"]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn mcp_edit_v2_set_empty_is_present_and_v1_name_still_dispatches_v1() {
+        let (_dir, mcp, project_id, _file, ids) = repeated_fixture();
+        let operation_id = Uuid::new_v4();
+        let params = object(json!({
+            "segment_id": ids[0], "operation_id": operation_id, "expected_revision": 0,
+            "patch": {"target": {"set": ""}}
+        }));
+        let (failed, first) = structured_result(&mcp, "segment_edit_v2", &params).await;
+        assert!(!failed);
+        assert_eq!(first["operation_id"], json!(operation_id));
+        let snapshot = &first["outcome"]["applied"]["value"]["segment"];
+        assert_eq!(snapshot["revision"], 1);
+        assert_eq!(snapshot["target"], "");
+        assert_eq!(snapshot["target_present"], true);
+        assert_eq!(snapshot["modified_by"], "mcp:local");
+        assert_eq!(
+            structured_result(&mcp, "segment_edit_v2", &params).await,
+            (false, first.clone())
+        );
+
+        let stale_id = Uuid::new_v4();
+        let mut stale = params.clone();
+        stale.insert("operation_id".into(), json!(stale_id));
+        stale.insert("patch".into(), json!({"target": "unset"}));
+        let (failed, conflict) = structured_result(&mcp, "segment_edit_v2", &stale).await;
+        assert!(failed);
+        assert_eq!(conflict["operation_id"], json!(stale_id));
+        assert_eq!(conflict["outcome"]["conflict"]["entity_ids"], json!([ids[0]]));
+
+        // Forged actor and missing revision are protocol errors before any write.
+        let mut forged = params.clone();
+        forged.insert("actor_id".into(), json!("mcp:forged"));
+        assert!(mcp.dispatch("segment_edit_v2", &forged).await.is_err());
+        let mut missing = params.clone();
+        missing.remove("expected_revision");
+        assert!(mcp.dispatch("segment_edit_v2", &missing).await.is_err());
+        let mut bare = params.clone();
+        bare.insert("patch".into(), json!({"target": ""}));
+        assert!(mcp.dispatch("segment_edit_v2", &bare).await.is_err());
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
+
+        // The V1 name still runs V1: a V1 receipt carries no presence field.
+        let v1 = object(json!({"id": ids[1], "target": "V1 text", "status": "translated",
+            "operation_id": Uuid::new_v4(), "expected_revision": 0}));
+        let (failed, body) = edit_result(&mcp, &v1).await;
+        assert!(!failed);
+        let snapshot = &body["outcome"]["applied"]["value"]["segment"];
+        assert_eq!(snapshot["target"], "V1 text");
+        assert!(snapshot.get("target_present").is_none());
+        // ...and a V2-shaped request sent to the V1 name is an argument error
+        // (no scalar `target`), never a silent V1 apply.
+        let mut v2_to_v1 = params.clone();
+        v2_to_v1.insert("operation_id".into(), json!(Uuid::new_v4()));
+        v2_to_v1.insert("expected_revision".into(), json!(1));
+        assert!(mcp.dispatch("segment_update", &v2_to_v1).await.is_err());
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_batch_grid_undo_and_resume_v2_return_presence_receipts() {
+        let (_dir, mcp, project_id, file_id, ids) = repeated_fixture();
+        let donor = object(json!({
+            "segment_id": ids[0], "operation_id": Uuid::new_v4(), "expected_revision": 0,
+            "patch": {"target": {"set": "Shared translation"}, "status": {"set": "translated"}}
+        }));
+        let (failed, _) = structured_result(&mcp, "segment_edit_v2", &donor).await;
+        assert!(!failed);
+
+        // batch_v2 resolves the project from the session when omitted.
+        mcp.dispatch("project_open", &object(json!({"project_id": project_id})))
+            .await
+            .unwrap();
+        let batch_id = Uuid::new_v4();
+        let batch = object(json!({
+            "operation_id": batch_id,
+            "intent": {"kind": "propagation", "source_segment_id": ids[0],
+                "source_expected_revision": 1, "scope_file_id": null},
+            "changes": [{"segment_id": ids[1], "expected_revision": 0,
+                "patch": {"target": {"set": "Shared translation"}, "status": {"set": "draft"}}}]
+        }));
+        let (failed, applied) = structured_result(&mcp, "segment_batch_v2", &batch).await;
+        assert!(!failed, "{applied}");
+        assert_eq!(applied["operation_id"], json!(batch_id));
+        let change = &applied["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["before"]["target_present"], false);
+        assert_eq!(change["after"]["target_present"], true);
+        assert_eq!(change["after"]["modified_by"], "mcp:local");
+        assert_eq!(
+            structured_result(&mcp, "segment_batch_v2", &batch).await,
+            (false, applied.clone())
+        );
+        let mut forged = batch.clone();
+        forged.insert("actor_id".into(), json!("mcp:forged"));
+        assert!(mcp.dispatch("segment_batch_v2", &forged).await.is_err());
+
+        let grid_id = Uuid::new_v4();
+        let grid = object(json!({
+            "operation_id": grid_id, "project_id": project_id, "scope_file_id": null,
+            "groups": [{"donor_file_id": file_id, "donor_segment_id": ids[0],
+                "donor_expected_revision": 1, "donor_expected_source": "Repeated line",
+                "targets": [{"file_id": file_id, "segment_id": ids[2], "expected_revision": 0}]}]
+        }));
+        let (failed, grid_applied) = structured_result(&mcp, "segment_grid_v2", &grid).await;
+        assert!(!failed, "{grid_applied}");
+        let change = &grid_applied["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["segment_id"], json!(ids[2]));
+        assert_eq!(change["after"]["target_present"], true);
+        assert_eq!(change["after"]["modified_by"], "mcp:local");
+
+        let resume = object(json!({"operation_id": grid_id}));
+        let (failed, resumed) = structured_result(&mcp, "segment_resume_v2", &resume).await;
+        assert!(!failed, "{resumed}");
+        assert_eq!(resumed["operation_id"], json!(grid_id));
+        assert_eq!(resumed["outcome"]["schema"], "v2");
+        assert_eq!(resumed["outcome"]["outcome"], grid_applied["outcome"]);
+
+        let undo_id = Uuid::new_v4();
+        let undo = object(json!({"operation_id": undo_id, "original_operation_id": grid_id}));
+        let (failed, undone) = structured_result(&mcp, "segment_undo_v2", &undo).await;
+        assert!(!failed, "{undone}");
+        let change = &undone["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["before"]["target_present"], true);
+        assert_eq!(change["after"]["target_present"], false);
+        assert_eq!(change["after"]["target"], "");
+        assert_eq!(change["after"]["modified_by"], "mcp:local");
+
+        // A stale grid is a structured tool error carrying the conflict outcome.
+        let mut stale = grid.clone();
+        stale.insert("operation_id".into(), json!(Uuid::new_v4()));
+        let (failed, conflict) = structured_result(&mcp, "segment_grid_v2", &stale).await;
+        assert!(failed);
+        assert!(conflict["outcome"]["conflict"].is_object(), "{conflict}");
+
+        let segments = imported_segments(&mcp, &project_id);
+        assert!(segments[1].target_present);
+        assert!(!segments[2].target_present);
     }
 }

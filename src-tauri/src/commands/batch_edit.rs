@@ -870,4 +870,180 @@ mod tests {
         assert!(acknowledge_desktop_batch_operation(&foreign_db, local_request).is_err());
         assert_eq!(acknowledged_at(&foreign_db, foreign_operation), None);
     }
+
+    // -- V2 (explicit target presence) ---------------------------------------
+
+    use housecat_core::models::ResumedBatchOutcome;
+
+    fn grid_request_v2() -> DesktopGridPropagationRequestV2 {
+        serde_json::from_value(grid_wire()["request"].clone()).unwrap()
+    }
+
+    #[test]
+    fn desktop_batch_v2_accepts_the_wire_shape_and_rejects_actor_spoofing() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/target-state/batch-v2-request.json"
+        ))
+        .unwrap();
+        let mut wire = fixture["request"].clone();
+        assert!(
+            serde_json::from_value::<DesktopBatchEditRequestV2>(wire.clone()).is_err(),
+            "core request carries actor_id, which the desktop wire must refuse"
+        );
+        wire.as_object_mut().unwrap().remove("actor_id");
+        let request: DesktopBatchEditRequestV2 = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&request.changes[0].patch).unwrap()["target"],
+            json!({"set": "x"})
+        );
+        let mut forged = wire.clone();
+        forged["actor_id"] = json!("desktop:someone-else");
+        assert!(serde_json::from_value::<DesktopBatchEditRequestV2>(forged).is_err());
+
+        // A V2 change that only V2 can express is a decode rejection for the
+        // V1 request type, never a silent V1 apply.
+        let mut unset = wire;
+        unset["changes"][0]["patch"]["target"] = json!("unset");
+        assert!(serde_json::from_value::<DesktopBatchEditRequest>(unset.clone()).is_err());
+        assert!(serde_json::from_value::<DesktopBatchEditRequestV2>(unset).is_ok());
+
+        let mut undo = json!({
+            "operation_id": Uuid::new_v4(),
+            "project_id": Uuid::new_v4(),
+            "original_operation_id": Uuid::new_v4()
+        });
+        assert!(serde_json::from_value::<DesktopUndoBatchRequestV2>(undo.clone()).is_ok());
+        undo["actor_id"] = json!("desktop:someone-else");
+        assert!(serde_json::from_value::<DesktopUndoBatchRequestV2>(undo).is_err());
+
+        let mut grid = grid_wire()["request"].clone();
+        assert!(serde_json::from_value::<DesktopGridPropagationRequestV2>(grid.clone()).is_ok());
+        grid["actor_id"] = json!("desktop:someone-else");
+        assert!(serde_json::from_value::<DesktopGridPropagationRequestV2>(grid).is_err());
+    }
+
+    #[test]
+    fn desktop_batch_v2_owns_actor_and_replays_presence_receipts_identically() {
+        let mut wire = batch_wire();
+        wire["operation_id"] = json!(Uuid::new_v4());
+        let db = direct_database(&wire);
+        let target = wire["changes"][0]["segment_id"].as_str().unwrap().to_string();
+        {
+            // Make the recipient absent so the receipt shows absent -> present.
+            let conn = db.get().unwrap();
+            conn.execute(
+                "UPDATE segments SET target = '', target_present = 0 WHERE id = ?",
+                [&target],
+            )
+            .unwrap();
+        }
+        let request: DesktopBatchEditRequestV2 = serde_json::from_value(wire.clone()).unwrap();
+        let first = apply_desktop_batch_v2(&db, request).unwrap();
+        let first_json = serde_json::to_value(&first).unwrap();
+        let change = &first_json["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["before"]["target_present"], false);
+        assert_eq!(change["after"]["target_present"], true);
+        assert_eq!(change["after"]["target"], "Shared translation");
+        assert_eq!(change["after"]["modified_by"], "desktop:local");
+        let replay =
+            apply_desktop_batch_v2(&db, serde_json::from_value(wire).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&replay).unwrap(),
+            serde_json::to_string(&first).unwrap()
+        );
+    }
+
+    #[test]
+    fn desktop_grid_v2_fills_absent_targets_and_undo_v2_returns_them_to_absent() {
+        // The V2 grid request is shape-identical to V1 (identity and revisions
+        // only); the presence semantics live in the service. Seed via V1.
+        let db = grid_database(&grid_request());
+        let request = grid_request_v2();
+        let operation_id = request.operation_id;
+        let project_id = request.project_id;
+
+        let response = apply_desktop_grid_v2(&db, request).unwrap();
+        assert_eq!(response.operation_id, operation_id);
+        let receipt = match &response.outcome {
+            ApplyOutcome::Applied { value, .. } => value,
+            other => panic!("grid fixture should apply under V2: {other:?}"),
+        };
+        assert_eq!(receipt.changes.len(), 3);
+        assert!(receipt.changes.iter().all(|change| {
+            !change.before.target_present
+                && change.after.target_present
+                && !change.after.target.is_empty()
+                && change.after.modified_by.as_deref() == Some("desktop:local")
+        }));
+
+        let resumed = resume_desktop_batch_operation_v2(
+            &db,
+            desktop_operation(operation_id, project_id),
+        )
+        .unwrap();
+        assert!(matches!(
+            &resumed.outcome,
+            ResumedBatchOutcome::V2(ApplyOutcome::Applied { .. })
+        ));
+        assert_eq!(
+            serde_json::to_value(&resumed).unwrap()["outcome"]["outcome"],
+            serde_json::to_value(&response).unwrap()["outcome"]
+        );
+        assert_eq!(
+            serde_json::to_value(&resumed).unwrap()["outcome"]["schema"],
+            "v2"
+        );
+
+        let undo_id = OperationId(Uuid::new_v4());
+        let undone = undo_desktop_batch_v2(
+            &db,
+            DesktopUndoBatchRequestV2 {
+                operation_id: undo_id,
+                project_id,
+                original_operation_id: operation_id,
+            },
+        )
+        .unwrap();
+        let undone_receipt = match &undone.outcome {
+            ApplyOutcome::Applied { value, .. } => value,
+            other => panic!("undo should apply: {other:?}"),
+        };
+        assert_eq!(undone_receipt.changes.len(), 3);
+        assert!(undone_receipt.changes.iter().all(|change| {
+            change.before.target_present
+                && !change.after.target_present
+                && change.after.target.is_empty()
+                && change.after.modified_by.as_deref() == Some("desktop:local")
+        }));
+
+        let recovery = discover_desktop_batch_recovery(&db, project_id).unwrap();
+        assert_eq!(recovery.unacknowledged_v2.len(), 2);
+        assert!(recovery.unacknowledged.is_empty());
+    }
+
+    #[test]
+    fn desktop_resume_v2_replays_a_v1_dispatch_tagged_as_v1() {
+        let wire = batch_wire();
+        let request: DesktopBatchEditRequest = serde_json::from_value(wire.clone()).unwrap();
+        let operation_id = request.operation_id;
+        let project_id = request.project_id;
+        let db = direct_database(&wire);
+        let direct = apply_desktop_batch(&db, request).unwrap();
+        let resumed =
+            resume_desktop_batch_operation_v2(&db, desktop_operation(operation_id, project_id))
+                .unwrap();
+        let resumed_json = serde_json::to_value(&resumed).unwrap();
+        assert_eq!(resumed_json["operation_id"], json!(operation_id));
+        assert_eq!(resumed_json["outcome"]["schema"], "v1");
+        assert_eq!(
+            resumed_json["outcome"]["outcome"],
+            serde_json::to_value(&direct).unwrap()["outcome"]
+        );
+        assert!(
+            resumed_json["outcome"]["outcome"]["applied"]["value"]["changes"][0]["after"]
+                .get("target_present")
+                .is_none(),
+            "a V1 receipt must not grow a presence field"
+        );
+    }
 }
