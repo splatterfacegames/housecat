@@ -5848,4 +5848,595 @@ mod tests {
             rows: vec![row],
         }
     }
+
+    // ------------------------------------------------------------------
+    // Cascade-safe rollback (L14-03).
+    //
+    // A restore whose publication was interrupted is rolled back by deleting
+    // the journaled rows it inserted, skipping any row the translator changed
+    // in the meantime. The schema cascades child rows on parent deletion, so
+    // an unchanged parent must never be deleted while a child survives.
+    // ------------------------------------------------------------------
+
+    /// Tables the rollback fixture populates, in schema-parent order.
+    const ROLLBACK_TABLES: &[&str] = &[
+        "projects",
+        "project_files",
+        "segments",
+        "translation_memories",
+        "translation_units",
+        "project_tm_links",
+        "character_cards",
+        "character_card_revisions",
+        "speaker_card_links",
+    ];
+
+    type RowDump = BTreeMap<String, Vec<String>>;
+
+    /// Exact, order-independent dump of every row in the listed tables.
+    fn dump_tables(conn: &Connection, tables: &[&str]) -> RowDump {
+        tables
+            .iter()
+            .map(|table| {
+                let mut rows = dump_rows(conn, table, "?1 = ?1", "x")
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| serde_json::to_string(&row).unwrap())
+                    .collect::<Vec<_>>();
+                rows.sort();
+                ((*table).to_owned(), rows)
+            })
+            .collect()
+    }
+
+    fn rows_of(dump: &RowDump, table: &str) -> Vec<String> {
+        dump.get(table).cloned().unwrap_or_default()
+    }
+
+    fn rows_where(dump: &RowDump, table: &str, needle: &str) -> Vec<String> {
+        rows_of(dump, table)
+            .into_iter()
+            .filter(|row| row.contains(needle))
+            .collect()
+    }
+
+    fn journal_identities(db: &Database) -> Vec<(String, String)> {
+        let row_json: String = db
+            .get()
+            .unwrap()
+            .query_row("SELECT row_ids FROM restore_journal", [], |row| row.get(0))
+            .unwrap();
+        journal_rows_from_json(&row_json)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.table, row.key))
+            .collect()
+    }
+
+    fn journal_state(db: &Database) -> Option<String> {
+        db.get()
+            .unwrap()
+            .query_row("SELECT state FROM restore_journal", [], |row| row.get(0))
+            .optional()
+            .unwrap()
+    }
+
+    fn journal_count(db: &Database) -> i64 {
+        db.get()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    struct InterruptedRestore {
+        db: Database,
+        project_id: String,
+        file_id: String,
+        segment_1: String,
+        segment_2: String,
+        tm_id: String,
+        unit_1: String,
+        unit_2: String,
+        card_id: String,
+        destination: PathBuf,
+        marker: PathBuf,
+    }
+
+    impl InterruptedRestore {
+        fn avatar(&self) -> PathBuf {
+            self.destination.join("avatars").join("hero.png")
+        }
+
+        fn source_file(&self) -> PathBuf {
+            self.destination.join("source.txt")
+        }
+
+        /// Open a second connection representing another window's edits
+        /// arriving after the restored rows became visible.
+        fn external(&self) -> rusqlite::Connection {
+            let conn = rusqlite::Connection::open(self.db.path()).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+            conn
+        }
+    }
+
+    /// Restore a project (file + two segments, project TM + two units, card
+    /// with avatar + one revision, speaker link) and interrupt it after the
+    /// rows and the destination are published but before the journal reaches
+    /// `published`. The journal is then returned to its pre-publication state
+    /// so the next recovery pass takes the rollback branch, exactly as it does
+    /// for a restore that stopped before its publication flag was durable.
+    fn interrupted_restore(dir: &Path) -> InterruptedRestore {
+        let source_root = dir.join("source");
+        std::fs::create_dir_all(&source_root).unwrap();
+        std::fs::write(source_root.join("source.txt"), b"source").unwrap();
+        // Restored under `avatars/` relative to the destination.
+        std::fs::write(source_root.join("hero.png"), b"png").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4().to_string();
+        let file_id = Uuid::new_v4().to_string();
+        let segment_1 = Uuid::new_v4().to_string();
+        let segment_2 = Uuid::new_v4().to_string();
+        let tm_id = Uuid::new_v4().to_string();
+        let unit_1 = Uuid::new_v4().to_string();
+        let unit_2 = Uuid::new_v4().to_string();
+        let card_id = Uuid::new_v4().to_string();
+        {
+            let conn = source.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Cascade','en','ja',?2,?3)",
+                params![
+                    project_id,
+                    source_root.to_string_lossy().to_string(),
+                    serde_json::json!({"tm_ids":[tm_id]}).to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+                params![file_id, project_id],
+            )
+            .unwrap();
+            for (id, idx, src, tgt) in [
+                (&segment_1, 0, "Hello", "こんにちは"),
+                (&segment_2, 1, "Goodbye", "さようなら"),
+            ] {
+                conn.execute(
+                    "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,?4,?5,?6,1)",
+                    params![id, file_id, project_id, idx, src, tgt],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO translation_memories (id,name,tm_type,source_lang,target_lang) VALUES (?1,'Project TM','project','en','ja')",
+                [&tm_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_tm_links (project_id,tm_id) VALUES (?1,?2)",
+                params![project_id, tm_id],
+            )
+            .unwrap();
+            for (id, src, tgt) in [(&unit_1, "one", "一"), (&unit_2, "two", "二")] {
+                conn.execute(
+                    "INSERT INTO translation_units (id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja',?3,?4,?3,1)",
+                    params![id, tm_id, src, tgt],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO character_cards (id,project_id,name,data,avatar_path) VALUES (?1,?2,'Hero','{}',?3)",
+                params![
+                    card_id,
+                    project_id,
+                    source_root.join("hero.png").to_string_lossy().to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO character_card_revisions (card_id,revision,data,note) VALUES (?1,1,'{}','initial')",
+                [&card_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)",
+                params![project_id, card_id],
+            )
+            .unwrap();
+        }
+        let archive = dir.join("cascade.housecat");
+        backup_project(&source, Uuid::parse_str(&project_id).unwrap(), &archive).unwrap();
+
+        let db = Database::new(dir.join("restored.sqlite")).unwrap();
+        let destination = dir.join("portable");
+        install_publish_transition_trigger(&db, "block_publish", "FAIL, 'interrupted'");
+        assert!(restore_project_to(&db, &archive, Some(&destination)).is_err());
+        remove_publish_transition_trigger(&db, "block_publish");
+        assert!(destination.join(".housecat-restore-owner").is_file());
+        assert!(destination.join("source.txt").is_file());
+        assert!(destination.join("avatars/hero.png").is_file());
+        assert_eq!(journal_state(&db).as_deref(), Some("publishing"));
+        // The rows were committed and the publication flag was written; move
+        // the record back to the pre-flag state so recovery must roll back.
+        assert_eq!(
+            db.get()
+                .unwrap()
+                .execute("UPDATE restore_journal SET state='pending'", [])
+                .unwrap(),
+            1
+        );
+        let restore_id: String = db
+            .get()
+            .unwrap()
+            .query_row("SELECT restore_id FROM restore_journal", [], |row| row.get(0))
+            .unwrap();
+        let marker = dir.join(".housecat-restores").join(format!("{restore_id}.json"));
+        assert!(marker.is_file());
+        InterruptedRestore {
+            db,
+            project_id,
+            file_id,
+            segment_1,
+            segment_2,
+            tm_id,
+            unit_1,
+            unit_2,
+            card_id,
+            destination,
+            marker,
+        }
+    }
+
+    fn assert_journal_retains(db: &Database, expected: &[(&str, &str)]) {
+        assert_eq!(journal_state(db).as_deref(), Some("rolled_back_partial"));
+        assert_eq!(
+            journal_identities(db),
+            expected
+                .iter()
+                .map(|(table, key)| ((*table).to_owned(), (*key).to_owned()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_file_whose_segment_changed_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(rows_of(&before, "segments").len(), 2);
+
+        fx.external()
+            .execute(
+                "UPDATE segments SET target='さらば', edit_revision=edit_revision+1 WHERE id=?1",
+                [&fx.segment_2],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "segments"),
+            rows_where(&edited, "segments", &fx.segment_2),
+            "the edited segment must survive rollback (cascade loss)"
+        );
+        assert_eq!(rows_of(&after, "project_files"), rows_of(&before, "project_files"));
+        assert!(rows_of(&after, "projects").len() == 1);
+        assert_eq!(rows_where(&after, "segments", &fx.segment_1), Vec::<String>::new());
+        for table in [
+            "translation_memories",
+            "translation_units",
+            "project_tm_links",
+            "character_cards",
+            "character_card_revisions",
+            "speaker_card_links",
+        ] {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        // Surviving rows keep their assets; removed rows lose theirs.
+        assert!(fx.source_file().is_file());
+        assert!(!fx.avatar().exists());
+        assert!(!fx.destination.join(".housecat-restore-owner").exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[
+                ("projects", &fx.project_id),
+                ("project_files", &fx.file_id),
+                ("segments", &fx.segment_2),
+            ],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_operation_rows_of_a_segment_that_changed_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let operation_tables = [
+            "operations",
+            "operation_changes",
+            "operation_dispatches",
+            "segment_revisions",
+        ];
+
+        // A revision-checked edit of S2 from another window: the segment row,
+        // its revision history, and the operation ledger that records it.
+        let external = fx.external();
+        let operation_id = Uuid::new_v4().to_string();
+        external
+            .execute(
+                "UPDATE segments SET target='さらば', edit_revision=edit_revision+1 WHERE id=?1",
+                [&fx.segment_2],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO operations (id,kind,actor_id,request_schema,request_sha256,request_json,outcome_json,created_at,committed_at) VALUES (?1,'edit','human',1,'sha','{}','{}','2026-09-09T00:00:00Z','2026-09-09T00:00:00Z')",
+                [&operation_id],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO operation_changes (operation_id,ordinal,entity_kind,entity_id,before_revision,after_revision) VALUES (?1,0,'segment',?2,0,1)",
+                params![operation_id, fx.segment_2],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO operation_dispatches (operation_id,project_id,kind,actor_id,request_schema,request_sha256,request_json,state,created_at,completed_at) VALUES (?1,?2,'edit','human',1,'sha','{}','completed','2026-09-09T00:00:00Z','2026-09-09T00:00:00Z')",
+                params![operation_id, fx.project_id],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO segment_revisions (id,segment_id,version,target_text,target_present,source_type,created_at,operation_id,edit_revision) VALUES (?1,?2,1,'さらば',1,'human','2026-09-09T00:00:00Z',?3,1)",
+                params![Uuid::new_v4().to_string(), fx.segment_2, operation_id],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), &operation_tables);
+        for table in operation_tables {
+            assert_eq!(rows_of(&edited, table).len(), 1, "{table}");
+        }
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), &operation_tables);
+        assert_eq!(
+            after, edited,
+            "a surviving segment keeps its operation and revision rows"
+        );
+        let rows = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(rows_of(&rows, "segments").len(), 1);
+        assert_eq!(rows_of(&rows, "project_files").len(), 1);
+        assert_eq!(rows_of(&rows, "projects").len(), 1);
+        assert_journal_retains(
+            &fx.db,
+            &[
+                ("projects", &fx.project_id),
+                ("project_files", &fx.file_id),
+                ("segments", &fx.segment_2),
+            ],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_file_whose_segment_was_added_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        let segment_3 = Uuid::new_v4().to_string();
+        fx.external()
+            .execute(
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,2,'New','新規',1)",
+                params![segment_3, fx.file_id, fx.project_id],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "segments"),
+            rows_where(&edited, "segments", &segment_3),
+            "the externally added segment must survive rollback (cascade loss)"
+        );
+        assert_eq!(rows_of(&after, "project_files"), rows_of(&before, "project_files"));
+        assert_eq!(rows_of(&after, "projects").len(), 1);
+        assert_eq!(rows_of(&after, "translation_memories"), Vec::<String>::new());
+        assert_eq!(rows_of(&after, "character_cards"), Vec::<String>::new());
+        assert!(fx.source_file().is_file());
+        assert!(!fx.avatar().exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[("projects", &fx.project_id), ("project_files", &fx.file_id)],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_tm_whose_unit_changed_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        fx.external()
+            .execute(
+                "UPDATE translation_units SET target='弐' WHERE id=?1",
+                [&fx.unit_2],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "translation_units"),
+            rows_where(&edited, "translation_units", &fx.unit_2),
+            "the edited unit must survive rollback (cascade loss)"
+        );
+        assert_eq!(
+            rows_of(&after, "translation_memories"),
+            rows_of(&before, "translation_memories")
+        );
+        assert_eq!(rows_where(&after, "translation_units", &fx.unit_1), Vec::<String>::new());
+        // Nothing else the restore owned survives: the project and everything
+        // under it is gone, and with it the link row it cascaded.
+        for table in [
+            "projects",
+            "project_files",
+            "segments",
+            "project_tm_links",
+            "character_cards",
+            "character_card_revisions",
+            "speaker_card_links",
+        ] {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        assert!(!fx.destination.exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[("translation_memories", &fx.tm_id), ("translation_units", &fx.unit_2)],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_card_and_avatar_when_revision_was_added_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        fx.external()
+            .execute(
+                "INSERT INTO character_card_revisions (card_id,revision,data,note) VALUES (?1,2,'{\"v\":2}','translator edit')",
+                [&fx.card_id],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "character_card_revisions"),
+            rows_where(&edited, "character_card_revisions", "translator edit"),
+            "the externally added revision must survive rollback (cascade loss)"
+        );
+        assert_eq!(rows_of(&after, "character_cards"), rows_of(&before, "character_cards"));
+        assert_eq!(rows_of(&after, "projects").len(), 1);
+        // The speaker link references the surviving card and project.
+        assert_eq!(rows_of(&after, "speaker_card_links"), rows_of(&before, "speaker_card_links"));
+        for table in [
+            "project_files",
+            "segments",
+            "translation_memories",
+            "translation_units",
+            "project_tm_links",
+        ] {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        assert!(fx.avatar().is_file(), "surviving card keeps its avatar on disk");
+        assert!(!fx.source_file().exists(), "removed file loses its asset");
+        assert!(!fx.destination.join(".housecat-restore-owner").exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[("projects", &fx.project_id), ("character_cards", &fx.card_id)],
+        );
+    }
+
+    #[test]
+    fn rollback_removes_everything_when_nothing_changed() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        recover_pending_restores(&fx.db).unwrap();
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        for table in ROLLBACK_TABLES {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        assert!(!fx.destination.exists());
+        assert!(!fx.marker.exists());
+        assert_eq!(journal_count(&fx.db), 0);
+    }
+
+    #[test]
+    fn rollback_failure_on_a_journal_row_deletes_nothing() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        // Corrupt the third row the reverse walk will visit so the row check
+        // fails after two rows have already been deleted inside the
+        // transaction.
+        let row_json: String = fx
+            .db
+            .get()
+            .unwrap()
+            .query_row("SELECT row_ids FROM restore_journal", [], |row| row.get(0))
+            .unwrap();
+        let mut rows: Vec<serde_json::Value> = serde_json::from_str(&row_json).unwrap();
+        assert!(rows.len() >= 3);
+        let position = rows.len() - 3;
+        rows.insert(
+            position,
+            serde_json::json!({
+                "table": "character_card_revisions",
+                "key": "broken:1",
+                "row": {"revision": 1, "data": "{}"}
+            }),
+        );
+        fx.db
+            .get()
+            .unwrap()
+            .execute(
+                "UPDATE restore_journal SET row_ids=?1",
+                [serde_json::to_string(&rows).unwrap()],
+            )
+            .unwrap();
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        let journal_before = journal_identities(&fx.db);
+
+        let result = recover_pending_restore(&fx.db, &fx.marker);
+        assert!(matches!(
+            result,
+            Err(ProjectBackupError::Invalid(message)) if message.contains("invalid card_id")
+        ));
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(after, before, "a failed rollback must delete nothing");
+        assert_eq!(journal_identities(&fx.db), journal_before);
+        assert_eq!(journal_state(&fx.db).as_deref(), Some("pending"));
+        assert!(fx.source_file().is_file());
+        assert!(fx.avatar().is_file());
+        assert!(fx.destination.join(".housecat-restore-owner").is_file());
+    }
+
+    #[test]
+    fn second_recovery_pass_after_partial_rollback_is_a_no_op() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        fx.external()
+            .execute(
+                "UPDATE segments SET target='さらば' WHERE id=?1",
+                [&fx.segment_2],
+            )
+            .unwrap();
+        recover_pending_restores(&fx.db).unwrap();
+        let after_first = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(rows_of(&after_first, "segments").len(), 1);
+        let journal_first = journal_identities(&fx.db);
+
+        // The retained journal is re-discovered at startup; recovery must
+        // leave the survivors and the record alone.
+        recover_pending_restores(&fx.db).unwrap();
+        assert!(fx.marker.is_file());
+        recover_pending_restore(&fx.db, &fx.marker).unwrap();
+        let after_second = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(after_second, after_first);
+        assert_eq!(journal_identities(&fx.db), journal_first);
+        assert_eq!(journal_state(&fx.db).as_deref(), Some("rolled_back_partial"));
+        assert!(fx.source_file().is_file());
+    }
 }
