@@ -159,11 +159,13 @@ fn parse_target_status(name: &str) -> SegmentStatus {
 
 /// Pre-translate every segment of a project from the given translation memories.
 ///
-/// Segments that are locked, or already translated when
+/// Segments that are locked, or whose target is present (`target_present`,
+/// which includes a deliberately empty target) when
 /// `settings.only_untranslated` is set, are counted as skipped and left
 /// untouched. For every remaining segment the best TM match is looked up and
-/// applied when [`classify_match`] says so. A repository failure while writing
-/// one segment is recorded in `errors` and the run continues.
+/// applied when [`classify_match`] says so and the unit carries nonempty
+/// target text. A repository failure while writing one segment is recorded in
+/// `errors` and the run continues.
 pub fn pretranslate_project(
     db: &Arc<Database>,
     project_id: Uuid,
@@ -203,8 +205,10 @@ pub fn pretranslate_project(
     let mut voice_resolver = VoiceScopeResolver::new(db);
 
     for segment in &segments {
-        // Skip if already translated and only_untranslated is set
-        if settings.only_untranslated && !segment.target.trim().is_empty() {
+        // Recipient eligibility is presence, not text: a present target — a
+        // deliberately blanked line included — is translated and is protected
+        // when `only_untranslated` is set. Only an absent target is filled.
+        if settings.only_untranslated && segment.target_present {
             result.skipped_segments += 1;
             continue;
         }
@@ -254,7 +258,12 @@ pub fn pretranslate_project(
         if let Some(best_match) = matches.first() {
             let decision = classify_match(best_match.match_type, best_match.score, settings);
 
-            if decision != MatchDecision::Skip {
+            // A donor must carry nonempty target text, by the same admission
+            // rule TM writes use. Applying an empty unit would mint a
+            // present-empty target nobody asked for.
+            let donor_has_text = !best_match.tu.target.trim().is_empty();
+
+            if decision != MatchDecision::Skip && donor_has_text {
                 let match_type = match best_match.match_type {
                     TmMatchType::ContextDouble => MatchType::ContextDouble,
                     TmMatchType::ContextSingle => MatchType::ContextSingle,
