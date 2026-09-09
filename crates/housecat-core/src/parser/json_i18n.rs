@@ -210,6 +210,7 @@ impl BilingualParser for JsonI18nParser {
                 id: Some(key.clone()),
                 source: text,
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes: Vec::new(),
                 context: Some(key),
@@ -236,11 +237,8 @@ impl BilingualParser for JsonI18nParser {
                 .id
                 .clone()
                 .unwrap_or_else(|| segment.context.clone().unwrap_or_default());
-            let text = if segment.target.is_empty() {
-                segment.source.clone()
-            } else {
-                segment.target.clone()
-            };
+            // Presence decides: present-empty writes "", absent writes the source.
+            let text = segment.export_text().to_string();
 
             // Handle nested keys using JSON pointer-style insertion
             let parts: Vec<&str> = key.split('.').collect();

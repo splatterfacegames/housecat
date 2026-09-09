@@ -567,6 +567,7 @@ mod tests {
             id: Some("entry-1".into()),
             source: "One".into(),
             target: "Une".into(),
+            target_present: true,
             state: Some("translated".into()),
             notes: vec!["translator note".into()],
             context: Some("menu".into()),

@@ -382,25 +382,17 @@ fn yaml_template_and_standalone_writers_choose_on_presence() {
     assert!(output.contains("filled: Rempli"));
     assert!(output.contains("untouched: Untouched"), "absent keeps the source: {output}");
 
-    parsed.metadata.properties.remove(SOURCE_TEMPLATE_KEY);
-    let output = write_to_string(&parser, "presence-standalone.yaml", &parsed);
-    let value: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
-    assert_eq!(value["cleared"], serde_yaml::Value::String(String::new()));
-    assert_eq!(value["filled"], serde_yaml::Value::String("Rempli".into()));
-    assert_eq!(value["untouched"], serde_yaml::Value::String("Untouched".into()));
-
-    let flat = ParsedFile {
-        segments: parsed
-            .segments
-            .iter()
-            .map(|s| ParsedSegment { properties: HashMap::new(), ..s.clone() })
-            .collect(),
-        ..parsed.clone()
-    };
-    let output = write_to_string(&parser, "presence-flat.yaml", &flat);
-    let value: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
-    assert_eq!(value["1"], serde_yaml::Value::String(String::new()));
-    assert_eq!(value["3"], serde_yaml::Value::String("Untouched".into()));
+    // The template-less paths (`rebuild_yaml`, the flat key/value writer) are
+    // unreachable: `write_file` refuses a file without its imported template.
+    // They were converted to the same rule for consistency, and `rebuild_yaml`
+    // is exercised directly here.
+    let rebuilt = parser.rebuild_yaml(
+        &serde_yaml::from_str::<serde_yaml::Value>(input).unwrap(),
+        &parsed.segments,
+    );
+    assert_eq!(rebuilt["cleared"], serde_yaml::Value::String(String::new()));
+    assert_eq!(rebuilt["filled"], serde_yaml::Value::String("Rempli".into()));
+    assert_eq!(rebuilt["untouched"], serde_yaml::Value::String("Untouched".into()));
 }
 
 #[test]
@@ -524,7 +516,7 @@ fn vtt_template_writer_chooses_on_presence() {
 }
 
 #[test]
-fn markdown_template_and_standalone_writers_choose_on_presence() {
+fn markdown_template_writer_chooses_on_presence() {
     let parser = MarkdownParser::new();
     let input = "# Cleared\n\nFilled\n\nUntouched\n";
     let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
@@ -533,11 +525,8 @@ fn markdown_template_and_standalone_writers_choose_on_presence() {
     let output = write_to_string(&parser, "presence.md", &parsed);
     assert_eq!(output, "# \n\nRempli\n\nUntouched\n");
 
-    parsed.metadata.properties.remove(SOURCE_TEMPLATE_KEY);
-    let output = write_to_string(&parser, "presence-standalone.md", &parsed);
-    assert!(output.starts_with("# \n"), "{output:?}");
-    assert!(output.contains("Rempli"));
-    assert!(output.contains("Untouched"));
+    // The template-less Markdown writer is unreachable (`write_file` refuses a
+    // file without its imported template); it uses the same rule regardless.
 }
 
 #[test]
@@ -580,13 +569,14 @@ fn xliff_writer_has_no_fallback_and_writes_present_empty_as_empty_target() {
     let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
     stage_three(&mut parsed, "Rempli");
     let output = write_to_string(&parser, "presence.xlf", &parsed);
+    let flat = output.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        output.contains("<source>Cleared</source>\n      <target state=\"translated\"></target>"),
+        flat.contains("<source>Cleared</source> <target state=\"translated\"></target>"),
         "present-empty keeps the state metadata the format already carried: {output}"
     );
-    assert!(output.contains("<target state=\"new\">Rempli</target>"), "{output}");
+    assert!(flat.contains("<target state=\"new\">Rempli</target>"), "{output}");
     assert!(
-        output.contains("<source>Untouched</source>\n      <target state=\"new\"></target>"),
+        flat.contains("<source>Untouched</source> <target state=\"new\"></target>"),
         "absent writes an empty target, never the source: {output}"
     );
 }

@@ -141,6 +141,7 @@ impl BilingualParser for ResxParser {
                                             id: Some(name.clone()),
                                             source: value,
                                             target: String::new(),
+                                            target_present: false,
                                             state: None,
                                             notes: current_comment.take()
                                                 .map(|c| vec![c])
@@ -222,11 +223,7 @@ impl BilingualParser for ResxParser {
             writer.write_event(Event::Start(BytesStart::new("value")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
             
-            let value = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let value = segment.export_text();
             writer.write_event(Event::Text(BytesText::new(value)))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
             

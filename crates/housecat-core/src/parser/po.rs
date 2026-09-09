@@ -290,14 +290,18 @@ impl BilingualParser for PoParser {
                 properties.insert("references".to_string(), references.join(" "));
             }
 
+            let target = if msgid_plural.is_some() {
+                msgstr_plural.get(&0).cloned().unwrap_or_default()
+            } else {
+                msgstr.to_string()
+            };
             segments.push(ParsedSegment {
                 id: msgctxt.clone(),
                 source: msgid.to_string(),
-                target: if msgid_plural.is_some() {
-                    msgstr_plural.get(&0).cloned().unwrap_or_default()
-                } else {
-                    msgstr.to_string()
-                },
+                // Import lift: `msgstr ""` is absent. The fuzzy flag and the
+                // per-form `msgstr_N` properties stay round-trip metadata.
+                target_present: !target.is_empty(),
+                target,
                 state: if flags.contains(&"fuzzy".to_string()) {
                     Some("needs-translation".to_string())
                 } else if msgid_plural.is_some()
@@ -816,6 +820,9 @@ fn parse_template_entry(block: &str) -> ParserResult<ParsedSegment> {
     Ok(ParsedSegment {
         id: context.clone(),
         source: msgid,
+        // The template entry is compared by text only; its lift is the same
+        // rule so the pair stays valid.
+        target_present: !target.is_empty(),
         target,
         state: None,
         notes: Vec::new(),
@@ -1362,6 +1369,7 @@ msgstr "old"
                 id: None,
                 source: "One".into(),
                 target: "One target".into(),
+                target_present: true,
                 state: None,
                 notes: vec![],
                 context: None,

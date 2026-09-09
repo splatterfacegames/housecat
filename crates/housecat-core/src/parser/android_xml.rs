@@ -213,6 +213,7 @@ impl BilingualParser for AndroidXmlParser {
                                     id: Some(segment_id),
                                     source: content,
                                     target: String::new(),
+                                    target_present: false,
                                     state: None,
                                     notes: Vec::new(),
                                     context: current_name.clone(),
@@ -243,6 +244,7 @@ impl BilingualParser for AndroidXmlParser {
                             id: current_name.clone(),
                             source: content,
                             target: String::new(),
+                            target_present: false,
                             state: None,
                             notes: Vec::new(),
                             context: current_name.clone(),
@@ -264,6 +266,7 @@ impl BilingualParser for AndroidXmlParser {
                             id: current_name.clone(),
                             source: content,
                             target: String::new(),
+                            target_present: false,
                             state: None,
                             notes: Vec::new(),
                             context: current_name.clone(),
@@ -371,11 +374,7 @@ impl BilingualParser for AndroidXmlParser {
         // Write string elements
         for segment in string_segments {
             let name = segment.id.clone().unwrap_or_else(|| segment.context.clone().unwrap_or_default());
-            let text = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let text = segment.export_text();
 
             let mut string_start = BytesStart::new("string");
             string_start.push_attribute(("name", name.as_str()));
@@ -422,11 +421,7 @@ impl BilingualParser for AndroidXmlParser {
             });
 
             for segment in sorted_items {
-                let text = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let text = segment.export_text();
 
                 writer
                     .write_event(Event::Start(BytesStart::new("item")))
@@ -465,11 +460,7 @@ impl BilingualParser for AndroidXmlParser {
             });
 
             for segment in sorted_items {
-                let text = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let text = segment.export_text();
                 let quantity = segment.properties.get("quantity").map(|s| s.as_str()).unwrap_or("other");
 
                 let mut item_start = BytesStart::new("item");

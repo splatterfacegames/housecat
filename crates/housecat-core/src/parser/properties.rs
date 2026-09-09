@@ -252,6 +252,7 @@ impl BilingualParser for PropertiesParser {
                     id: Some(key_decoded.clone()),
                     source: value,
                     target: String::new(),
+                    target_present: false,
                     state: None,
                     notes: comments.clone(),
                     context: Some(key_decoded),
@@ -294,11 +295,7 @@ impl BilingualParser for PropertiesParser {
                 .map(|s| s.as_str())
                 .unwrap_or("unnamed");
             
-            let value = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let value = segment.export_text();
             
             // Encode and write
             let encoded_key = Self::encode_key(key);

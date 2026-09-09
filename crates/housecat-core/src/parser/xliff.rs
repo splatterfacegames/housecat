@@ -87,6 +87,7 @@ impl XliffParser {
                                 id,
                                 source: String::new(),
                                 target: String::new(),
+                                target_present: false,
                                 state: None,
                                 notes: Vec::new(),
                                 context: resname,
@@ -137,8 +138,12 @@ impl XliffParser {
                 Ok(Event::End(ref e)) => {
                     match e.name().as_ref() {
                         b"trans-unit" => {
-                            if let Some(seg) = current_segment.take() {
+                            if let Some(mut seg) = current_segment.take() {
                                 if !seg.source.is_empty() {
+                                    // Import lift: `<target/>`, `<target></target>`
+                                    // and a missing target are all absent; the
+                                    // `state` attribute stays metadata.
+                                    seg.target_present = !seg.target.is_empty();
                                     segments.push(seg);
                                 }
                             }
@@ -265,6 +270,7 @@ impl XliffParser {
                                     id: segment_id,
                                     source: String::new(),
                                     target: String::new(),
+                                    target_present: false,
                                     state: None,
                                     notes: Vec::new(),
                                     context: None,
@@ -291,8 +297,10 @@ impl XliffParser {
                             current_unit_id = None;
                         }
                         b"segment" => {
-                            if let Some(seg) = current_segment.take() {
+                            if let Some(mut seg) = current_segment.take() {
                                 if !seg.source.is_empty() {
+                                    // Import lift, as for 1.2.
+                                    seg.target_present = !seg.target.is_empty();
                                     segments.push(seg);
                                 }
                             }

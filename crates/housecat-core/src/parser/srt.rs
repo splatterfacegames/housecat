@@ -131,6 +131,7 @@ impl BilingualParser for SrtParser {
                 id: Some(index.to_string()),
                 source: text,
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes: Vec::new(),
                 context: None,
@@ -190,11 +191,7 @@ impl BilingualParser for SrtParser {
                 ));
             }
             for (segment, (start, end, ending_len)) in file.segments.iter().zip(cues.iter()).rev() {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let value = segment.export_text();
                 let start_ms = Self::parse_timecode(
                     segment
                         .properties
@@ -254,11 +251,7 @@ impl BilingualParser for SrtParser {
                     "SRT cue has invalid time range".to_string(),
                 ));
             }
-            let text = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let text = segment.export_text();
 
             let newline = if file
                 .metadata
@@ -386,6 +379,7 @@ With multiple lines.
         let parser = SrtParser::new();
         let mut parsed = parser.parse_bytes(input).unwrap();
         parsed.segments[0].target = "Bonjour".into();
+        parsed.segments[0].target_present = true;
         let path = std::env::temp_dir().join(format!("housecat-srt-{}.srt", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();
         let output = std::fs::read(&path).unwrap();

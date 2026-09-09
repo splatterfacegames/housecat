@@ -158,6 +158,8 @@ impl XlsxParser {
             segments.push(ParsedSegment {
                 id,
                 source,
+                // Import lift: a bilingual sheet has no empty-target syntax.
+                target_present: !target.is_empty(),
                 target: target.clone(),
                 state: if target.is_empty() {
                     None
@@ -548,6 +550,7 @@ mod tests {
                     id: Some("1".to_string()),
                     source: "I can't do that.".to_string(),
                     target: "それはできない。".to_string(),
+                    target_present: true,
                     state: Some("translated".to_string()),
                     notes: vec![],
                     context: Some("TEXT, input.moon".to_string()),
@@ -559,6 +562,7 @@ mod tests {
                     id: Some("2".to_string()),
                     source: "Tom & \"Jerry\" <ok>".to_string(),
                     target: String::new(),
+                    target_present: false,
                     state: None,
                     notes: vec![],
                     context: None,
