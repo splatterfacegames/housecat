@@ -6901,9 +6901,11 @@ mod tests {
             params![
                 completed_id.0.to_string(),
                 fixture.base.project.to_string(),
+                // Schema 2 became a supported grid pair in L02-07; 3 is the
+                // smallest schema this build does not know.
                 GRID_OPERATION_KIND,
                 "desktop:local",
-                2,
+                3,
                 future_hash,
                 json,
                 now,
@@ -6919,7 +6921,7 @@ mod tests {
                 completed_id.0.to_string(),
                 GRID_OPERATION_KIND,
                 "desktop:local",
-                2,
+                3,
                 future_hash,
                 json,
                 r#"{"future":true}"#,
@@ -6951,7 +6953,7 @@ mod tests {
             RecoverableBatchOperation::Unsupported {
                 operation_id: id,
                 kind,
-                request_schema: 2
+                request_schema: 3
             } if *id == completed_id && kind == GRID_OPERATION_KIND
         )));
         let replay = ResumeBatchOperationRequest {
