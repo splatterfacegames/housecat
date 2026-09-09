@@ -224,7 +224,7 @@ abandoned worktree.
 
 **Disk:** B: holds ~130 worktrees and several Cargo targets and has filled to
 zero bytes mid-commit. Workers use a private `CARGO_TARGET_DIR`
-(`B:\housecat	arget-<slice>`). `debug/incremental` under any target is
+(`B:\housecat\target-<slice>`). `debug/incremental` under any target is
 always safe to delete; nothing else is, without checking what holds it.
 
 ## Key Documentation
