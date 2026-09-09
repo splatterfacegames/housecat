@@ -530,6 +530,12 @@ struct Witnesses {
 }
 
 const V1_BATCH_KINDS: [&str; 3] = ["edit_segment_batch", "edit_segment_grid_batch", "undo_segment_batch"];
+/// The registered `(kind, request_schema)` pairs whose canonical envelope
+/// is a typed ownership witness: the four baseline kinds at schema 1, and
+/// the same kinds at schema 2 now that their decoders and services have
+/// landed (L02-06 single edit, L02 batch V2). Anything else has no
+/// envelope witness and needs a dispatch row or a provenance decision.
+const REGISTERED_ENVELOPE_SCHEMAS: [i64; 2] = [1, 2];
 
 fn header_matches(request: &serde_json::Map<String, serde_json::Value>, kind: &str, actor: &str, schema: i64) -> bool {
     request.get("kind").and_then(serde_json::Value::as_str) == Some(kind)
@@ -586,14 +592,15 @@ fn history_witnesses(conn: &Connection) -> ArchiveResult<BTreeMap<Uuid, Witnesse
             entry.diagnostics.push(format!("{record_type} header disagrees with its columns"));
             continue;
         }
-        if schema == 1 && V1_BATCH_KINDS.contains(&kind.as_str()) {
+        let registered = REGISTERED_ENVELOPE_SCHEMAS.contains(&schema);
+        if registered && V1_BATCH_KINDS.contains(&kind.as_str()) {
             match request.get("project_id").and_then(serde_json::Value::as_str).and_then(parse_canonical_uuid) {
                 Some(project) => {
                     entry.projects.insert(project);
                 }
                 None => entry.diagnostics.push(format!("{record_type} V1 batch envelope has no canonical project_id")),
             }
-        } else if schema == 1 && kind == "edit_segment" && record_type == "operation" {
+        } else if registered && kind == "edit_segment" && record_type == "operation" {
             if let Some(segment) = request.get("segment_id").and_then(serde_json::Value::as_str) {
                 let live: Option<String> = conn
                     .query_row("SELECT project_id FROM segments WHERE id=?1", [segment], |r| r.get(0))
@@ -1372,6 +1379,115 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     Ok(Closure { tables, assets, projections, catalog_owners })
 }
 
+/// Contract "Inclusion": an unknown live user table with unclassified
+/// ownership blocks a complete project claim.
+fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
+    const WORKSPACE_TABLES: [&str; 12] = [
+        "mt_configs",
+        "app_settings",
+        "schema_version",
+        "restore_journal",
+        "operation_dispatch_meta",
+        "workspace_admission",
+        "tu_fts",
+        "tu_fts_data",
+        "tu_fts_idx",
+        "tu_fts_docsize",
+        "tu_fts_config",
+        // Burned lineage retained by the legacy card repair; classified as
+        // workspace history, never project content.
+        "character_cards_legacy",
+    ];
+    let known: HashSet<&str> = CONTENT_TABLES
+        .into_iter()
+        .chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance"])
+        .chain(WORKSPACE_TABLES)
+        .chain(["project_character_cards_legacy"])
+        .collect();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for table in tables {
+        if !known.contains(table.as_str()) {
+            return Err(ArchiveError::DependencyUnavailable(format!(
+                "live table {table} has unclassified ownership; a complete project archive cannot be claimed (the workspace path retains it)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The `validate_dispatch_ledger_data`-equivalent and migration-10 presence
+/// checks, run on the destination inside the insertion transaction so a
+/// failure rolls the whole restore back (contract "Restore and destination
+/// provenance": validated at the destination's actual installed schema).
+fn validate_destination_ledger(conn: &Connection) -> ArchiveResult<()> {
+    let contradictory: bool = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM operation_dispatches d
+            LEFT JOIN operations o ON o.id = d.operation_id
+            LEFT JOIN projects p ON p.id = d.project_id
+            WHERE p.id IS NULL
+               OR d.request_schema <= 0
+               OR (d.state = 'pending' AND (d.completed_at IS NOT NULL OR d.acknowledged_at IS NOT NULL OR o.id IS NOT NULL))
+               OR (d.state = 'completed' AND (d.completed_at IS NULL OR o.id IS NULL
+                    OR o.kind <> d.kind OR o.actor_id <> d.actor_id OR o.request_schema <> d.request_schema
+                    OR o.request_sha256 <> d.request_sha256 OR o.request_json <> d.request_json))
+               OR d.state NOT IN ('pending', 'completed'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if contradictory {
+        return Err(invalid("destination ledger: dispatch rows contradict terminal operation or timestamp provenance"));
+    }
+    let orphaned: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operation_dispatch_legacy l LEFT JOIN operations o ON o.id = l.operation_id WHERE o.id IS NULL)",
+        [],
+        |r| r.get(0),
+    )?;
+    if orphaned {
+        return Err(invalid("destination ledger: operation_dispatch_legacy names an unknown operation"));
+    }
+    let overlap: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operation_dispatch_legacy l JOIN operation_dispatches d ON d.operation_id = l.operation_id)",
+        [],
+        |r| r.get(0),
+    )?;
+    if overlap {
+        return Err(invalid("destination ledger: an operation is both dispatched and pre-v9 legacy"));
+    }
+    let unmarked: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operations o WHERE o.kind IN ('edit_segment_batch', 'edit_segment_grid_batch', 'undo_segment_batch')
+            AND NOT EXISTS (SELECT 1 FROM operation_dispatches d WHERE d.operation_id = o.id)
+            AND NOT EXISTS (SELECT 1 FROM operation_dispatch_legacy l WHERE l.operation_id = o.id)
+            AND NOT EXISTS (SELECT 1 FROM operation_project_provenance p WHERE p.operation_id = o.id))",
+        [],
+        |r| r.get(0),
+    )?;
+    if unmarked {
+        return Err(invalid("destination ledger: a known batch operation has neither a dispatch row nor pre-v9 provenance nor a project provenance decision"));
+    }
+    for (table, text_column, presence_column) in [
+        ("segments", "target", "target_present"),
+        ("segment_revisions", "target_text", "target_present"),
+        ("edit_drafts", "latest_target", "latest_target_present"),
+    ] {
+        let bad: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {table} WHERE typeof({text_column}) <> 'text' OR typeof({presence_column}) <> 'integer'
+                 OR {presence_column} NOT IN (0,1) OR ({presence_column} = 0 AND {text_column} <> ''))"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        if bad {
+            return Err(invalid(format!("destination {table} contains invalid target presence data")));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum OwnerKind {
     File,
@@ -1405,6 +1521,19 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
     if installed != Some(codec::REQUIRED_INSTALLED_SCHEMA) {
         return Err(invalid("installation dispatch lineage is missing or not installed_schema 9"));
     }
+    // Settle or refuse: a restore journal (of either generation) that still
+    // names this project makes its state unattributable.
+    let unresolved: Option<String> = tx
+        .query_row(
+            "SELECT restore_id FROM restore_journal WHERE project_id = ?1 AND state <> ?2 LIMIT 1",
+            params![project_id.to_string(), ROLLED_BACK_PARTIAL],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(restore_id) = unresolved {
+        return Err(ArchiveError::AdmissionBlocked { restore_id, reason: "an unresolved restore journal names this project".into() });
+    }
+    refuse_unknown_tables(&tx)?;
     let closure = select_closure(&tx, project_id)?;
     let mut extra_leases = Vec::new();
     for owner in &closure.catalog_owners {
@@ -2364,6 +2493,7 @@ pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, des
                 owned.push(JournalEntry { table: table.into(), key: key_json(&key), fingerprint: fingerprint(table, &stored)? });
             }
         }
+        validate_destination_ledger(&conn)?;
         let journal = SuccessorJournal {
             format: ARCHIVE_FORMAT,
             project_id: p,

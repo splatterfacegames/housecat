@@ -707,6 +707,14 @@ fn backup_then_restore_into_a_fresh_database_is_row_for_row_and_member_for_membe
     for projection in &read.manifest.projections {
         assert_ne!(projection.source_value, projection.archive_value, "{projection:?}");
     }
+    let root_projection = read.manifest.projections.iter().find(|p| p.table == "projects").unwrap();
+    assert_eq!(root_projection.source_value, serde_json::json!(seed.project_root.to_string_lossy()));
+    assert_eq!(root_projection.archive_value, serde_json::json!(""));
+    // The V1 single edit keeps its legacy marker and every change ordinal.
+    let legacy: i64 = conn.query_row("SELECT COUNT(*) FROM operation_dispatch_legacy WHERE operation_id=?", [seed.single_operation.to_string()], |r| r.get(0)).unwrap();
+    assert_eq!(legacy, 1);
+    let ordinals: i64 = conn.query_row("SELECT COUNT(*) FROM operation_changes WHERE operation_id=?", [seed.single_operation.to_string()], |r| r.get(0)).unwrap();
+    assert_eq!(ordinals, 2);
     // Presence pairs restored exactly.
     let pairs: Vec<(String, i64)> = conn
         .prepare("SELECT target, target_present FROM segments WHERE project_id=? ORDER BY idx")
