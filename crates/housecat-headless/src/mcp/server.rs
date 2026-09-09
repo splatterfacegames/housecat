@@ -1778,6 +1778,13 @@ impl HousecatMcp {
         let project_id = self.project_id(params, &["project_id"]).await?;
         let path = PathBuf::from(req_str(params, "file_path")?);
         let format = detect_format(&path);
+        if format == housecat_core::models::FileFormat::Docx {
+            // The same body the CLI subcommand runs; the preserved service
+            // registers the epoch and binds every unit.
+            let receipt = crate::cli::file::import_docx(&self.rt.db, project_id, &path)
+                .map_err(internal)?;
+            return Self::json_response(serde_json::to_value(receipt).map_err(internal)?);
+        }
         let parsed = parse_file_by_format(&path, format).map_err(parser_error)?;
 
         let filename = path
@@ -3595,6 +3602,40 @@ mod tests {
         assert!(required.contains(&json!("expected_revision")));
         assert!(required.contains(&json!("patch")));
         assert_eq!(edit.input_schema["properties"]["expected_revision"]["type"], "integer");
+    }
+
+    /// Packet L00-02, item 2: `file_import` of a `.docx` reaches the
+    /// preserved service; the rows say so.
+    #[tokio::test]
+    async fn mcp_file_import_routes_docx_to_the_preserved_service() {
+        const DOCX: &[u8] = include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        let dir = TempDir::new("docx-import");
+        let (mcp, project_id) = server_with_project(dir.path());
+        let source = dir.path().join("doc.docx");
+        std::fs::write(&source, DOCX).unwrap();
+        let response = mcp.dispatch("file_import", &import_params(&project_id, &source)).await.unwrap();
+        let CallToolResponse::Complete(result) = response else { panic!("expected completed tool") };
+        assert!(!result.is_error.unwrap_or(false));
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value = serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        let file_id = body["file_id"].as_str().unwrap().to_string();
+        let conn = mcp.rt.db.get().unwrap();
+        let current: i64 = conn
+            .query_row("SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", [&file_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(current, 1);
+        let unbound_or_present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM segments WHERE file_id = ? AND (target_present <> 0 OR metadata NOT LIKE '%housecat:docx-unit%')",
+                [&file_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unbound_or_present, 0, "every segment is absent and bound; no legacy row");
+        assert_eq!(body["unit_count"].as_i64().unwrap(), conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM segments WHERE file_id = ?", [&file_id], |r| r.get(0)).unwrap());
+        drop(conn);
+        let error = mcp.dispatch("file_import", &import_params(&project_id, &source)).await.unwrap_err();
+        assert!(error.message.contains("already_imported"), "{error:?}");
     }
 
     /// Packet L00-02, item 1: `segment_find` with `replace` persists the

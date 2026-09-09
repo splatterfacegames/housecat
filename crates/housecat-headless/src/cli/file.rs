@@ -115,6 +115,25 @@ pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segmen
     }
 }
 
+/// The one body behind `file import` of a `.docx` and the MCP `file_import`
+/// of one (packet L00-02, item 2): the preserved service registers the
+/// original as the file's current epoch and binds every unit. The legacy
+/// string parser is no longer an import route for DOCX; a legacy project
+/// reaches it only through `convert_legacy_docx_project`. A second import
+/// of the same path is the service's refusal naming the current epoch.
+pub(crate) fn import_docx(
+    db: &Database,
+    project_id: Uuid,
+    path: &std::path::Path,
+) -> Result<housecat_core::services::docx_delivery::DocxImportReceipt, String> {
+    use housecat_core::db::archive_store::AssetStore;
+    use housecat_core::services::docx_delivery::import_docx_preserved;
+
+    let store = AssetStore::for_database(db);
+    import_docx_preserved(db, &store, project_id, path)
+        .map_err(|error| format!("{}: {error}", error.code()))
+}
+
 /// The one body behind `file export-preserved` and the MCP
 /// `file_export_preserved` tool: the asset store beside the database, the
 /// service call, and the service's machine code in front of its message.
@@ -146,6 +165,12 @@ impl FileArgs {
                 let project_uuid = Uuid::parse_str(project_id)?;
                 let path = PathBuf::from(file_path);
                 let format = detect_format(&path);
+                if format == housecat_core::models::FileFormat::Docx {
+                    let receipt = import_docx(&rt.db, project_uuid, &path)
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    println!("{}", serde_json::to_string_pretty(&receipt)?);
+                    return Ok(());
+                }
                 let parsed = parse_file_by_format(&path, format).map_err(|e| anyhow::anyhow!("{}", e))?;
 
                 let filename = path.file_name()
@@ -1046,5 +1071,86 @@ SC01_0030,,ナレーション行です。,\r\n";
                 "a WebVTT millisecond separator reached an SRT file: {line}",
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod docx_import_tests {
+    //! Packet L00-02, item 2: `file import` of a `.docx` yields a preserved
+    //! epoch and bound segments; a second import is refused naming it.
+
+    use std::sync::Arc;
+
+    use uuid::Uuid;
+
+    use super::*;
+    use housecat_core::models::{LanguageCode, Project};
+    use housecat_core::AppState;
+
+    const DOCX: &[u8] = include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+
+    fn runtime() -> Runtime {
+        let db = Arc::new(Database::in_memory().expect("in-memory database"));
+        Runtime {
+            state: AppState { db: Arc::clone(&db) },
+            db,
+        }
+    }
+
+    fn count(db: &Database, sql: &str, id: &Uuid) -> i64 {
+        db.get().unwrap().query_row(sql, [id.to_string()], |row| row.get(0)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn import_routes_docx_to_the_preserved_service() {
+        let dir = std::env::temp_dir().join(format!("housecat-cli-docx-{}-{}", std::process::id(), Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("doc.docx");
+        std::fs::write(&source, DOCX).unwrap();
+        let rt = runtime();
+        let project = Project::new(
+            "docx".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            dir.clone(),
+        );
+        ProjectRepository::new(&rt.db).create_project(&project).unwrap();
+        FileArgs {
+            cmd: FileCommand::Import {
+                project_id: project.id.to_string(),
+                file_path: source.to_string_lossy().into_owned(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap();
+        let file_id: String = rt
+            .db
+            .get()
+            .unwrap()
+            .query_row("SELECT id FROM project_files WHERE project_id = ?", [project.id.to_string()], |row| row.get(0))
+            .unwrap();
+        let file_id = Uuid::parse_str(&file_id).unwrap();
+        assert_eq!(count(&rt.db, "SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", &file_id), 1);
+        assert!(count(&rt.db, "SELECT COUNT(*) FROM segments WHERE file_id = ?", &file_id) > 0);
+        assert_eq!(
+            count(&rt.db, "SELECT COUNT(*) FROM segments WHERE file_id = ? AND (target_present <> 0 OR metadata NOT LIKE '%housecat:docx-unit%')", &file_id),
+            0,
+            "every segment is absent and bound; no legacy row"
+        );
+        // A second import is refused naming the epoch; nothing new is written.
+        let error = FileArgs {
+            cmd: FileCommand::Import {
+                project_id: project.id.to_string(),
+                file_path: source.to_string_lossy().into_owned(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("already_imported"), "{error}");
+        assert_eq!(count(&rt.db, "SELECT COUNT(*) FROM project_files WHERE project_id = ?", &project.id), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
