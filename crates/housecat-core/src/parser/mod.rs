@@ -101,9 +101,51 @@ pub fn parse_file_by_format(path: &Path, format: FileFormat) -> ParserResult<Par
     }
 }
 
+/// Where a file's export goes. Decided from the file's format and its
+/// explicit `format_profile` binding only: never from bytes, target text or
+/// an extension guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportDispatch {
+    /// The string-only `ParsedFile` writer for this format.
+    ParsedFileWriter(FileFormat),
+    /// `services::docx_delivery::export_docx_preserved`: the preserved
+    /// engine renders from the committed presence pairs under a lease.
+    DocxPreservedV1,
+}
+
+/// Explicit export dispatch for a file, from its format and file-level
+/// properties. A `format_profile` the dispatcher does not know is an error,
+/// not a fallback to the string writer.
+pub fn export_dispatch(
+    format: FileFormat,
+    file_properties: &std::collections::HashMap<String, String>,
+) -> ParserResult<ExportDispatch> {
+    match (format, file_properties.get(FORMAT_PROFILE_KEY).map(String::as_str)) {
+        (FileFormat::Docx, Some(DOCX_PRESERVED_V1_PROFILE)) => Ok(ExportDispatch::DocxPreservedV1),
+        (_, Some(DOCX_PRESERVED_V1_PROFILE)) => Err(ParserError::InvalidFormat(format!(
+            "format profile {DOCX_PRESERVED_V1_PROFILE} on a {format:?} file"
+        ))),
+        (_, Some(other)) => Err(ParserError::Unsupported(format!(
+            "unknown format profile {other:?}"
+        ))),
+        (format, None) => Ok(ExportDispatch::ParsedFileWriter(format)),
+    }
+}
+
 /// Write a `ParsedFile` to disk using the parser matching its format.
 /// Errors for formats without write support (DOCX, XLSX, ...).
+///
+/// A preserved DOCX (`format_profile = docx_preserved_v1`) never reaches a
+/// string writer from here: the error names the service entry instead.
 pub fn write_file_by_format(path: &Path, file: &ParsedFile) -> ParserResult<()> {
+    if export_dispatch(file.format, &file.metadata.properties)? == ExportDispatch::DocxPreservedV1 {
+        return Err(ParserError::Unsupported(
+            "preserved DOCX exports through services::docx_delivery::export_docx_preserved \
+             (desktop export_file_preserved, CLI `file export-preserved`, MCP \
+             file_export_preserved), not the string writer"
+                .to_string(),
+        ));
+    }
     match file.format {
         FileFormat::Xliff | FileFormat::Xliff2 => XliffParser::new().write_file(path, file),
         FileFormat::SdlXliff => SdlXliffParser::new().write_file(path, file),
@@ -279,6 +321,46 @@ mod projection_tests {
         assert_eq!(restored.target, parsed.target);
         assert_eq!(restored.properties.get("opaque"), Some(&"keep".to_string()));
         assert!(!restored.properties.contains_key("state"));
+    }
+
+    #[test]
+    fn export_dispatch_is_explicit_and_never_falls_back() {
+        let mut preserved = std::collections::HashMap::new();
+        preserved.insert(FORMAT_PROFILE_KEY.to_string(), DOCX_PRESERVED_V1_PROFILE.to_string());
+        assert_eq!(
+            export_dispatch(FileFormat::Docx, &preserved).unwrap(),
+            ExportDispatch::DocxPreservedV1
+        );
+        assert_eq!(
+            export_dispatch(FileFormat::Docx, &Default::default()).unwrap(),
+            ExportDispatch::ParsedFileWriter(FileFormat::Docx)
+        );
+        // The profile on the wrong format, or an unknown profile, is an
+        // error rather than a string-writer fallback.
+        assert!(export_dispatch(FileFormat::Xliff, &preserved).is_err());
+        let mut unknown = std::collections::HashMap::new();
+        unknown.insert(FORMAT_PROFILE_KEY.to_string(), "docx_preserved_v2".to_string());
+        assert!(export_dispatch(FileFormat::Docx, &unknown).is_err());
+        // A preserved DOCX never reaches a string writer.
+        let file = ParsedFile {
+            segments: Vec::new(),
+            source_lang: None,
+            target_lang: None,
+            format: FileFormat::Docx,
+            metadata: FileMetadata { properties: preserved, ..Default::default() },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("never.docx");
+        let error = write_file_by_format(&out, &file).unwrap_err();
+        assert!(error.to_string().contains("export_docx_preserved"), "{error}");
+        assert!(!out.exists());
+        // The legacy DOCX path stays exactly as unsupported as before.
+        let legacy = ParsedFile { metadata: FileMetadata::default(), ..file };
+        assert!(matches!(
+            write_file_by_format(&out, &legacy),
+            Err(ParserError::Unsupported(_))
+        ));
+        assert!(!out.exists());
     }
 
     #[test]
