@@ -31,6 +31,21 @@
       "path": "v2-batch-receipt.json",
       "sha256": "9b2a37624c8d407911bed47942ed6962aa9194184d6c3cdd3ec6c8136809010a",
       "intent": "Schema-2 receipt requires target_present and exercises absent-to-present-empty history."
+    },
+    {
+      "path": "edit-v2-set-empty-request.json",
+      "sha256": "b6737c499c657e53f25a7781d972ddd130ebb26ad6088b4665961a11710ed8a6",
+      "intent": "Schema-2 single-edit Set(\"\") request with its recorded canonical bytes and sha256; the service must reproduce both byte for byte."
+    },
+    {
+      "path": "edit-v2-unset-request.json",
+      "sha256": "f8a9dd2ae0e1cd9953fce511995918bcafc5520a3d24998ca138d38c4adbb9f9",
+      "intent": "Schema-2 single-edit Unset request carrying a draft key, with its recorded canonical bytes and sha256."
+    },
+    {
+      "path": "edit-v2-set-empty-receipt.json",
+      "sha256": "55bb693aed8363891cc81374efc29b18196f9396976dd71bbe1872f0890947cd",
+      "intent": "Schema-2 applied single-edit receipt for absent-to-present-empty; decodes strictly and re-serializes to the same value."
     }
   ]
 }
