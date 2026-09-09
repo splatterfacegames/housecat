@@ -26,7 +26,7 @@ use crate::models::{
 use super::edit::{
     apply_planned_changes, insert_outcome, rejected, same_editable_state, sha256,
     verify_stored_metadata, verify_stored_operation, EditServiceError, OperationEnvelope,
-    PlannedSegmentChange,
+    PlannedSegmentChange, ProvenanceScope,
 };
 
 const BATCH_REQUEST_SCHEMA: i64 = 1;
@@ -1174,7 +1174,12 @@ fn commit_outcome(
 ) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
     {
         let repo = OperationRepository::new(&tx);
+        let project_id = canonical_project_id(&operation.request_json)?;
+        // A rejection or conflict addressed no segment durably: its
+        // context is plain, its scope the request's project.
+        let scope = ProvenanceScope::project(project_id, vec![]);
         insert_outcome(
+            &tx,
             &repo,
             operation.operation_id,
             &operation.actor_id,
@@ -1183,8 +1188,8 @@ fn commit_outcome(
             &operation.request_sha256,
             &operation.request_json,
             &outcome,
+            &scope,
         )?;
-        let project_id = canonical_project_id(&operation.request_json)?;
         repo.complete_dispatch(&new_dispatch(project_id, operation))?;
     }
     tx.commit()?;
@@ -3552,7 +3557,10 @@ fn commit_outcome_v2(
 ) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
     {
         let repo = OperationRepository::new(&tx);
+        let project_id = canonical_project_id(&operation.request_json)?;
+        let scope = ProvenanceScope::project(project_id, vec![]);
         insert_outcome(
+            &tx,
             &repo,
             operation.operation_id,
             &operation.actor_id,
@@ -3561,8 +3569,8 @@ fn commit_outcome_v2(
             &operation.request_sha256,
             &operation.request_json,
             &outcome,
+            &scope,
         )?;
-        let project_id = canonical_project_id(&operation.request_json)?;
         repo.complete_dispatch(&new_dispatch(project_id, operation))?;
     }
     tx.commit()?;
@@ -3629,6 +3637,7 @@ fn apply_planned_changes_v2(
     after_cas: Option<FailPoint<'_>>,
 ) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
     let repo = OperationRepository::new(tx);
+    let scope = operation.provenance_scope(changes.iter().map(|change| change.after.segment_id))?;
     if let Some(stored) = repo.find_operation(operation.operation_id)? {
         verify_stored_operation(&stored)?;
         if stored.request_json == operation.request_json {
@@ -3652,6 +3661,7 @@ fn apply_planned_changes_v2(
         let Some(before) = repo.load_segment_snapshot_v2(change.after.segment_id)? else {
             let outcome = rejected("not_found", "planned segment does not exist");
             insert_outcome(
+                tx,
                 &repo,
                 operation.operation_id,
                 &operation.actor_id,
@@ -3660,6 +3670,7 @@ fn apply_planned_changes_v2(
                 &operation.request_sha256,
                 &operation.request_json,
                 &outcome,
+                &scope,
             )?;
             return Ok(outcome);
         };
@@ -3673,6 +3684,7 @@ fn apply_planned_changes_v2(
             entity_ids: conflicts,
         };
         insert_outcome(
+            tx,
             &repo,
             operation.operation_id,
             &operation.actor_id,
@@ -3681,6 +3693,7 @@ fn apply_planned_changes_v2(
             &operation.request_sha256,
             &operation.request_json,
             &outcome,
+            &scope,
         )?;
         return Ok(outcome);
     }
@@ -3733,6 +3746,7 @@ fn apply_planned_changes_v2(
         value: BatchEditReceiptV2 { changes: receipts },
     };
     insert_outcome(
+        tx,
         &repo,
         operation.operation_id,
         &operation.actor_id,
@@ -3741,6 +3755,7 @@ fn apply_planned_changes_v2(
         &operation.request_sha256,
         &operation.request_json,
         &outcome,
+        &scope,
     )?;
     for (ordinal, (before, after)) in applied_changes.iter().enumerate() {
         repo.insert_segment_change_v2(&NewOperationChangeV2 {
@@ -7365,15 +7380,27 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
+        // The trail: the service's own `project` decision at first durable
+        // record (L00-02, item 4), superseded by `delete_project`'s
+        // `project_deleted` for the same project.
         assert_eq!(
             decisions,
-            vec![(
-                0,
-                format!(
-                    "{{\"kind\":\"project_deleted\",\"project_id\":\"{}\"}}",
-                    removed.base.project
-                )
-            )]
+            vec![
+                (
+                    0,
+                    format!(
+                        "{{\"kind\":\"project\",\"project_id\":\"{}\"}}",
+                        removed.base.project
+                    )
+                ),
+                (
+                    1,
+                    format!(
+                        "{{\"kind\":\"project_deleted\",\"project_id\":\"{}\"}}",
+                        removed.base.project
+                    )
+                ),
+            ]
         );
         assert!(OperationRepository::new(&reopened.get().unwrap())
             .find_dispatch(terminal_id)

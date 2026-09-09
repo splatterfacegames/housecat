@@ -1027,6 +1027,114 @@ pub(crate) fn record_project_deletion_provenance_in_tx(
 }
 
 // ---------------------------------------------------------------------------
+// Operation provenance at first durable record (L00-02, item 4)
+// ---------------------------------------------------------------------------
+
+/// The identity columns of an `operations` row, as the edit services hold
+/// them when they insert it. A decision appended in the same transaction
+/// must agree with them exactly (the repository checks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationIdentity {
+    pub operation_id: Uuid,
+    pub kind: String,
+    pub request_schema: i64,
+    pub actor_id: String,
+    pub request_sha256: String,
+}
+
+/// Resolve the document context of an operation from the segments it
+/// addressed, in this transaction: every distinct file with a current
+/// preserved epoch contributes one `PreservedReference` (phase `before`,
+/// the addressed segments of that file); no preserved file means `plain`.
+/// Segments that no longer exist contribute nothing. Nothing is inferred
+/// from text, timestamps or catalog pointers beyond the file's own current
+/// epoch.
+///
+/// The terminal `preserved` variant carries outcome and change-transcript
+/// digests whose byte form the contract marks as proposed until root
+/// freezes it; until then the immutable reference list is recorded as
+/// `preserved_pending`, which is exact and never empty.
+pub(crate) fn resolve_document_context(
+    tx: &Connection,
+    segment_ids: &[Uuid],
+) -> ArchiveStoreResult<DocumentContext> {
+    use std::collections::BTreeMap;
+
+    let mut by_file: BTreeMap<(Uuid, Uuid), Vec<Uuid>> = BTreeMap::new();
+    for segment_id in segment_ids {
+        let live: Option<(String, String)> = tx
+            .query_row(
+                "SELECT file_id, project_id FROM segments WHERE id = ?",
+                [segment_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((file_id, project_id)) = live else {
+            continue;
+        };
+        let file_id = Uuid::parse_str(&file_id)
+            .map_err(|e| validation(format!("segments.file_id is not a UUID: {e}")))?;
+        let project_id = Uuid::parse_str(&project_id)
+            .map_err(|e| validation(format!("segments.project_id is not a UUID: {e}")))?;
+        let segments = by_file.entry((project_id, file_id)).or_default();
+        if !segments.contains(segment_id) {
+            segments.push(*segment_id);
+        }
+    }
+    let documents = PreservedDocumentRepository::new(tx);
+    let mut references = Vec::new();
+    for ((project_id, file_id), segment_ids) in by_file {
+        if let Some(epoch) = documents.current_for_file(file_id)? {
+            references.push(PreservedReference {
+                project_id,
+                file_id,
+                preserved_record_id: epoch.record_id,
+                document_epoch: epoch.document_epoch.clone(),
+                original_generation: epoch.original_generation,
+                original_sha256: epoch.original_sha256.clone(),
+                unit_manifest_sha256: epoch.unit_manifest_sha256.clone(),
+                phase: Phase::Before,
+                segment_ids,
+            });
+        }
+    }
+    Ok(if references.is_empty() {
+        DocumentContext::Plain
+    } else {
+        DocumentContext::PreservedPending { references }
+    })
+}
+
+/// Append the first provenance decision of an operation in the transaction
+/// that inserts its `operations` row (contract "Project history
+/// classification": provenance at first durable record). `evidence_origin`
+/// is `service`; the classification is the caller's typed scope; the
+/// document context is resolved from the addressed segments. A retry of a
+/// known operation never reaches this: it returns the stored outcome
+/// before any insert.
+pub(crate) fn record_operation_provenance_in_tx(
+    tx: &Connection,
+    operation: &OperationIdentity,
+    classification: ProvenanceClassification,
+    segment_ids: &[Uuid],
+    decided_by: &str,
+) -> ArchiveStoreResult<ProvenanceDecisionRow> {
+    let document_context = resolve_document_context(tx, segment_ids)?;
+    OperationProvenanceRepository::new(tx).append(NewProvenanceDecision {
+        operation_id: operation.operation_id,
+        classification,
+        kind: operation.kind.clone(),
+        request_schema: operation.request_schema,
+        actor_id: operation.actor_id.clone(),
+        request_sha256: operation.request_sha256.clone(),
+        document_context,
+        evidence_origin: EvidenceOrigin::Service,
+        evidence_references: vec![],
+        decided_by: decided_by.to_owned(),
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Draft source contexts (L14-06)
 // ---------------------------------------------------------------------------
 
