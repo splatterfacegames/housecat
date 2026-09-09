@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::db::archive_store::{
     sha256_hex, ArchiveStoreError, AssetCatalogLease, AssetKey, AssetKind, AssetRole, AssetStore,
     AssetVersionRepository, DocumentContext, DocumentEpoch, DocxRetainedManifestVerifier,
-    DraftContextKey, EvidenceReference, OwnerRow, Phase, ProjectWitness, ProvenanceClassification,
+    DraftBinding, DraftContextKey, EvidenceReference, OwnerRow, Phase, ProjectWitness, ProvenanceClassification,
     RetainedManifestVerifier, RetentionAnchor, RetentionReference, DOCX_PRESERVED_V1,
 };
 use crate::db::project_archive_v3::{
@@ -350,6 +350,7 @@ fn storage_text(table: &str, column: &str, value: &serde_json::Value) -> Archive
         ("asset_owner_events", "retained_draft_keys") => typed::<Vec<DraftContextKey>>(value),
         ("asset_owner_events", "retention_references") => typed::<Vec<RetentionReference>>(value),
         ("asset_owner_events", "evidence") => typed::<Vec<EvidenceReference>>(value),
+        ("draft_source_contexts", "binding") => Ok(DraftBinding::from_json(&value.to_string())?.to_json()?),
         _ => Err(invalid(format!("{table}.{column} has no registered structured codec"))),
     }
 }
@@ -420,7 +421,7 @@ fn is_reconcilable(table: &str) -> bool {
 }
 
 /// Dependency (insertion) order: parents before children.
-const INSERT_ORDER: [&str; 33] = [
+const INSERT_ORDER: [&str; 34] = [
     "clients",
     "projects",
     "voice_profiles",
@@ -454,6 +455,7 @@ const INSERT_ORDER: [&str; 33] = [
     "asset_versions",
     "asset_owner_events",
     "operation_project_provenance",
+    "draft_source_contexts",
 ];
 
 // ---------------------------------------------------------------------------
@@ -810,6 +812,274 @@ fn extension_of_path(path: &str) -> Option<String> {
     extension_of_filename(name).map(|e| e.to_ascii_lowercase())
 }
 
+// ---------------------------------------------------------------------------
+// Draft source contexts (L14-06)
+// ---------------------------------------------------------------------------
+
+/// The contexts an archive of P carries, in deterministic key order, and
+/// the plain source generations they bind.
+struct ResolvedDraftContexts {
+    rows: Vec<Row>,
+    plain_generations: Vec<AssetKey>,
+}
+
+fn draft_key_display(key: &DraftContextKey) -> String {
+    format!("draft (client_id={}, segment_id={}, generation={})", key.client_id, key.segment_id, key.generation)
+}
+
+fn draft_unavailable(key: &DraftContextKey, what: impl std::fmt::Display) -> ArchiveError {
+    ArchiveError::DraftContextUnavailable(format!("{}: {what}", draft_key_display(key)))
+}
+
+fn draft_key_of(row: &Row, project: Uuid, generation_column: &str) -> ArchiveResult<Option<DraftContextKey>> {
+    let Some(generation) = row.get(generation_column).and_then(Value::as_integer) else {
+        return Ok(None);
+    };
+    Ok(Some(DraftContextKey {
+        client_id: require_text(row, "edit_drafts", "client_id")?.to_string(),
+        project_id: project,
+        segment_id: parse_canonical_uuid(require_text(row, "edit_drafts", "segment_id")?).ok_or_else(|| invalid("edit_drafts.segment_id is not canonical"))?,
+        generation,
+    }))
+}
+
+/// The registered typed decoders of a pending draft request: the single
+/// edit kind at schema 1 (`SegmentPatch`) and schema 2 (`SegmentPatchV2`).
+/// Returns the request's draft key, segment, expected revision and, when
+/// the patch sets the target, the target state it carries.
+fn decode_pending_draft_request(json: &str) -> ArchiveResult<(crate::models::operation::DraftKey, Uuid, i64, Option<crate::models::operation_v2::TargetState>)> {
+    use crate::models::operation::{DraftKey, FieldChange, SegmentPatch};
+    use crate::models::operation_v2::{SegmentPatchV2, TargetChangeV2, TargetState};
+    #[derive(Deserialize)]
+    struct Envelope {
+        request_schema: i64,
+        kind: String,
+        segment_id: Uuid,
+        expected_revision: i64,
+        patch: serde_json::Value,
+        draft_key: Option<DraftKey>,
+    }
+    let envelope: Envelope = serde_json::from_str(json).map_err(|e| invalid(format!("pending draft request is not a registered envelope: {e}")))?;
+    if envelope.kind != "edit_segment" {
+        return Err(invalid(format!("pending draft request kind {:?} has no registered draft decoder", envelope.kind)));
+    }
+    let target = match envelope.request_schema {
+        1 => {
+            let patch: SegmentPatch = serde_json::from_value(envelope.patch).map_err(|e| invalid(format!("schema-1 patch: {e}")))?;
+            match patch.target {
+                FieldChange::Keep => None,
+                FieldChange::Set(text) => Some(TargetState::from_legacy(text)),
+            }
+        }
+        2 => {
+            let patch: SegmentPatchV2 = serde_json::from_value(envelope.patch).map_err(|e| invalid(format!("schema-2 patch: {e}")))?;
+            match patch.target {
+                TargetChangeV2::Keep => None,
+                TargetChangeV2::Set(text) => Some(TargetState::present(text)),
+                TargetChangeV2::Unset => Some(TargetState::absent()),
+            }
+        }
+        other => return Err(invalid(format!("pending draft request schema {other} has no registered decoder"))),
+    };
+    let key = envelope.draft_key.ok_or_else(|| invalid("pending draft request carries no draft_key"))?;
+    Ok((key, envelope.segment_id, envelope.expected_revision, target))
+}
+
+/// Contract "Draft identity and generation are independent source
+/// witnesses", extraction: union (a) the latest key of every live draft,
+/// (b) each non-NULL pending key, (c) every key positively retained by the
+/// selected owner events; resolve each exact key once; compare the live
+/// draft to its context; check the pending key against the decoded pending
+/// request; join every binding to the exact preserved record or catalog
+/// generation; and, for a still-live segment's latest generation, check the
+/// binding against the file's current source. Missing, cross-project,
+/// wrong-generation or conflicting context fails by name. Nothing is ever
+/// inferred from a current-file lookup.
+fn resolve_draft_contexts<'a>(
+    p: Uuid,
+    drafts: &'a [Row],
+    retained_keys: &[DraftContextKey],
+    operations: &[Row],
+    segments: &[Row],
+    preserved: &[Row],
+    find_context: &dyn Fn(&DraftContextKey) -> ArchiveResult<Option<Row>>,
+    generation_exists: &dyn Fn(&AssetKey) -> ArchiveResult<bool>,
+) -> ArchiveResult<ResolvedDraftContexts> {
+    let pid = p.to_string();
+    let segment_file: HashMap<&str, &str> = segments
+        .iter()
+        .filter_map(|s| Some((text_of(s, "id")?, text_of(s, "file_id")?)))
+        .collect();
+    let preserved_by_record: HashMap<&str, &Row> = preserved.iter().filter_map(|r| Some((text_of(r, "record_id")?, r))).collect();
+    let current_epoch_of_file: HashMap<&str, &str> = preserved
+        .iter()
+        .filter(|r| text_of(r, "role") == Some("current"))
+        .filter_map(|r| Some((text_of(r, "file_id")?, text_of(r, "record_id")?)))
+        .collect();
+    // (a) and (b), keyed so each exact key resolves once.
+    struct Need<'a> {
+        draft: Option<&'a Row>,
+        latest: bool,
+        pending: bool,
+        /// Referenced only by a terminal operation's request: carried when
+        /// retained, not required (the applied text lives in the operation
+        /// bytes, which are retained exactly).
+        optional: bool,
+    }
+    let mut needs: BTreeMap<(String, String, i64), (DraftContextKey, Need<'a>)> = BTreeMap::new();
+    let mut note = |key: DraftContextKey, draft: Option<&'a Row>, latest: bool, pending: bool, optional: bool| {
+        let entry = needs
+            .entry((key.client_id.clone(), key.segment_id.to_string(), key.generation))
+            .or_insert_with(|| (key, Need { draft: None, latest: false, pending: false, optional: true }));
+        if draft.is_some() {
+            entry.1.draft = draft;
+        }
+        entry.1.latest |= latest;
+        entry.1.pending |= pending;
+        entry.1.optional &= optional;
+    };
+    for draft in drafts {
+        if text_of(draft, "project_id") != Some(pid.as_str()) {
+            return Err(invalid("edit_drafts row outside the project"));
+        }
+        let latest = draft_key_of(draft, p, "generation")?.ok_or_else(|| invalid("edit_drafts.generation is not an integer"))?;
+        note(latest, Some(draft), true, false, false);
+        if let Some(pending) = draft_key_of(draft, p, "pending_generation")? {
+            note(pending, Some(draft), false, true, false);
+        }
+    }
+    for key in retained_keys {
+        if key.project_id != p {
+            return Err(draft_unavailable(key, "retained by a P owner event but keyed to another project"));
+        }
+        note(key.clone(), None, false, false, false);
+    }
+    // (c) continued: keys named by selected terminal single-edit operations.
+    for operation in operations {
+        if text_of(operation, "kind") != Some("edit_segment") {
+            continue;
+        }
+        let json = require_text(operation, "operations", "request_json")?;
+        if let Ok((draft_key, segment, _, _)) = decode_pending_draft_request(json) {
+            note(DraftContextKey { client_id: draft_key.client_id, project_id: p, segment_id: segment, generation: draft_key.generation }, None, false, false, true);
+        }
+    }
+    let mut rows = Vec::with_capacity(needs.len());
+    let mut plain_generations = Vec::new();
+    for (_, (key, need)) in needs {
+        let Some(context) = find_context(&key)? else {
+            if need.optional {
+                continue;
+            }
+            return Err(draft_unavailable(&key, "no retained draft_source_contexts row (a pre-cutover draft needs verified adoption evidence; no legacy_unbound is implied)"));
+        };
+        if text_of(&context, "project_id") != Some(pid.as_str()) {
+            return Err(draft_unavailable(&key, "context belongs to another project"));
+        }
+        if context.get("generation").and_then(Value::as_integer) != Some(key.generation) {
+            return Err(draft_unavailable(&key, "context carries a different generation"));
+        }
+        let file_id = require_text(&context, "draft_source_contexts", "file_id")?.to_string();
+        let file_uuid = parse_canonical_uuid(&file_id).ok_or_else(|| draft_unavailable(&key, "context file_id is not canonical"))?;
+        let binding = match context.get("binding") {
+            Some(Value::Structured(value)) => DraftBinding::from_json(&value.to_string()).map_err(|e| draft_unavailable(&key, format!("binding: {e}")))?,
+            _ => return Err(draft_unavailable(&key, "binding is not a JSON object")),
+        };
+        binding.validate(Some((p, file_uuid, key.segment_id))).map_err(|e| draft_unavailable(&key, format!("binding: {e}")))?;
+        let context_target = require_text(&context, "draft_source_contexts", "latest_target")?;
+        let context_present = context.get("latest_target_present").and_then(Value::as_integer).unwrap_or(-1);
+        let context_base = context.get("base_revision").and_then(Value::as_integer).unwrap_or(-1);
+        // Live-draft witnesses.
+        let live_file = segment_file.get(key.segment_id.to_string().as_str()).copied();
+        if let Some(live_file) = live_file {
+            if live_file != file_id {
+                return Err(draft_unavailable(&key, format!("context binds file {file_id} but the segment belongs to file {live_file}")));
+            }
+        }
+        if let (Some(draft), true) = (need.draft, need.latest) {
+            let draft_target = require_text(draft, "edit_drafts", "latest_target")?;
+            let draft_present = draft.get("latest_target_present").and_then(Value::as_integer).unwrap_or(-2);
+            let draft_base = draft.get("base_revision").and_then(Value::as_integer).unwrap_or(-2);
+            if draft_target != context_target || draft_present != context_present {
+                return Err(draft_unavailable(&key, "the live draft's target bytes or presence differ from its retained context (a changed text or presence needs a new generation)"));
+            }
+            if draft_base != context_base {
+                return Err(draft_unavailable(&key, format!("the live draft is based on revision {draft_base} but its context witnesses {context_base}")));
+            }
+            // Still-current binding consistency: the segment is live, so its
+            // file's current source must be what the latest generation binds.
+            if live_file.is_some() {
+                match &binding {
+                    DraftBinding::Preserved { reference } => {
+                        let current = current_epoch_of_file.get(file_id.as_str()).copied();
+                        if current != Some(reference.preserved_record_id.to_string().as_str()) {
+                            return Err(draft_unavailable(&key, format!(
+                                "context binds preserved epoch {} but the file's current source is {}; a conversion must record a rebased generation, never rebind this one",
+                                reference.document_epoch.storage_value(),
+                                current.map(|c| format!("preserved record {c}")).unwrap_or_else(|| "not a preserved epoch".into())
+                            )));
+                        }
+                    }
+                    DraftBinding::Plain { source } => {
+                        if current_epoch_of_file.contains_key(file_id.as_str()) {
+                            return Err(draft_unavailable(&key, "context binds a plain source generation but the file's current source is a preserved epoch"));
+                        }
+                        let current = generation_exists(&AssetKey { generation: source.generation, ..source.clone() })?;
+                        if !current {
+                            return Err(draft_unavailable(&key, format!("bound source generation {} is not in the catalog", source.generation)));
+                        }
+                    }
+                    DraftBinding::LegacyUnbound { .. } => {}
+                }
+            }
+        }
+        if let (Some(draft), true) = (need.draft, need.pending) {
+            let json = require_text(draft, "edit_drafts", "pending_request_json")?;
+            let (draft_key, segment, expected_revision, target) = decode_pending_draft_request(json).map_err(|e| draft_unavailable(&key, format!("pending request: {e}")))?;
+            if draft_key.client_id != key.client_id || draft_key.generation != key.generation || segment != key.segment_id {
+                return Err(draft_unavailable(&key, "the pending request names a different draft key or segment"));
+            }
+            if expected_revision != context_base {
+                return Err(draft_unavailable(&key, format!("the pending request expects revision {expected_revision} but the context witnesses {context_base}")));
+            }
+            if let Some(target) = target {
+                if target.target() != context_target || i64::from(target.is_present()) != context_present {
+                    return Err(draft_unavailable(&key, "the pending request's target witness differs from the retained context"));
+                }
+            }
+        }
+        // Join the binding to its exact retained source.
+        match &binding {
+            DraftBinding::Preserved { reference } => {
+                let record = preserved_by_record
+                    .get(reference.preserved_record_id.to_string().as_str())
+                    .ok_or_else(|| draft_unavailable(&key, format!("preserved record {} is not retained by P", reference.preserved_record_id)))?;
+                let epoch: DocumentEpoch = match record.get("document_epoch") {
+                    Some(Value::Structured(v)) => serde_json::from_value(v.clone())?,
+                    _ => return Err(invalid("preserved_documents.document_epoch")),
+                };
+                if text_of(record, "file_id") != Some(file_id.as_str())
+                    || epoch != reference.document_epoch
+                    || text_of(record, "original_generation") != Some(reference.original_generation.to_string().as_str())
+                    || text_of(record, "original_sha256") != Some(reference.original_sha256.as_str())
+                    || text_of(record, "unit_manifest_sha256") != Some(reference.unit_manifest_sha256.as_str())
+                {
+                    return Err(draft_unavailable(&key, "preserved reference disagrees with the retained record (file, epoch, generation or digests)"));
+                }
+            }
+            DraftBinding::Plain { source } => {
+                if !generation_exists(source)? {
+                    return Err(draft_unavailable(&key, format!("bound source generation {} of file {} has no catalog version", source.generation, source.owner_row_id)));
+                }
+                plain_generations.push(source.clone());
+            }
+            DraftBinding::LegacyUnbound { .. } => {}
+        }
+        rows.push(context);
+    }
+    Ok(ResolvedDraftContexts { rows, plain_generations })
+}
+
 /// Select the complete closure of project `p` inside the caller's read
 /// snapshot (inventory table, reference closure and history extraction).
 fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
@@ -1059,18 +1329,9 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     let provenance = read_rows(conn, "operation_project_provenance", &format!("operation_id IN {selected_list} ORDER BY operation_id, decision_sequence"), &[])?;
     validate_history(&operations, &changes, &dispatches, &legacy, &revisions, &provenance)?;
 
-    // Drafts need their retained source contexts; this build has no
-    // storage for them (stop condition reported), so any draft is
-    // unattributable by construction.
+    // Drafts: their retained source contexts are resolved once the owner
+    // events are known (a retained history key is a positive reference).
     let drafts = read_rows(conn, "edit_drafts", "project_id = ?1 ORDER BY client_id, segment_id", &[&pid])?;
-    if let Some(draft) = drafts.first() {
-        return Err(ArchiveError::DraftContextUnavailable(format!(
-            "draft (client_id={}, segment_id={}, generation={}) has no retained draft_source_contexts row; this build stores none",
-            text_of(draft, "client_id").unwrap_or_default(),
-            text_of(draft, "segment_id").unwrap_or_default(),
-            draft.get("generation").and_then(Value::as_integer).unwrap_or_default()
-        )));
-    }
 
     // Assets and their proof.
     let mut assets: Vec<SelectedAsset> = Vec::new();
@@ -1173,6 +1434,42 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
             )));
         }
     }
+    // Draft source contexts: the latest key of every live draft, each
+    // non-NULL pending key, and every key positively retained by P's owner
+    // events; each resolved exactly once and joined to its binding.
+    let preserved = read_rows(conn, "preserved_documents", "project_id = ?1 ORDER BY record_id", &[&pid])?;
+    let mut retained_keys: Vec<DraftContextKey> = Vec::new();
+    for event in &events {
+        if let Some(Value::Structured(keys)) = event.get("retained_draft_keys") {
+            retained_keys.extend(serde_json::from_value::<Vec<DraftContextKey>>(keys.clone())?);
+        }
+    }
+    let draft_contexts = resolve_draft_contexts(
+        p,
+        &drafts,
+        &retained_keys,
+        &operations,
+        &segments,
+        &preserved,
+        &|key| {
+            read_row_by_key(
+                conn,
+                "draft_source_contexts",
+                &[Value::Text(key.client_id.clone()), Value::Text(key.project_id.to_string()), Value::Text(key.segment_id.to_string()), Value::Integer(key.generation)],
+            )
+        },
+        &|key| Ok(versions.find(key)?.is_some()),
+    )?;
+    for key in &draft_contexts.plain_generations {
+        // A draft-bound generation is retained by P's own owner events; a
+        // key nothing anchors is not made archivable by the draft alone.
+        if !referenced_keys.contains_key(key) {
+            return Err(ArchiveError::DraftContextUnavailable(format!(
+                "draft context binds generation {} of project_files {} which no retained P owner event anchors",
+                key.generation, key.owner_row_id
+            )));
+        }
+    }
     // Resolve every referenced generation to its catalog row and bytes.
     let store_path_of = |row: &Row| -> ArchiveResult<String> { Ok(require_text(row, "asset_versions", "storage_relative_path")?.into()) };
     for (key, extension) in &referenced_keys {
@@ -1209,7 +1506,6 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
         asset_versions.push(row);
     }
     // Preserved originals.
-    let preserved = read_rows(conn, "preserved_documents", "project_id = ?1 ORDER BY record_id", &[&pid])?;
     for record in &preserved {
         let record_id = parse_canonical_uuid(require_text(record, "preserved_documents", "record_id")?).ok_or_else(|| invalid("record_id"))?;
         let file_id = parse_canonical_uuid(require_text(record, "preserved_documents", "file_id")?).ok_or_else(|| invalid("file_id"))?;
@@ -1377,7 +1673,7 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     tables.insert("preserved_documents", preserved);
     tables.insert("asset_versions", dedup_rows("asset_versions", asset_versions));
     tables.insert("operation_project_provenance", provenance);
-    tables.insert("draft_source_contexts", vec![]);
+    tables.insert("draft_source_contexts", draft_contexts.rows);
     tables.insert("asset_owner_events", events_archived);
     tables.insert("asset_retention_references", retention_rows);
     Ok(Closure { tables, assets, projections, catalog_owners })
@@ -1404,7 +1700,7 @@ fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
     ];
     let known: HashSet<&str> = CONTENT_TABLES
         .into_iter()
-        .chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance"])
+        .chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance", "draft_source_contexts"])
         .chain(WORKSPACE_TABLES)
         .chain(["project_character_cards_legacy"])
         .collect();
@@ -1487,6 +1783,47 @@ fn validate_destination_ledger(conn: &Connection) -> ArchiveResult<()> {
         )?;
         if bad {
             return Err(invalid(format!("destination {table} contains invalid target presence data")));
+        }
+    }
+    Ok(())
+}
+
+/// Contract: restore inserts drafts and their contexts and applies none of
+/// them. Inside the insertion transaction, every archived draft's segment
+/// must still carry exactly the archived target, presence and revision,
+/// and every archived context must be retained exactly once.
+fn assert_drafts_unapplied(conn: &Connection, read: &ReadArchive) -> ArchiveResult<()> {
+    let segments: HashMap<&str, &Row> = rows_of(read, "segments").iter().filter_map(|s| Some((text_of(s, "id")?, s))).collect();
+    for draft in rows_of(read, "edit_drafts") {
+        let segment_id = require_text(draft, "edit_drafts", "segment_id")?;
+        let Some(archived) = segments.get(segment_id) else {
+            continue;
+        };
+        let live: Option<(String, i64, i64)> = conn
+            .query_row("SELECT target, target_present, edit_revision FROM segments WHERE id = ?1", [segment_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let expected = (
+            text_of(archived, "target").unwrap_or_default().to_string(),
+            archived.get("target_present").and_then(Value::as_integer).unwrap_or(-1),
+            archived.get("edit_revision").and_then(Value::as_integer).unwrap_or(-1),
+        );
+        if live.as_ref() != Some(&expected) {
+            return Err(invalid(format!("segment {segment_id} changed during restore; a draft may have been applied")));
+        }
+    }
+    for context in rows_of(read, "draft_source_contexts") {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM draft_source_contexts WHERE client_id = ?1 AND project_id = ?2 AND segment_id = ?3 AND generation = ?4",
+            params![
+                require_text(context, "draft_source_contexts", "client_id")?,
+                require_text(context, "draft_source_contexts", "project_id")?,
+                require_text(context, "draft_source_contexts", "segment_id")?,
+                context.get("generation").and_then(Value::as_integer).unwrap_or(-1)
+            ],
+            |r| r.get(0),
+        )?;
+        if count != 1 {
+            return Err(invalid("a restored draft context is not retained exactly once"));
         }
     }
     Ok(())
@@ -1702,7 +2039,7 @@ fn validate_destination_triggers(conn: &Connection) -> ArchiveResult<()> {
         }
     }
     let registered: HashSet<&str> = REGISTERED_TRIGGERS.into_iter().collect();
-    let tables: HashSet<&str> = CONTENT_TABLES.into_iter().chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance"]).collect();
+    let tables: HashSet<&str> = CONTENT_TABLES.into_iter().chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance", "draft_source_contexts"]).collect();
     let triggers: Vec<(String, String)> = conn
         .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger'")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1887,14 +2224,6 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
             return Err(invalid(format!("provenance names operation {id}, which is not archived history")));
         }
     }
-    if !table("draft_source_contexts").is_empty() {
-        return Err(ArchiveError::Unsupported(
-            "draft_source_contexts rows: this build has no storage for retained draft contexts".into(),
-        ));
-    }
-    if !table("edit_drafts").is_empty() {
-        return Err(ArchiveError::DraftContextUnavailable("archived drafts carry no retained source contexts".into()));
-    }
     // Assets: catalog rows, members, chains, references.
     let versions: HashMap<(String, String, String, String), &Row> = table("asset_versions")
         .iter()
@@ -2026,6 +2355,53 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
                 };
                 latest_after.insert((owner_table.clone(), owner_id.clone()), after);
             }
+        }
+    }
+    // Draft source contexts: every archived draft's latest and pending keys
+    // and every event-retained key resolve to exactly one archived context;
+    // the archive carries no context nothing references.
+    let mut retained_keys: Vec<DraftContextKey> = Vec::new();
+    for event in table("asset_owner_events") {
+        if let Some(Value::Structured(keys)) = event.get("retained_draft_keys") {
+            retained_keys.extend(serde_json::from_value::<Vec<DraftContextKey>>(keys.clone())?);
+        }
+    }
+    let contexts_by_key: HashMap<(String, String, i64), &Row> = table("draft_source_contexts")
+        .iter()
+        .map(|row| {
+            Ok((
+                (
+                    require_text(row, "draft_source_contexts", "client_id")?.to_string(),
+                    require_text(row, "draft_source_contexts", "segment_id")?.to_string(),
+                    row.get("generation").and_then(Value::as_integer).unwrap_or(-1),
+                ),
+                row,
+            ))
+        })
+        .collect::<ArchiveResult<_>>()?;
+    let resolved = resolve_draft_contexts(
+        p,
+        table("edit_drafts"),
+        &retained_keys,
+        table("operations"),
+        table("segments"),
+        table("preserved_documents"),
+        &|key| Ok(contexts_by_key.get(&(key.client_id.clone(), key.segment_id.to_string(), key.generation)).map(|r| (*r).clone())),
+        &|key| Ok(versions.contains_key(&(key.owner_table.clone(), key.owner_row_id.to_string(), key.kind.as_str().into(), key.generation.to_string()))),
+    )?;
+    if resolved.rows.len() != table("draft_source_contexts").len() {
+        return Err(ArchiveError::DraftContextUnavailable(format!(
+            "archive carries {} draft contexts but only {} are referenced by a draft or retained history",
+            table("draft_source_contexts").len(),
+            resolved.rows.len()
+        )));
+    }
+    for key in &resolved.plain_generations {
+        if !referenced.contains(key) {
+            return Err(ArchiveError::DraftContextUnavailable(format!(
+                "draft context binds generation {} of project_files {} which no archived owner event anchors",
+                key.generation, key.owner_row_id
+            )));
         }
     }
     for key in &referenced {
@@ -2498,6 +2874,7 @@ pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, des
             }
         }
         validate_destination_ledger(&conn)?;
+        assert_drafts_unapplied(&conn, &read)?;
         let journal = SuccessorJournal {
             format: ARCHIVE_FORMAT,
             project_id: p,

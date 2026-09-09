@@ -197,11 +197,12 @@ fn build_script(ws: &Workspace, seed: &Seed, with_pending: bool) -> Script {
     Script { segment, o7, o7_json, context_7, context_8 }
 }
 
-fn assert_script_archive(ws: &Workspace, seed: &Seed, script: &Script, archive: &Path) {
+fn assert_script_archive(ws: &Workspace, seed: &Seed, script: &Script, archive: &Path, expected_generations: &[i64]) {
     let contexts = archive_contexts(archive);
     let generations: Vec<i64> = contexts.iter().map(|r| r["generation"].as_integer().unwrap()).collect();
-    assert_eq!(generations, vec![7, 8], "both exact contexts are members");
-    for (row, expected) in contexts.iter().zip([&script.context_7, &script.context_8]) {
+    assert_eq!(generations, expected_generations, "exactly the referenced contexts are members");
+    let expected_rows: Vec<&BTreeMap<String, String>> = expected_generations.iter().map(|g| if *g == 7 { &script.context_7 } else { &script.context_8 }).collect();
+    for (row, expected) in contexts.iter().zip(expected_rows) {
         for (column, value) in expected {
             let archived = match &row[column] {
                 Value::Text(t) => format!("t:{t}"),
@@ -247,7 +248,7 @@ fn counterexample_script_generations_7_and_8_with_the_four_tampers_and_the_survi
     let script = build_script(&ws, &seed, true);
     let archive = backup_path(&ws, "script.housecat");
     backup_project_v3(&ws.db, &ws.store, seed.p, &archive).unwrap();
-    assert_script_archive(&ws, &seed, &script, &archive);
+    assert_script_archive(&ws, &seed, &script, &archive, &[7, 8]);
 
     // Restore/reopen compares the exact contexts, pending request bytes and
     // asserts no old draft was applied to E2/E3.
@@ -282,7 +283,10 @@ fn counterexample_script_generations_7_and_8_with_the_four_tampers_and_the_survi
         let script = build_script(&ws, &seed, false);
         let archive = backup_path(&ws, "no-pending.housecat");
         backup_project_v3(&ws.db, &ws.store, seed.p, &archive).unwrap();
-        assert_script_archive(&ws, &seed, &script, &archive);
+        // Context 7 is unreferenced without the pending operation: retained
+        // in the workspace, not a P member; context 8 is mandatory.
+        assert_script_archive(&ws, &seed, &script, &archive, &[8]);
+        assert_eq!(context_rows(&ws.db.get().unwrap(), seed.p).len(), 2, "the workspace still retains both");
         let conn = ws.db.get().unwrap();
         conn.execute("DELETE FROM draft_source_contexts WHERE generation=8", []).unwrap();
         drop(conn);
@@ -598,6 +602,14 @@ fn draft_acknowledgement_captures_the_pending_and_surviving_generations_in_its_t
         let conn = ws.db.get().unwrap();
         // Generation 8 typed after O7 was staged: the receipt rebases 8.
         insert_draft(&conn, CLIENT_C, seed.p, segment, 0, 8, ("eight", 1), Some((o7, 7, o7_json.as_str())));
+        // The terminal operation the receipt belongs to, as the edit service
+        // records it; its request names the draft key, which keeps context 7
+        // referenced by retained history after the acknowledgement.
+        conn.execute(
+            "INSERT INTO operations (id, kind, actor_id, request_schema, request_sha256, request_json, outcome_json, created_at, committed_at) VALUES (?, 'edit_segment', 'desktop:local', 1, ?, ?, '{\"applied\":true}', ?, ?)",
+            rusqlite::params![o7.to_string(), sha256_hex(o7_json.as_bytes()), o7_json, now(), now()],
+        )
+        .unwrap();
     }
     let mut conn = ws.db.get().unwrap();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
@@ -720,7 +732,9 @@ fn a_plain_binding_retains_its_historical_source_generation_after_replacement() 
     assert!(matches!(&row7.binding, DraftBinding::Plain { source } if source.generation == g1.generation));
     let g2 = producers.replace(OwnerRef { table: OwnerTable::ProjectFiles, id: file }, b"generation two").unwrap().version.unwrap();
     let conn = ws.db.get().unwrap();
-    insert_draft(&conn, CLIENT_C, seed.p, segment, 0, 8, ("", 0), None);
+    // Generation 7 stays referenced as the pending generation of the draft.
+    let (o7, o7_json) = pending_request_json(CLIENT_C, segment, 7, 0, "");
+    insert_draft(&conn, CLIENT_C, seed.p, segment, 0, 8, ("", 0), Some((o7, 7, o7_json.as_str())));
     drop(conn);
     let row8 = captured(&ws, &request(CLIENT_C, seed.p, segment, 8, 0, TargetState::absent()));
     assert!(matches!(&row8.binding, DraftBinding::Plain { source } if source.generation == g2.generation));

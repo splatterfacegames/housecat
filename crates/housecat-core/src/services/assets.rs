@@ -16,20 +16,22 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::db::archive_store::{
     require_admitted_profile, sha256_hex, ArchiveStoreError, ArchiveStoreResult,
     AssetCatalogLease, AssetKey, AssetKind, AssetOwnerEventRepository, AssetOwnerEventRow,
     AssetRole, AssetStore, AssetVersionRepository, AssetVersionRow, CapturedMembership,
-    CapturedOwnerRow,
-    DocumentContext, DocumentEpoch, EventAction, EvidenceOrigin, NewOwnerEvent,
+    CapturedOwnerRow, DocumentContext, DocumentEpoch, DraftBinding, DraftContextKey,
+    DraftContextRepository, DraftContextRow, EventAction, EvidenceOrigin, EvidenceReference,
+    NewOwnerEvent, Phase, PreservedReference,
     NewProvenanceDecision, OperationProvenanceRepository, OwnerTable, PreservedDocumentRepository,
     PreservedDocumentRow, ProjectWitness, ProvenanceClassification, ProvenanceDecisionRow,
     RetainedManifestVerifier, SharedCardLink, DOCX_PRESERVED_V1,
 };
 use crate::db::Database;
+use crate::models::operation_v2::TargetState;
 
 #[cfg(test)]
 #[path = "assets_tests.rs"]
@@ -278,7 +280,12 @@ impl<'a> AssetProducers<'a> {
     }
 
     /// Delete the owner row (its live cascade included) after capturing
-    /// everything the chain needs. Generations are retained.
+    /// everything the chain needs. Generations are retained; so is every
+    /// draft source context bound to a deleted file, which the delete event
+    /// names in `retained_draft_keys` before the cascade removes the
+    /// segments (contract: deletion preserves every retained context and
+    /// its source evidence). A file's current preserved epoch becomes
+    /// historical, since a current epoch requires its live file.
     pub fn delete(&self, owner: OwnerRef) -> ArchiveStoreResult<ProducerReceipt> {
         self.transact(|tx, _| {
             let ctx = OwnerContext::open(tx, self.store, owner)?;
@@ -287,6 +294,20 @@ impl<'a> AssetProducers<'a> {
             if let Some(current) = &ctx.current {
                 versions.retire(&ctx.lease, &current.key())?;
             }
+            let retained_draft_keys = match owner.table {
+                OwnerTable::ProjectFiles => {
+                    tx.execute(
+                        "UPDATE preserved_documents SET role = 'historical' WHERE file_id = ? AND project_id = ? AND role = 'current'",
+                        rusqlite::params![owner.id.to_string(), ctx.project_id.to_string()],
+                    )?;
+                    DraftContextRepository::new(tx)
+                        .list_for_file(ctx.project_id, owner.id)?
+                        .into_iter()
+                        .map(|context| context.key)
+                        .collect()
+                }
+                OwnerTable::CharacterCards => vec![],
+            };
             tx.execute(
                 &format!("DELETE FROM {} WHERE id = ?", owner.table.as_str()),
                 [owner.id.to_string()],
@@ -305,7 +326,7 @@ impl<'a> AssetProducers<'a> {
                     after_asset: None,
                     witness: ProjectWitness::Direct { project_id: ctx.project_id },
                     membership_before: None,
-                    retained_draft_keys: vec![],
+                    retained_draft_keys,
                     evidence_origin: EvidenceOrigin::Service,
                     evidence: vec![],
                 },
@@ -965,4 +986,140 @@ pub(crate) fn record_project_deletion_provenance_in_tx(
         })?);
     }
     Ok(decisions)
+}
+
+// ---------------------------------------------------------------------------
+// Draft source contexts (L14-06)
+// ---------------------------------------------------------------------------
+
+/// Verified adoption evidence for a pre-cutover draft whose file has no
+/// preserved epoch and no adopted source generation. Never defaulted: a
+/// caller that has no such evidence gets [`DraftContextOutcome::Unbindable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyAdoptionEvidence {
+    pub origin: EvidenceOrigin,
+    pub references: Vec<EvidenceReference>,
+}
+
+/// What the draft persistence / acknowledgement path hands the producer:
+/// the draft's exact key and the values its context must witness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftContextRequest {
+    pub client_id: String,
+    pub project_id: Uuid,
+    pub segment_id: Uuid,
+    pub generation: i64,
+    pub base_revision: i64,
+    pub latest_target: TargetState,
+    pub legacy_evidence: Option<LegacyAdoptionEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftContextOutcome {
+    /// The context row now retained (or the identical row already retained).
+    Captured(DraftContextRow),
+    /// The segment's file has neither a preserved epoch nor an adopted
+    /// source generation and no verified adoption evidence was supplied:
+    /// a pre-cutover draft. Nothing was written; backup will refuse the
+    /// draft by name until adoption evidence exists.
+    Unbindable { file_id: Uuid, reason: String },
+}
+
+impl AssetProducers<'_> {
+    /// Capture a draft context in its own transaction (tests and future
+    /// persistence writers). The in-transaction core is
+    /// [`capture_draft_context_in_tx`].
+    pub fn capture_draft_context(&self, request: &DraftContextRequest) -> ArchiveStoreResult<DraftContextOutcome> {
+        self.transact(|tx, _| capture_draft_context_in_tx(tx, request))
+    }
+}
+
+/// Resolve the binding of one draft generation from the segment's actual
+/// file in this transaction and retain the immutable context row
+/// (contract "Draft identity and generation are independent source
+/// witnesses"). Resolution order: the file's current preserved epoch
+/// (`preserved`, phase before, exactly this segment), else the file's
+/// current adopted source generation (`plain`), else — only with verified
+/// adoption evidence — `legacy_unbound`. Nothing is inferred from text,
+/// timestamps or catalog pointers beyond the file's own current binding.
+///
+/// The catalog lease is not taken: the row references a generation and
+/// never mutates the catalog, and the read of the current generation is
+/// serialized with producers by the caller's write transaction.
+pub(crate) fn capture_draft_context_in_tx(
+    tx: &Connection,
+    request: &DraftContextRequest,
+) -> ArchiveStoreResult<DraftContextOutcome> {
+    if request.client_id.is_empty() {
+        return Err(validation("client_id is empty"));
+    }
+    let live: Option<(String, String)> = tx
+        .query_row(
+            "SELECT file_id, project_id FROM segments WHERE id = ?",
+            [request.segment_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((file_id, project_id)) = live else {
+        return Err(validation(format!("segment {} does not exist; a draft context witnesses a live segment", request.segment_id)));
+    };
+    if project_id != request.project_id.to_string() {
+        return Err(validation(format!(
+            "segment {} belongs to project {project_id}, not {}",
+            request.segment_id, request.project_id
+        )));
+    }
+    let file_id = Uuid::parse_str(&file_id).map_err(|e| validation(format!("segments.file_id is not a UUID: {e}")))?;
+    let binding = if let Some(epoch) = PreservedDocumentRepository::new(tx).current_for_file(file_id)? {
+        if epoch.project_id != request.project_id {
+            return Err(validation("the file's current preserved epoch is owned by another project"));
+        }
+        DraftBinding::Preserved {
+            reference: PreservedReference {
+                project_id: request.project_id,
+                file_id,
+                preserved_record_id: epoch.record_id,
+                document_epoch: epoch.document_epoch.clone(),
+                original_generation: epoch.original_generation,
+                original_sha256: epoch.original_sha256.clone(),
+                unit_manifest_sha256: epoch.unit_manifest_sha256.clone(),
+                phase: Phase::Before,
+                segment_ids: vec![request.segment_id],
+            },
+        }
+    } else if let Some(current) = AssetVersionRepository::new(tx).current("project_files", file_id, AssetKind::ProjectFileSource)? {
+        if current.owner_project_id != request.project_id {
+            return Err(validation("the file's current source generation is owned by another project"));
+        }
+        DraftBinding::Plain { source: current.key() }
+    } else if let Some(evidence) = &request.legacy_evidence {
+        if evidence.origin == EvidenceOrigin::Service || evidence.references.is_empty() {
+            return Err(validation(
+                "legacy_unbound requires verified (non-service) adoption evidence; it is never implied",
+            ));
+        }
+        DraftBinding::LegacyUnbound { evidence: evidence.references.clone() }
+    } else {
+        return Ok(DraftContextOutcome::Unbindable {
+            file_id,
+            reason: format!(
+                "file {file_id} has no preserved epoch and no adopted source generation; a pre-cutover draft needs verified adoption evidence"
+            ),
+        });
+    };
+    let row = DraftContextRow {
+        key: DraftContextKey {
+            client_id: request.client_id.clone(),
+            project_id: request.project_id,
+            segment_id: request.segment_id,
+            generation: request.generation,
+        },
+        file_id,
+        base_revision: request.base_revision,
+        latest_target: request.latest_target.target().to_owned(),
+        latest_target_present: request.latest_target.is_present(),
+        binding,
+        captured_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    Ok(DraftContextOutcome::Captured(DraftContextRepository::new(tx).insert(&row)?))
 }

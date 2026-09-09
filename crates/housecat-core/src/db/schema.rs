@@ -849,6 +849,30 @@ CREATE TABLE IF NOT EXISTS operation_project_provenance (
 CREATE INDEX IF NOT EXISTS idx_operation_project_provenance_operation
     ON operation_project_provenance(operation_id, decision_sequence);
 
+-- Immutable source witness of one draft generation (L14-06, contract
+-- `draft_source_contexts`). The identity is exactly the draft client's own
+-- client_id codec plus project, segment and generation; `binding` is the
+-- typed JSON object of exactly three kinds. Deliberately no foreign keys:
+-- the row must outlive its segment, file and draft so retained history can
+-- still select it. Text/presence use the successor pair codec.
+CREATE TABLE IF NOT EXISTS draft_source_contexts (
+    client_id TEXT NOT NULL CHECK (client_id <> ''),
+    project_id TEXT NOT NULL CHECK (project_id GLOB '????????-????-????-????-????????????' AND project_id NOT GLOB '*[^0-9a-f-]*' AND project_id <> '00000000-0000-0000-0000-000000000000'),
+    segment_id TEXT NOT NULL CHECK (segment_id GLOB '????????-????-????-????-????????????' AND segment_id NOT GLOB '*[^0-9a-f-]*' AND segment_id <> '00000000-0000-0000-0000-000000000000'),
+    generation INTEGER NOT NULL CHECK (generation >= 0),
+    file_id TEXT NOT NULL CHECK (file_id GLOB '????????-????-????-????-????????????' AND file_id NOT GLOB '*[^0-9a-f-]*' AND file_id <> '00000000-0000-0000-0000-000000000000'),
+    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
+    latest_target TEXT NOT NULL,
+    latest_target_present INTEGER NOT NULL CHECK (latest_target_present IN (0, 1)),
+    binding TEXT NOT NULL CHECK (json_type(binding) = 'object' AND json_extract(binding, '$.kind') IN ('plain', 'preserved', 'legacy_unbound')),
+    captured_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, project_id, segment_id, generation),
+    CHECK (typeof(latest_target) = 'text' AND (latest_target_present = 1 OR latest_target = ''))
+);
+
+CREATE INDEX IF NOT EXISTS idx_draft_source_contexts_file
+    ON draft_source_contexts(project_id, file_id);
+
 -- ============================================================
 -- Workspace admission record (L14-05). The durable half of the
 -- cross-process admission barrier a successor restore runs under: one
