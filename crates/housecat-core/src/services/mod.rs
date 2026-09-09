@@ -17,4 +17,5 @@ pub mod tm_match;
 pub mod tm_write;
 pub mod tmx_io;
 pub mod voice;
+pub mod workspace_snapshot;
 pub mod batch_edit;

@@ -949,11 +949,13 @@ impl<'a> OperationRepository<'a> {
             Option<String>,
             Option<i64>,
             Option<String>,
+            String,
+            i64,
         )> = self
             .conn
             .query_row(
                 "SELECT generation, latest_target, latest_target_present, pending_operation_id,
-                        pending_generation, pending_request_json
+                        pending_generation, pending_request_json, project_id, base_revision
                  FROM edit_drafts WHERE client_id = ? AND segment_id = ?",
                 params![client_id, segment_id.to_string()],
                 |row| {
@@ -964,6 +966,8 @@ impl<'a> OperationRepository<'a> {
                         row.get(3)?,
                         row.get(4)?,
                         row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
                     ))
                 },
             )
@@ -975,6 +979,8 @@ impl<'a> OperationRepository<'a> {
             pending_operation_id,
             pending_generation,
             pending_request_json,
+            project_id,
+            stored_base_revision,
         )) = stored
         else {
             return Ok(());
@@ -997,6 +1003,15 @@ impl<'a> OperationRepository<'a> {
                 "legacy_state_unrepresentable: edit draft contains a present empty target".into(),
             ));
         }
+
+        // L14-06 handoff: the acknowledged generation's source context is
+        // captured in this same transaction, bound from the segment's actual
+        // file. A file without adoption (pre-cutover) captures nothing and
+        // keeps the existing acknowledgement semantics.
+        let project_id = Uuid::parse_str(&project_id).map_err(|error| {
+            OperationRepoError::InvalidStoredData(format!("edit_drafts.project_id is not a UUID: {error}"))
+        })?;
+        self.capture_draft_context(client_id, project_id, segment_id, generation, stored_base_revision, applied_target)?;
 
         if stored_generation == generation && latest_state == *applied_target {
             self.conn.execute(
@@ -1028,8 +1043,46 @@ impl<'a> OperationRepository<'a> {
                     generation,
                 ],
             )?;
+            // The surviving generation is rebased onto the applied revision;
+            // its context is captured now if none exists. An existing
+            // context is immutable and is never rewritten here.
+            if !self.draft_context_exists(client_id, project_id, segment_id, stored_generation)? {
+                self.capture_draft_context(client_id, project_id, segment_id, stored_generation, revision.0, &latest_state)?;
+            }
         }
         Ok(())
+    }
+
+    /// L14-06 handoff to `services::assets::capture_draft_context_in_tx`.
+    fn capture_draft_context(
+        &self,
+        client_id: &str,
+        project_id: Uuid,
+        segment_id: Uuid,
+        generation: i64,
+        base_revision: i64,
+        target: &TargetState,
+    ) -> OperationRepoResult<()> {
+        let request = crate::services::assets::DraftContextRequest {
+            client_id: client_id.to_owned(),
+            project_id,
+            segment_id,
+            generation,
+            base_revision,
+            latest_target: target.clone(),
+            legacy_evidence: None,
+        };
+        crate::services::assets::capture_draft_context_in_tx(self.conn, &request)
+            .map(|_| ())
+            .map_err(|error| OperationRepoError::InvalidStoredData(format!("draft_source_context: {error}")))
+    }
+
+    fn draft_context_exists(&self, client_id: &str, project_id: Uuid, segment_id: Uuid, generation: i64) -> OperationRepoResult<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM draft_source_contexts WHERE client_id = ? AND project_id = ? AND segment_id = ? AND generation = ?)",
+            params![client_id, project_id.to_string(), segment_id.to_string(), generation],
+            |row| row.get(0),
+        )?)
     }
 }
 

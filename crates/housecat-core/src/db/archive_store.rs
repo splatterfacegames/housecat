@@ -1967,6 +1967,243 @@ impl<'a> OperationProvenanceRepository<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// draft_source_contexts (L14-06)
+// ---------------------------------------------------------------------------
+
+/// Contract `binding`: exactly one of three kinds. `plain` names the file's
+/// positively owned ordinary source generation; `preserved` names exactly
+/// this project/file/epoch with `phase:"before"` and exactly `[segment_id]`;
+/// `legacy_unbound` carries the verified adoption evidence, never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DraftBinding {
+    Plain { source: AssetKey },
+    Preserved { reference: PreservedReference },
+    LegacyUnbound { evidence: Vec<EvidenceReference> },
+}
+
+impl DraftBinding {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Plain { .. } => "plain",
+            Self::Preserved { .. } => "preserved",
+            Self::LegacyUnbound { .. } => "legacy_unbound",
+        }
+    }
+
+    /// The exact storage text of the binding (the typed serializer's bytes).
+    pub fn to_json(&self) -> ArchiveStoreResult<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    pub fn from_json(text: &str) -> ArchiveStoreResult<Self> {
+        let binding: Self = serde_json::from_str(text)?;
+        binding.validate(None)?;
+        Ok(binding)
+    }
+
+    /// Structural validation. With `expect`, the binding must also name
+    /// exactly that project, file and segment.
+    pub fn validate(&self, expect: Option<(Uuid, Uuid, Uuid)>) -> ArchiveStoreResult<()> {
+        match self {
+            Self::Plain { source } => {
+                if source.kind != AssetKind::ProjectFileSource || source.owner_table != "project_files" {
+                    return Err(validation("a plain draft binding must name a project_files source generation"));
+                }
+                require_uuid(source.owner_row_id, "plain binding owner_row_id")?;
+                require_uuid(source.generation, "plain binding generation")?;
+                if let Some((_, file_id, _)) = expect {
+                    if source.owner_row_id != file_id {
+                        return Err(validation("plain draft binding names a different file"));
+                    }
+                }
+            }
+            Self::Preserved { reference } => {
+                require_uuid(reference.project_id, "preserved binding project_id")?;
+                require_uuid(reference.file_id, "preserved binding file_id")?;
+                require_uuid(reference.preserved_record_id, "preserved binding preserved_record_id")?;
+                require_uuid(reference.original_generation, "preserved binding original_generation")?;
+                require_digest(&reference.original_sha256, "preserved binding original_sha256")?;
+                require_digest(&reference.unit_manifest_sha256, "preserved binding unit_manifest_sha256")?;
+                if reference.phase != Phase::Before {
+                    return Err(validation("a preserved draft binding uses phase \"before\""));
+                }
+                if let Some((project_id, file_id, segment_id)) = expect {
+                    if reference.project_id != project_id || reference.file_id != file_id {
+                        return Err(validation("preserved draft binding names a different project or file"));
+                    }
+                    if reference.segment_ids != [segment_id] {
+                        return Err(validation("a preserved draft binding names exactly its own segment"));
+                    }
+                } else if reference.segment_ids.len() != 1 {
+                    return Err(validation("a preserved draft binding names exactly one segment"));
+                }
+            }
+            Self::LegacyUnbound { evidence } => {
+                if evidence.is_empty() {
+                    return Err(validation("legacy_unbound requires nonempty verified adoption evidence"));
+                }
+                validate_evidence(EvidenceOrigin::VerifiedLegacyEvidence, evidence)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One `draft_source_contexts` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftContextRow {
+    pub key: DraftContextKey,
+    pub file_id: Uuid,
+    pub base_revision: i64,
+    pub latest_target: String,
+    pub latest_target_present: bool,
+    pub binding: DraftBinding,
+    /// RFC3339 UTC provenance timestamp; never binding evidence by itself.
+    pub captured_at: String,
+}
+
+impl DraftContextRow {
+    /// Everything but the provenance timestamp: what an exact replay repeats.
+    fn witness(&self) -> (&DraftContextKey, Uuid, i64, &str, bool, &DraftBinding) {
+        (&self.key, self.file_id, self.base_revision, &self.latest_target, self.latest_target_present, &self.binding)
+    }
+}
+
+pub struct DraftContextRepository<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> DraftContextRepository<'a> {
+    pub fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    const COLUMNS: &'static str = "client_id, project_id, segment_id, generation, file_id, base_revision, latest_target, latest_target_present, binding, captured_at";
+
+    fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftContextRow> {
+        fn convert<E: std::error::Error + Send + Sync + 'static>(error: E) -> rusqlite::Error {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+        }
+        let present: i64 = row.get(7)?;
+        if present != 0 && present != 1 {
+            return Err(convert(integrity("latest_target_present is not 0 or 1")));
+        }
+        Ok(DraftContextRow {
+            key: DraftContextKey {
+                client_id: row.get(0)?,
+                project_id: parse_uuid(&row.get::<_, String>(1)?, "project_id").map_err(convert)?,
+                segment_id: parse_uuid(&row.get::<_, String>(2)?, "segment_id").map_err(convert)?,
+                generation: row.get(3)?,
+            },
+            file_id: parse_uuid(&row.get::<_, String>(4)?, "file_id").map_err(convert)?,
+            base_revision: row.get(5)?,
+            latest_target: row.get(6)?,
+            latest_target_present: present == 1,
+            binding: DraftBinding::from_json(&row.get::<_, String>(8)?).map_err(convert)?,
+            captured_at: row.get(9)?,
+        })
+    }
+
+    pub fn find(&self, key: &DraftContextKey) -> ArchiveStoreResult<Option<DraftContextRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM draft_source_contexts WHERE client_id = ? AND project_id = ? AND segment_id = ? AND generation = ?",
+                    Self::COLUMNS
+                ),
+                params![key.client_id, key.project_id.to_string(), key.segment_id.to_string(), key.generation],
+                Self::row,
+            )
+            .optional()?)
+    }
+
+    /// Every retained context of one client/project/segment, by generation.
+    pub fn list_for_draft(&self, client_id: &str, project_id: Uuid, segment_id: Uuid) -> ArchiveStoreResult<Vec<DraftContextRow>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {} FROM draft_source_contexts WHERE client_id = ? AND project_id = ? AND segment_id = ? ORDER BY generation",
+            Self::COLUMNS
+        ))?;
+        let rows = statement
+            .query_map(params![client_id, project_id.to_string(), segment_id.to_string()], Self::row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every retained context bound to one file of one project.
+    pub fn list_for_file(&self, project_id: Uuid, file_id: Uuid) -> ArchiveStoreResult<Vec<DraftContextRow>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {} FROM draft_source_contexts WHERE project_id = ? AND file_id = ? ORDER BY client_id, segment_id, generation",
+            Self::COLUMNS
+        ))?;
+        let rows = statement
+            .query_map(params![project_id.to_string(), file_id.to_string()], Self::row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Insert one immutable context. Atomicity is the caller's transaction
+    /// (the draft persistence or acknowledgement). An equal key is accepted only as an
+    /// exact replay (the retained row is returned untouched); a differing
+    /// payload under an equal key, or a generation not greater than every
+    /// retained one for the draft, is refused and nothing is written.
+    pub fn insert(&self, row: &DraftContextRow) -> ArchiveStoreResult<DraftContextRow> {
+        if row.key.client_id.is_empty() {
+            return Err(validation("client_id is empty"));
+        }
+        require_uuid(row.key.project_id, "project_id")?;
+        require_uuid(row.key.segment_id, "segment_id")?;
+        require_uuid(row.file_id, "file_id")?;
+        if row.key.generation < 0 || row.base_revision < 0 {
+            return Err(validation("generation and base_revision are nonnegative"));
+        }
+        if !row.latest_target_present && !row.latest_target.is_empty() {
+            return Err(validation("an absent draft target has empty text"));
+        }
+        row.binding.validate(Some((row.key.project_id, row.file_id, row.key.segment_id)))?;
+        if let Some(existing) = self.find(&row.key)? {
+            if existing.witness() == row.witness() {
+                return Ok(existing);
+            }
+            return Err(validation(format!(
+                "draft source context (client_id={}, segment_id={}, generation={}) already exists with a different context; contexts are immutable",
+                row.key.client_id, row.key.segment_id, row.key.generation
+            )));
+        }
+        let latest: Option<i64> = self.conn.query_row(
+            "SELECT MAX(generation) FROM draft_source_contexts WHERE client_id = ? AND project_id = ? AND segment_id = ?",
+            params![row.key.client_id, row.key.project_id.to_string(), row.key.segment_id.to_string()],
+            |r| r.get(0),
+        )?;
+        if let Some(latest) = latest {
+            if row.key.generation <= latest {
+                return Err(validation(format!(
+                    "draft source context generation {} would recycle a retained key: generation {latest} is retained for (client_id={}, segment_id={}) and a new context must use a greater generation",
+                    row.key.generation, row.key.client_id, row.key.segment_id
+                )));
+            }
+        }
+        self.conn.execute(
+            &format!("INSERT INTO draft_source_contexts ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", Self::COLUMNS),
+            params![
+                row.key.client_id,
+                row.key.project_id.to_string(),
+                row.key.segment_id.to_string(),
+                row.key.generation,
+                row.file_id.to_string(),
+                row.base_revision,
+                row.latest_target,
+                i64::from(row.latest_target_present),
+                row.binding.to_json()?,
+                row.captured_at,
+            ],
+        )?;
+        Ok(row.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Retained-manifest verifier
 // ---------------------------------------------------------------------------
 

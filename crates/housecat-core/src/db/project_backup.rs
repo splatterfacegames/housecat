@@ -1090,6 +1090,15 @@ pub fn restore_project_to(
             publish_path: None,
         }
     };
+    // L14-06: format-2 presence lift on schema 10. The row-decode check
+    // below demands every destination column; a schema-9 archive's
+    // segments lack target_present, so the three populations are settled
+    // here first (B1 rule) and a mixed table is rejected as a whole.
+    for (name, table) in &mut decoded {
+        if name == "segments" {
+            lift_format2_segment_presence(&mut table.rows)?;
+        }
+    }
     let read_conn = &conn;
     let mut reconciled = HashSet::<(String, String)>::new();
     for (name, table) in &decoded {
@@ -2990,6 +2999,51 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
             if let Err(_error) = recover_pending_restore(db, &path) {
                 log::warn!("pending restore remains recoverable: restore_recovery_failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Contract, format-2 rule (B1 in the freeze review) on the restore path:
+/// a `segments` table whose rows all lack `target_present` was produced at
+/// schema 9 and is lifted row by row — empty text is `("",0)`, nonempty
+/// text is `(text,1)`; a table whose rows all carry the column keeps every
+/// exact pair, admitted only as a JSON integer 0/1 consistent with the text;
+/// a table that mixes the two populations has no single provenance and is
+/// rejected as a whole. Nothing else about the rows changes.
+fn lift_format2_segment_presence(
+    rows: &mut [BTreeMap<String, serde_json::Value>],
+) -> ProjectBackupResult<()> {
+    let with_column = rows.iter().filter(|row| row.contains_key("target_present")).count();
+    if with_column != 0 && with_column != rows.len() {
+        return Err(ProjectBackupError::Invalid(format!(
+            "segments table is mixed: {with_column} of {} rows carry target_present; a format-2 segments table must carry the column on every row or on none",
+            rows.len()
+        )));
+    }
+    for row in rows.iter_mut() {
+        let Some(serde_json::Value::String(target)) = row.get("target") else {
+            return Err(ProjectBackupError::Invalid(
+                "segments row target is not a text value; its presence cannot be settled".into(),
+            ));
+        };
+        match row.get("target_present") {
+            None => {
+                let present = i64::from(!target.is_empty());
+                row.insert("target_present".into(), serde_json::json!(present));
+            }
+            Some(serde_json::Value::Number(number)) if number.is_i64() && matches!(number.as_i64(), Some(0 | 1)) => {
+                if number.as_i64() == Some(0) && !target.is_empty() {
+                    return Err(ProjectBackupError::Invalid(
+                        "segments row has target_present 0 with a nonempty target".into(),
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "segments row target_present must be the JSON integer 0 or 1, not {other}"
+                )));
             }
         }
     }
@@ -6770,5 +6824,176 @@ mod tests {
         assert_eq!(journal_identities(&fx.db), journal_first);
         assert_eq!(journal_state(&fx.db).as_deref(), Some("rolled_back_partial"));
         assert!(fx.source_file().is_file());
+    }
+
+    // -----------------------------------------------------------------------
+    // Format-2 presence lift on schema 10 (packet L14-06, deliverable 2)
+    // -----------------------------------------------------------------------
+
+    /// A project with the three presence populations on schema 10, backed up
+    /// through the format-2 writer. Returns (dir, archive, project, segments).
+    fn format2_presence_archive() -> (tempfile::TempDir, PathBuf, Uuid, [Uuid; 3]) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"source").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let segments = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        {
+            let conn = source.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Presence','en','ja',?2,'{}')",
+                params![project.to_string(), root.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+                params![file.to_string(), project.to_string()],
+            )
+            .unwrap();
+            for (idx, (id, target, present)) in [(segments[0], "", 0), (segments[1], "", 1), (segments[2], "x", 1)].into_iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,?4,'S',?5,?6)",
+                    params![id.to_string(), file.to_string(), project.to_string(), idx as i64, target, present],
+                )
+                .unwrap();
+            }
+        }
+        let archive = dir.path().join("presence.housecat");
+        backup_project(&source, project, &archive).unwrap();
+        (dir, archive, project, segments)
+    }
+
+    /// Rewrite `segments.json` of a format-2 archive through `edit`,
+    /// leaving every other member byte-identical.
+    fn rewrite_format2_segments(source: &Path, destination: &Path, edit: impl FnOnce(&mut Vec<BTreeMap<String, serde_json::Value>>)) {
+        let mut zip = ZipArchive::new(File::open(source).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let name = entry.name().to_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            entries.push((name, bytes));
+        }
+        let member = entries.iter_mut().find(|(name, _)| name == "segments.json").unwrap();
+        let mut table: ArchiveTable = serde_json::from_slice(&member.1).unwrap();
+        edit(&mut table.rows);
+        member.1 = serde_json::to_vec(&table).unwrap();
+        let output = File::create(destination).unwrap();
+        let mut writer = ZipWriter::new(output);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap().sync_all().unwrap();
+    }
+
+    fn restored_presence_pairs(db: &Database, project: Uuid) -> Vec<(String, i64)> {
+        let conn = db.get().unwrap();
+        let mut statement = conn
+            .prepare("SELECT target, target_present FROM segments WHERE project_id=?1 ORDER BY idx")
+            .unwrap();
+        let rows = statement
+            .query_map([project.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn format2_archive_from_schema_nine_without_target_present_restores_with_the_b1_lift() {
+        // A schema-9 build's `SELECT *` on segments had no target_present, so
+        // every row lacks the column. The B1 rule lifts each row: empty text
+        // is ("",0), nonempty is (text,1). The present-empty pair cannot be
+        // expressed by that lineage and is not invented.
+        let (dir, archive, project, _) = format2_presence_archive();
+        let legacy = dir.path().join("schema9.housecat");
+        rewrite_format2_segments(&archive, &legacy, |rows| {
+            for row in rows.iter_mut() {
+                assert!(row.remove("target_present").is_some());
+            }
+        });
+        let restored = Database::in_memory().unwrap();
+        assert_eq!(restore_project_to(&restored, &legacy, Some(&dir.path().join("restored-9"))).unwrap(), project);
+        assert_eq!(
+            restored_presence_pairs(&restored, project),
+            vec![("".to_string(), 0), ("".to_string(), 0), ("x".to_string(), 1)]
+        );
+        let conn = restored.get().unwrap();
+        let bad: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM segments WHERE typeof(target) <> 'text' OR typeof(target_present) <> 'integer' OR target_present NOT IN (0,1) OR (target_present = 0 AND target <> '')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bad, 0, "migration-10 presence invariant holds on the restored rows");
+    }
+
+    #[test]
+    fn format2_archive_from_schema_ten_with_target_present_restores_the_exact_pairs() {
+        // Rows that carry the column keep their exact pair, including the
+        // present-empty segment ("",1) that the lift could never produce.
+        let (dir, archive, project, _) = format2_presence_archive();
+        let restored = Database::in_memory().unwrap();
+        assert_eq!(restore_project_to(&restored, &archive, Some(&dir.path().join("restored-10"))).unwrap(), project);
+        assert_eq!(
+            restored_presence_pairs(&restored, project),
+            vec![("".to_string(), 0), ("".to_string(), 1), ("x".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn format2_archive_with_a_mixed_segments_table_is_rejected_before_any_insert() {
+        // Some rows carry target_present and some do not: the table has no
+        // single provenance and is rejected as a whole, with nothing
+        // inserted and no destination created.
+        let (dir, archive, project, _) = format2_presence_archive();
+        let mixed = dir.path().join("mixed.housecat");
+        rewrite_format2_segments(&archive, &mixed, |rows| {
+            assert!(rows[1].remove("target_present").is_some());
+        });
+        let restored = Database::new(dir.path().join("mixed.sqlite")).unwrap();
+        let destination = dir.path().join("restored-mixed");
+        let error = restore_project_to(&restored, &mixed, Some(&destination)).unwrap_err();
+        assert!(
+            matches!(&error, ProjectBackupError::Invalid(message) if message.contains("segments") && message.contains("mixed")),
+            "{error}"
+        );
+        assert!(!destination.exists());
+        let conn = restored.get().unwrap();
+        let projects: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [project.to_string()], |r| r.get(0)).unwrap();
+        assert_eq!(projects, 0);
+        assert_eq!(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM segments", [], |r| r.get(0)).unwrap(), 0);
+        assert_eq!(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM restore_journal", [], |r| r.get(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn format2_archive_accepts_the_presence_column_only_as_an_exact_integer_pair() {
+        // JSON true, "1", 1.0 and a nonempty text with presence 0 are not the
+        // exact pair codec; each rejects with zero published result.
+        let (dir, archive, _, _) = format2_presence_archive();
+        for (name, value, index) in [
+            ("bool", serde_json::json!(true), 2usize),
+            ("string", serde_json::json!("1"), 2),
+            ("float", serde_json::json!(1.0), 2),
+            ("absent-nonempty", serde_json::json!(0), 2),
+        ] {
+            let tampered = dir.path().join(format!("{name}.housecat"));
+            rewrite_format2_segments(&archive, &tampered, |rows| {
+                rows[index].insert("target_present".into(), value.clone());
+            });
+            let restored = Database::in_memory().unwrap();
+            let destination = dir.path().join(format!("restored-{name}"));
+            let error = restore_project_to(&restored, &tampered, Some(&destination)).unwrap_err();
+            assert!(matches!(&error, ProjectBackupError::Invalid(message) if message.contains("segments")), "{name}: {error}");
+            assert!(!destination.exists(), "{name}");
+            assert_eq!(restored.get().unwrap().query_row::<i64, _, _>("SELECT COUNT(*) FROM segments", [], |r| r.get(0)).unwrap(), 0, "{name}");
+        }
     }
 }
