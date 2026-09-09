@@ -473,3 +473,368 @@ fn note_retry_reuses_append_intent_even_after_a_later_note() {
     assert_eq!(notes[0]["content"], "First note");
     assert_eq!(notes[1]["content"], "Later note");
 }
+
+// ---------------------------------------------------------------------------
+// V2: explicit target presence through the binary
+// ---------------------------------------------------------------------------
+//
+// The stdout/exit convention is V1's (`apply_cli_edit` in cli/segment.rs):
+// the `{operation_id, outcome}` envelope is always printed to stdout; exit 0
+// only when the outcome is `applied`; a conflict or rejection is printed as
+// an outcome and exits nonzero via `anyhow::bail!`; argument/decode failures
+// print nothing to stdout and diagnose on stderr.
+
+const V2_OPERATION: &str = "00000000-0000-4000-8000-000000000201";
+const V2_UNSET_OPERATION: &str = "00000000-0000-4000-8000-000000000202";
+const V2_STALE_OPERATION: &str = "00000000-0000-4000-8000-000000000203";
+const V2_BATCH_OPERATION: &str = "00000000-0000-4000-8000-000000000204";
+const V2_GRID_OPERATION: &str = "00000000-0000-4000-8000-000000000205";
+const V2_UNDO_OPERATION: &str = "00000000-0000-4000-8000-000000000206";
+const V2_STALE_BATCH_OPERATION: &str = "00000000-0000-4000-8000-000000000207";
+
+/// Three units with one normalized source so grid and direct propagation
+/// have a donor and two recipients.
+const REPEATED_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="ja" datatype="plaintext" original="repeated.txt">
+    <body>
+      <trans-unit id="a"><source>Repeated line</source></trans-unit>
+      <trans-unit id="b"><source>Repeated line</source></trans-unit>
+      <trans-unit id="c"><source>Repeated line</source></trans-unit>
+    </body>
+  </file>
+</xliff>
+"#;
+
+fn assert_no_json_on_stderr(run: &Run) {
+    for line in run.stderr.lines() {
+        assert!(
+            serde_json::from_str::<Value>(line.trim()).is_err(),
+            "stderr carried JSON, which belongs on stdout: {line}"
+        );
+    }
+}
+
+#[test]
+fn edit_v2_set_empty_is_present_empty_and_retry_is_byte_identical() {
+    let fixture = fixture();
+    let args = [
+        "segment",
+        "edit-v2",
+        &fixture.segment_id,
+        "--set",
+        "",
+        "--expected-revision",
+        "0",
+        "--operation-id",
+        V2_OPERATION,
+    ];
+
+    let first = fixture.cli.run(args);
+    assert_eq!(first.status.code(), Some(0), "{}", first.stderr);
+    let first_json = parsed(&first);
+    let receipt = applied(&first_json, V2_OPERATION);
+    assert_eq!(receipt["changed"], true);
+    assert_eq!(receipt["segment"]["revision"], 1);
+    assert_eq!(receipt["segment"]["target"], "");
+    assert_eq!(receipt["segment"]["target_present"], true);
+    assert_eq!(receipt["segment"]["modified_by"], "cli:local");
+    assert_no_json_on_stderr(&first);
+
+    let retry = fixture.cli.run(args);
+    assert_eq!(retry.status.code(), Some(0), "{}", retry.stderr);
+    assert_eq!(retry.stdout, first.stdout, "same-ID retry changed its bytes");
+
+    let stale = fixture.cli.run([
+        "segment",
+        "edit-v2",
+        &fixture.segment_id,
+        "--set",
+        "Stale overwrite",
+        "--expected-revision",
+        "0",
+        "--operation-id",
+        V2_STALE_OPERATION,
+    ]);
+    assert_eq!(stale.status.code(), Some(1));
+    let stale_json = parsed(&stale);
+    assert_eq!(stale_json["operation_id"], V2_STALE_OPERATION);
+    assert_eq!(
+        stale_json["outcome"]["conflict"]["entity_ids"][0],
+        fixture.segment_id
+    );
+    assert_no_json_on_stderr(&stale);
+
+    let unset = fixture.cli.run([
+        "segment",
+        "edit-v2",
+        &fixture.segment_id,
+        "--unset",
+        "--expected-revision",
+        "1",
+        "--operation-id",
+        V2_UNSET_OPERATION,
+    ]);
+    assert_eq!(unset.status.code(), Some(0), "{}", unset.stderr);
+    let unset_json = parsed(&unset);
+    let receipt = applied(&unset_json, V2_UNSET_OPERATION);
+    assert_eq!(receipt["segment"]["revision"], 2);
+    assert_eq!(receipt["segment"]["target"], "");
+    assert_eq!(receipt["segment"]["target_present"], false);
+
+    let stored = fixture
+        .cli
+        .success_json(["segment", "get", &fixture.segment_id]);
+    assert_eq!(stored["revision"], 2);
+    assert_eq!(stored["target_present"], false);
+}
+
+#[test]
+fn edit_v2_requires_revision_and_explicit_presence_and_cannot_forge_actor() {
+    let fixture = fixture();
+
+    let missing_revision = fixture
+        .cli
+        .run(["segment", "edit-v2", &fixture.segment_id, "--set", "x"]);
+    assert_eq!(missing_revision.status.code(), Some(2));
+    assert!(missing_revision.stdout.trim().is_empty());
+    assert!(missing_revision.stderr.contains("--expected-revision"));
+
+    let no_presence = fixture.cli.run([
+        "segment",
+        "edit-v2",
+        &fixture.segment_id,
+        "--expected-revision",
+        "0",
+    ]);
+    assert_eq!(no_presence.status.code(), Some(2), "presence must be explicit");
+    assert!(no_presence.stdout.trim().is_empty());
+    assert!(
+        no_presence.stderr.contains("--set") && no_presence.stderr.contains("--unset"),
+        "{}",
+        no_presence.stderr
+    );
+
+    let both = fixture.cli.run([
+        "segment",
+        "edit-v2",
+        &fixture.segment_id,
+        "--set",
+        "x",
+        "--unset",
+        "--expected-revision",
+        "0",
+    ]);
+    assert_eq!(both.status.code(), Some(2));
+    assert!(both.stdout.trim().is_empty());
+
+    let forged = fixture.cli.run([
+        "segment",
+        "edit-v2",
+        &fixture.segment_id,
+        "--set",
+        "x",
+        "--expected-revision",
+        "0",
+        "--actor",
+        "forged-user",
+    ]);
+    assert_eq!(forged.status.code(), Some(2));
+    assert!(forged.stdout.trim().is_empty());
+    assert!(forged.stderr.contains("unexpected argument '--actor'"));
+
+    let stored = fixture
+        .cli
+        .success_json(["segment", "get", &fixture.segment_id]);
+    assert_eq!(stored["revision"], 0);
+    assert_eq!(stored["target_present"], false);
+}
+
+#[test]
+fn batch_grid_undo_and_resume_v2_run_through_the_binary() {
+    let temp = TempDir::new();
+    let cli = Cli::new(temp.path().join("housecat.db"));
+    let project_path = temp.path().join("project");
+    let project = cli.success_json([
+        "project",
+        "create",
+        "CLI v2 batch contract",
+        "en",
+        "ja",
+        project_path.to_str().unwrap(),
+    ]);
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let source = project_path.join("repeated.xlf");
+    fs::write(&source, REPEATED_FIXTURE).unwrap();
+    cli.success_json(["file", "import", &project_id, source.to_str().unwrap()]);
+    let segments = cli.success_json(["segment", "list", &project_id]);
+    let segments = segments.as_array().unwrap();
+    assert_eq!(segments.len(), 3);
+    let id = |i: usize| segments[i]["id"].as_str().unwrap().to_string();
+    let file_id = segments[0]["file_id"].as_str().unwrap().to_string();
+
+    let donor = cli.run([
+        "segment",
+        "edit-v2",
+        &id(0),
+        "--set",
+        "Shared translation",
+        "--status",
+        "translated",
+        "--expected-revision",
+        "0",
+    ]);
+    assert_eq!(donor.status.code(), Some(0), "{}", donor.stderr);
+
+    // -- batch-v2 (direct propagation) ------------------------------------
+    let batch_request = temp.path().join("batch.json");
+    fs::write(
+        &batch_request,
+        serde_json::to_string(&serde_json::json!({
+            "operation_id": V2_BATCH_OPERATION,
+            "project_id": project_id,
+            "intent": {
+                "kind": "propagation",
+                "source_segment_id": id(0),
+                "source_expected_revision": 1,
+                "scope_file_id": null
+            },
+            "changes": [{
+                "segment_id": id(1),
+                "expected_revision": 0,
+                "patch": {"target": {"set": "Shared translation"}, "status": {"set": "draft"}}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let batch_args = [
+        "segment",
+        "batch-v2",
+        "--request",
+        batch_request.to_str().unwrap(),
+    ];
+    let batch = cli.run(batch_args);
+    assert_eq!(batch.status.code(), Some(0), "{}", batch.stderr);
+    let batch_json = parsed(&batch);
+    let receipt = applied(&batch_json, V2_BATCH_OPERATION);
+    assert_eq!(receipt["changes"][0]["segment_id"], id(1));
+    assert_eq!(receipt["changes"][0]["before"]["target_present"], false);
+    assert_eq!(receipt["changes"][0]["after"]["target_present"], true);
+    assert_eq!(receipt["changes"][0]["after"]["target"], "Shared translation");
+    assert_eq!(receipt["changes"][0]["after"]["modified_by"], "cli:local");
+    assert_no_json_on_stderr(&batch);
+    let replay = cli.run(batch_args);
+    assert_eq!(replay.status.code(), Some(0));
+    assert_eq!(replay.stdout, batch.stdout);
+
+    // A forged actor inside the request file is a decode rejection.
+    let forged_request = temp.path().join("forged.json");
+    let mut forged: Value = serde_json::from_str(&fs::read_to_string(&batch_request).unwrap()).unwrap();
+    forged["actor_id"] = serde_json::json!("cli:forged");
+    fs::write(&forged_request, serde_json::to_string(&forged).unwrap()).unwrap();
+    let forged = cli.run([
+        "segment",
+        "batch-v2",
+        "--request",
+        forged_request.to_str().unwrap(),
+    ]);
+    assert_eq!(forged.status.code(), Some(1));
+    assert!(forged.stdout.trim().is_empty(), "decode failure wrote stdout");
+    assert!(forged.stderr.contains("actor_id"), "{}", forged.stderr);
+
+    // A stale batch is an outcome on stdout with a nonzero exit.
+    let stale_request = temp.path().join("stale.json");
+    let mut stale: Value = serde_json::from_str(&fs::read_to_string(&batch_request).unwrap()).unwrap();
+    stale["operation_id"] = serde_json::json!(V2_STALE_BATCH_OPERATION);
+    fs::write(&stale_request, serde_json::to_string(&stale).unwrap()).unwrap();
+    let stale = cli.run([
+        "segment",
+        "batch-v2",
+        "--request",
+        stale_request.to_str().unwrap(),
+    ]);
+    assert_eq!(stale.status.code(), Some(1));
+    let stale_json = parsed(&stale);
+    assert_eq!(stale_json["operation_id"], V2_STALE_BATCH_OPERATION);
+    assert_eq!(stale_json["outcome"]["conflict"]["entity_ids"][0], id(1));
+    assert_no_json_on_stderr(&stale);
+
+    // -- grid-v2 ---------------------------------------------------------
+    let grid_request = temp.path().join("grid.json");
+    fs::write(
+        &grid_request,
+        serde_json::to_string(&serde_json::json!({
+            "operation_id": V2_GRID_OPERATION,
+            "project_id": project_id,
+            "scope_file_id": null,
+            "groups": [{
+                "donor_file_id": file_id,
+                "donor_segment_id": id(0),
+                "donor_expected_revision": 1,
+                "donor_expected_source": "Repeated line",
+                "targets": [{"file_id": file_id, "segment_id": id(2), "expected_revision": 0}]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let grid = cli.run([
+        "segment",
+        "grid-v2",
+        "--request",
+        grid_request.to_str().unwrap(),
+    ]);
+    assert_eq!(grid.status.code(), Some(0), "{}", grid.stderr);
+    let grid_json = parsed(&grid);
+    let receipt = applied(&grid_json, V2_GRID_OPERATION);
+    assert_eq!(receipt["changes"][0]["segment_id"], id(2));
+    assert_eq!(receipt["changes"][0]["before"]["target_present"], false);
+    assert_eq!(receipt["changes"][0]["after"]["target_present"], true);
+    assert_eq!(receipt["changes"][0]["after"]["modified_by"], "cli:local");
+
+    // -- resume-v2 -------------------------------------------------------
+    let resumed = cli.run(["segment", "resume-v2", &project_id, V2_GRID_OPERATION]);
+    assert_eq!(resumed.status.code(), Some(0), "{}", resumed.stderr);
+    let resumed_json = parsed(&resumed);
+    assert_eq!(resumed_json["operation_id"], V2_GRID_OPERATION);
+    assert_eq!(resumed_json["outcome"]["schema"], "v2");
+    assert_eq!(resumed_json["outcome"]["outcome"], grid_json["outcome"]);
+
+    // -- undo-v2 ---------------------------------------------------------
+    let undone = cli.run([
+        "segment",
+        "undo-v2",
+        &project_id,
+        V2_GRID_OPERATION,
+        "--operation-id",
+        V2_UNDO_OPERATION,
+    ]);
+    assert_eq!(undone.status.code(), Some(0), "{}", undone.stderr);
+    let undone_json = parsed(&undone);
+    let receipt = applied(&undone_json, V2_UNDO_OPERATION);
+    assert_eq!(receipt["changes"][0]["segment_id"], id(2));
+    assert_eq!(receipt["changes"][0]["before"]["target_present"], true);
+    assert_eq!(receipt["changes"][0]["after"]["target_present"], false);
+    assert_eq!(receipt["changes"][0]["after"]["target"], "");
+    assert_eq!(receipt["changes"][0]["after"]["modified_by"], "cli:local");
+
+    let stored = cli.success_json(["segment", "get", &id(2)]);
+    assert_eq!(stored["target_present"], false);
+    assert_eq!(stored["target"], "");
+
+    // Missing revision/identity arguments are argument errors, not writes.
+    let bad_undo = cli.run(["segment", "undo-v2", &project_id]);
+    assert_eq!(bad_undo.status.code(), Some(2));
+    assert!(bad_undo.stdout.trim().is_empty());
+    let forged_undo = cli.run([
+        "segment",
+        "undo-v2",
+        &project_id,
+        V2_GRID_OPERATION,
+        "--actor",
+        "forged",
+    ]);
+    assert_eq!(forged_undo.status.code(), Some(2));
+    assert!(forged_undo.stderr.contains("unexpected argument '--actor'"));
+}

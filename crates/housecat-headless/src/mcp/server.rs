@@ -23,6 +23,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use housecat_core::models::ApplyOutcome;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     Implementation, InitializeResult, JsonObject, ListToolsResult, PaginatedRequestParams,
@@ -86,6 +87,36 @@ fn p_bool(description: &str) -> Value {
 
 fn p_str_array(description: &str) -> Value {
     json!({ "type": "array", "items": { "type": "string" }, "description": description })
+}
+
+/// Schema for a schema-2 segment patch. `target` is the presence-carrying
+/// field; the rest mirror the schema-1 patch and default to keep.
+fn p_patch_v2() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema-2 patch. `target` states presence explicitly and is required \
+                        to be one of: \"keep\", {\"set\": \"text\"} (present, may be empty), \
+                        \"unset\" (absent). Other fields default to \"keep\".",
+        "properties": {
+            "target": {
+                "oneOf": [
+                    {"type": "string", "enum": ["keep", "unset"]},
+                    {"type": "object", "properties": {"set": {"type": "string"}},
+                        "required": ["set"], "additionalProperties": false}
+                ],
+                "description": "\"keep\" | {\"set\": \"text\"} | \"unset\""
+            },
+            "status": {"description": "\"keep\" | {\"set\": \"draft|translated|reviewed|approved|rejected\"}"},
+            "locked": {"description": "\"keep\" | {\"set\": true|false}"},
+            "notes": {"description": "\"keep\" | {\"set\": [note...]}"},
+            "match_info": {"description": "\"keep\" | {\"set\": match|null}"},
+            "voice": {"description": "\"keep\" | {\"set\": voice assignment}"},
+            "append_note": {"type": "object", "properties": {
+                "content": {"type": "string"},
+                "note_type": {"type": "string", "enum": ["comment", "instruction", "warning", "context"]}
+            }}
+        }
+    })
 }
 
 /// Description appended to every `project_id` argument that may be omitted.
@@ -168,6 +199,81 @@ fn parse_uuids(raw: &[String]) -> Result<Vec<Uuid>, ErrorData> {
     raw.iter()
         .map(|s| Uuid::parse_str(s).map_err(invalid))
         .collect()
+}
+
+/// Every MCP-originated write is attributed to this actor, as `segment_update`
+/// does; a caller cannot supply one.
+fn mcp_actor() -> housecat_core::models::ActorId {
+    housecat_core::models::ActorId("mcp:local".into())
+}
+
+/// Decode the whole argument object into a strict request type. Unknown
+/// fields (including `actor_id`) and malformed values are invalid params.
+fn decode_args<T: serde::de::DeserializeOwned>(params: &JsonObject) -> Result<T, ErrorData> {
+    serde_json::from_value(Value::Object(params.clone())).map_err(invalid)
+}
+
+/// The `{operation_id, outcome}` envelope as the tool's value; not-applied
+/// outcomes are structured tool errors, as `segment_update` returns them.
+fn outcome_response(envelope: Value, applied: bool) -> Result<CallToolResponse, ErrorData> {
+    Ok(if applied {
+        CallToolResult::structured(envelope)
+    } else {
+        CallToolResult::structured_error(envelope)
+    }
+    .into())
+}
+
+// Schema-2 argument shapes: the core V2 requests minus `actor_id`, with an
+// optional `project_id` where the session project may stand in.
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpEditRequestV2 {
+    segment_id: Uuid,
+    operation_id: housecat_core::models::OperationId,
+    expected_revision: housecat_core::models::RevisionToken,
+    patch: housecat_core::models::SegmentPatchV2,
+    #[serde(default)]
+    draft_key: Option<housecat_core::models::DraftKey>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpBatchRequestV2 {
+    operation_id: housecat_core::models::OperationId,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    intent: housecat_core::models::BatchEditIntent,
+    changes: Vec<housecat_core::models::BatchSegmentPatchV2>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpGridRequestV2 {
+    operation_id: housecat_core::models::OperationId,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    #[serde(default)]
+    scope_file_id: Option<Uuid>,
+    groups: Vec<housecat_core::models::GridPropagationGroupV2>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpUndoRequestV2 {
+    operation_id: housecat_core::models::OperationId,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    original_operation_id: housecat_core::models::OperationId,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpResumeRequestV2 {
+    operation_id: housecat_core::models::OperationId,
+    #[serde(default)]
+    project_id: Option<Uuid>,
 }
 
 fn parse_status(raw: &str) -> Result<housecat_core::models::SegmentStatus, ErrorData> {
@@ -356,6 +462,95 @@ fn tools() -> Vec<Tool> {
                     "case_sensitive": p_bool("Case sensitive matching"),
                 }),
                 &["find"],
+            ),
+        ),
+        // -- schema 2: explicit target presence ------------------------------
+        Tool::new(
+            "segment_edit_v2",
+            "Edit one segment with an explicit target presence. `patch.target` must be \
+             `\"keep\"`, `{\"set\": \"text\"}` (present; an empty string is an intentionally \
+             empty translation) or `\"unset\"` (absent, untranslated). Presence is never \
+             inferred from the text. Returns `{operation_id, outcome}`; an applied receipt \
+             carries the segment with `target_present`.",
+            schema(
+                json!({
+                    "segment_id": p_str("Segment UUID"),
+                    "expected_revision": p_int("Revision returned by the segment read this edit is based on"),
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact edit"},
+                    "patch": p_patch_v2(),
+                    "draft_key": p_str("Optional draft key"),
+                }),
+                &["segment_id", "expected_revision", "operation_id", "patch"],
+            ),
+        ),
+        Tool::new(
+            "segment_batch_v2",
+            "Propagate a donor's target to recipients with the same source, with explicit \
+             target presence: every change's `patch.target` must be `{\"set\": \"<donor text>\"}` \
+             and `patch.status` `{\"set\": \"draft\"}`. Atomic: a stale revision anywhere \
+             applies nothing and returns a conflict. Receipts carry `target_present` \
+             before and after.",
+            schema(
+                json!({
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID; reuse unchanged when retrying"},
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "intent": {"type": "object", "description":
+                        "`{\"kind\": \"propagation\", \"source_segment_id\", \"source_expected_revision\", \"scope_file_id\": null | uuid}`"},
+                    "changes": {"type": "array", "items": {"type": "object"}, "description":
+                        "`[{segment_id, expected_revision, patch: {target: {set}, status: {set: \"draft\"}}}]`"},
+                }),
+                &["operation_id", "intent", "changes"],
+            ),
+        ),
+        Tool::new(
+            "segment_grid_v2",
+            "Grid propagation with explicit target presence: for each donor group, the \
+             donor must have a present nonempty target and only absent recipients are \
+             filled; a present-empty recipient is protected (changed=false). Donor text \
+             is read live; the request carries identity and expected revisions only. \
+             Receipts carry `target_present`.",
+            schema(
+                json!({
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID; reuse unchanged when retrying"},
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "scope_file_id": p_str("Optional file UUID confining donors and targets"),
+                    "groups": {"type": "array", "items": {"type": "object"}, "description":
+                        "`[{donor_file_id, donor_segment_id, donor_expected_revision, donor_expected_source, targets: [{file_id, segment_id, expected_revision}]}]`"},
+                }),
+                &["operation_id", "groups"],
+            ),
+        ),
+        Tool::new(
+            "segment_undo_v2",
+            "Exactly undo a propagation (schema 1 or 2) by its operation UUID, restoring \
+             each recipient's previous target and presence. Returns a schema-2 receipt \
+             with `target_present` before and after; a recipient edited since is a conflict.",
+            schema(
+                json!({
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID for this undo; reuse unchanged when retrying"},
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "original_operation_id": {"type": "string", "format": "uuid",
+                        "description": "The propagation to undo"},
+                }),
+                &["operation_id", "original_operation_id"],
+            ),
+        ),
+        Tool::new(
+            "segment_resume_v2",
+            "Replay a known batch dispatch (pending or completed) under its stored schema. \
+             The outcome is tagged `{\"schema\": \"v1\" | \"v2\", \"outcome\": ...}`; a v2 \
+             outcome carries target presence in its receipt.",
+            schema(
+                json!({
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "The dispatch to resume"},
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                }),
+                &["operation_id"],
             ),
         ),
         Tool::new("tm_list", "List all translation memories", no_args()),
@@ -791,6 +986,11 @@ impl HousecatMcp {
             "segment_get" => self.segment_get(params).await,
             "segment_update" => self.segment_update(params).await,
             "segment_find" => self.segment_find(params).await,
+            "segment_edit_v2" => self.segment_edit_v2(params).await,
+            "segment_batch_v2" => self.segment_batch_v2(params).await,
+            "segment_grid_v2" => self.segment_grid_v2(params).await,
+            "segment_undo_v2" => self.segment_undo_v2(params).await,
+            "segment_resume_v2" => self.segment_resume_v2(params).await,
             "tm_list" => self.tm_list().await,
             "tm_import_tmx" => self.tm_import_tmx(params).await,
             "tm_export_tmx" => self.tm_export_tmx(params).await,
@@ -1035,6 +1235,133 @@ impl HousecatMcp {
         } else {
             CallToolResult::structured_error(envelope)
         }.into())
+    }
+
+    // -- segments, schema 2 (explicit target presence) ----------------------
+    //
+    // Arguments are decoded strictly into the core V2 request minus
+    // `actor_id`: an unknown field, a caller-supplied actor included, is an
+    // invalid-params error before anything is read. The adapter attributes
+    // every write to `mcp:local`, as `segment_update` does. Outcomes are the
+    // tool's value (structured content); a conflict or rejection is a
+    // structured tool error carrying the same envelope, never a protocol error.
+
+    async fn session_or(&self, project_id: Option<Uuid>) -> Result<Uuid, ErrorData> {
+        match project_id {
+            Some(id) => Ok(id),
+            None => self.project_id(&JsonObject::new(), &[]).await,
+        }
+    }
+
+    async fn segment_edit_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::models::EditSegmentRequestV2;
+        use housecat_core::services::edit::apply_edit_v2;
+
+        let request: McpEditRequestV2 = decode_args(params)?;
+        let operation_id = request.operation_id;
+        let core = EditSegmentRequestV2 {
+            operation_id,
+            actor_id: mcp_actor(),
+            segment_id: request.segment_id,
+            expected_revision: request.expected_revision,
+            patch: request.patch,
+            draft_key: request.draft_key,
+        };
+        let db = Arc::clone(&self.rt.db);
+        let outcome = tokio::task::spawn_blocking(move || apply_edit_v2(&db, &core))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
+        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
+    }
+
+    async fn segment_batch_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::models::BatchSegmentEditRequestV2;
+        use housecat_core::services::batch_edit::apply_segment_batch_v2;
+
+        let request: McpBatchRequestV2 = decode_args(params)?;
+        let operation_id = request.operation_id;
+        let core = BatchSegmentEditRequestV2 {
+            operation_id,
+            actor_id: mcp_actor(),
+            intent: request.intent,
+            project_id: self.session_or(request.project_id).await?,
+            changes: request.changes,
+        };
+        let db = Arc::clone(&self.rt.db);
+        let outcome = tokio::task::spawn_blocking(move || apply_segment_batch_v2(&db, &core))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
+        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
+    }
+
+    async fn segment_grid_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::models::GridPropagationRequestV2;
+        use housecat_core::services::batch_edit::apply_grid_propagation_v2;
+
+        let request: McpGridRequestV2 = decode_args(params)?;
+        let operation_id = request.operation_id;
+        let core = GridPropagationRequestV2 {
+            operation_id,
+            actor_id: mcp_actor(),
+            project_id: self.session_or(request.project_id).await?,
+            scope_file_id: request.scope_file_id,
+            groups: request.groups,
+        };
+        let db = Arc::clone(&self.rt.db);
+        let outcome = tokio::task::spawn_blocking(move || apply_grid_propagation_v2(&db, &core))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
+        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
+    }
+
+    async fn segment_undo_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::models::UndoSegmentBatchRequestV2;
+        use housecat_core::services::batch_edit::undo_segment_batch_v2;
+
+        let request: McpUndoRequestV2 = decode_args(params)?;
+        let operation_id = request.operation_id;
+        let core = UndoSegmentBatchRequestV2 {
+            operation_id,
+            actor_id: mcp_actor(),
+            project_id: self.session_or(request.project_id).await?,
+            original_operation_id: request.original_operation_id,
+        };
+        let db = Arc::clone(&self.rt.db);
+        let outcome = tokio::task::spawn_blocking(move || undo_segment_batch_v2(&db, &core))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
+        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
+    }
+
+    async fn segment_resume_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::models::{ResumeBatchOperationRequest, ResumedBatchOutcome};
+        use housecat_core::services::batch_edit::resume_batch_operation_v2;
+
+        let request: McpResumeRequestV2 = decode_args(params)?;
+        let operation_id = request.operation_id;
+        let core = ResumeBatchOperationRequest {
+            operation_id,
+            project_id: self.session_or(request.project_id).await?,
+            actor_id: mcp_actor(),
+        };
+        let db = Arc::clone(&self.rt.db);
+        let outcome = tokio::task::spawn_blocking(move || resume_batch_operation_v2(&db, &core))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        let applied = match &outcome {
+            ResumedBatchOutcome::V1(outcome) => matches!(outcome, ApplyOutcome::Applied { .. }),
+            ResumedBatchOutcome::V2(outcome) => matches!(outcome, ApplyOutcome::Applied { .. }),
+        };
+        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
     }
 
     async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
@@ -2015,7 +2342,21 @@ mod tests {
         "voice_set_speaker",
         "voice_add_alias",
         "voice_few_shot",
+        // L02-08: version-fixed V2 surface (explicit target presence).
+        "segment_edit_v2",
+        "segment_batch_v2",
+        "segment_grid_v2",
+        "segment_undo_v2",
+        "segment_resume_v2",
     ];
+
+    /// The catalogue count is recorded here on purpose so a tool added or
+    /// dropped by accident is a visible change. L02-08 raised it from 39 to 44.
+    #[test]
+    fn tool_catalogue_count_is_recorded() {
+        assert_eq!(tools().len(), 44);
+        assert_eq!(EXPECTED.len(), 44);
+    }
 
     #[test]
     fn tool_catalogue_matches_expected_set() {
@@ -3084,5 +3425,239 @@ mod tests {
                 && written.contains("00:00:05.500 --> 00:00:07.000"),
             "the export invented timings instead of using the file's own:\n{written}",
         );
+    }
+
+    // -- V2 (explicit target presence) ---------------------------------------
+
+    const V2_TOOLS: &[&str] = &[
+        "segment_edit_v2",
+        "segment_batch_v2",
+        "segment_grid_v2",
+        "segment_undo_v2",
+        "segment_resume_v2",
+    ];
+
+    /// Dispatch a tool and return `(is_error, structured body)`, asserting the
+    /// text content and the structured content carry the same JSON.
+    async fn structured_result(
+        mcp: &HousecatMcp,
+        name: &str,
+        params: &JsonObject,
+    ) -> (bool, Value) {
+        let response = mcp
+            .dispatch(name, params)
+            .await
+            .unwrap_or_else(|error| panic!("{name} returned a protocol error: {error:?}"));
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result.structured_content.as_ref(), Some(&body));
+        (result.is_error.unwrap_or(false), body)
+    }
+
+    fn object(value: Value) -> JsonObject {
+        value.as_object().unwrap().clone()
+    }
+
+    /// A project with one file and three segments sharing a source, all absent.
+    fn repeated_fixture() -> (TempDir, HousecatMcp, Uuid, Uuid, Vec<Uuid>) {
+        use housecat_core::db::{ProjectRepository, SegmentRepository};
+        use housecat_core::models::{FileFormat, FileStats, ProjectFile, Segment};
+
+        let dir = TempDir::new("v2-contract");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        let now = chrono::Utc::now();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: "repeated.txt".to_owned(),
+            format: FileFormat::Txt,
+            relative_path: PathBuf::from("repeated.txt"),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats::default(),
+            metadata: Default::default(),
+        };
+        ProjectRepository::new(&mcp.rt.db).add_file(&file).unwrap();
+        let repo = SegmentRepository::new(&mcp.rt.db);
+        let ids = (0..3)
+            .map(|index| {
+                let segment = Segment::new(file.id, project_id, index, "Repeated line".to_owned());
+                repo.create_segment(&segment).unwrap();
+                segment.id
+            })
+            .collect();
+        (dir, mcp, project_id, file.id, ids)
+    }
+
+    #[test]
+    fn mcp_v2_tools_are_catalogued_and_state_explicit_presence() {
+        for name in V2_TOOLS {
+            let tool = tool(name);
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(
+                description.contains("presence"),
+                "{name} must tell the model it takes an explicit target presence: {description}"
+            );
+            let required: Vec<&str> = tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(required.contains(&"operation_id"), "{name} must require operation_id");
+            assert!(
+                !properties(&tool).contains_key("actor_id"),
+                "{name} must not expose actor_id"
+            );
+        }
+        let edit = tool("segment_edit_v2");
+        let required = edit.input_schema["required"].as_array().unwrap();
+        assert!(required.contains(&json!("expected_revision")));
+        assert!(required.contains(&json!("patch")));
+        assert_eq!(edit.input_schema["properties"]["expected_revision"]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn mcp_edit_v2_set_empty_is_present_and_v1_name_still_dispatches_v1() {
+        let (_dir, mcp, project_id, _file, ids) = repeated_fixture();
+        let operation_id = Uuid::new_v4();
+        let params = object(json!({
+            "segment_id": ids[0], "operation_id": operation_id, "expected_revision": 0,
+            "patch": {"target": {"set": ""}}
+        }));
+        let (failed, first) = structured_result(&mcp, "segment_edit_v2", &params).await;
+        assert!(!failed);
+        assert_eq!(first["operation_id"], json!(operation_id));
+        let snapshot = &first["outcome"]["applied"]["value"]["segment"];
+        assert_eq!(snapshot["revision"], 1);
+        assert_eq!(snapshot["target"], "");
+        assert_eq!(snapshot["target_present"], true);
+        assert_eq!(snapshot["modified_by"], "mcp:local");
+        assert_eq!(
+            structured_result(&mcp, "segment_edit_v2", &params).await,
+            (false, first.clone())
+        );
+
+        let stale_id = Uuid::new_v4();
+        let mut stale = params.clone();
+        stale.insert("operation_id".into(), json!(stale_id));
+        stale.insert("patch".into(), json!({"target": "unset"}));
+        let (failed, conflict) = structured_result(&mcp, "segment_edit_v2", &stale).await;
+        assert!(failed);
+        assert_eq!(conflict["operation_id"], json!(stale_id));
+        assert_eq!(conflict["outcome"]["conflict"]["entity_ids"], json!([ids[0]]));
+
+        // Forged actor and missing revision are protocol errors before any write.
+        let mut forged = params.clone();
+        forged.insert("actor_id".into(), json!("mcp:forged"));
+        assert!(mcp.dispatch("segment_edit_v2", &forged).await.is_err());
+        let mut missing = params.clone();
+        missing.remove("expected_revision");
+        assert!(mcp.dispatch("segment_edit_v2", &missing).await.is_err());
+        let mut bare = params.clone();
+        bare.insert("patch".into(), json!({"target": ""}));
+        assert!(mcp.dispatch("segment_edit_v2", &bare).await.is_err());
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
+
+        // The V1 name still runs V1: a V1 receipt carries no presence field.
+        let v1 = object(json!({"id": ids[1], "target": "V1 text", "status": "translated",
+            "operation_id": Uuid::new_v4(), "expected_revision": 0}));
+        let (failed, body) = edit_result(&mcp, &v1).await;
+        assert!(!failed);
+        let snapshot = &body["outcome"]["applied"]["value"]["segment"];
+        assert_eq!(snapshot["target"], "V1 text");
+        assert!(snapshot.get("target_present").is_none());
+        // ...and a V2-shaped request sent to the V1 name is an argument error
+        // (no scalar `target`), never a silent V1 apply.
+        let mut v2_to_v1 = params.clone();
+        v2_to_v1.insert("operation_id".into(), json!(Uuid::new_v4()));
+        v2_to_v1.insert("expected_revision".into(), json!(1));
+        assert!(mcp.dispatch("segment_update", &v2_to_v1).await.is_err());
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_batch_grid_undo_and_resume_v2_return_presence_receipts() {
+        let (_dir, mcp, project_id, file_id, ids) = repeated_fixture();
+        let donor = object(json!({
+            "segment_id": ids[0], "operation_id": Uuid::new_v4(), "expected_revision": 0,
+            "patch": {"target": {"set": "Shared translation"}, "status": {"set": "translated"}}
+        }));
+        let (failed, _) = structured_result(&mcp, "segment_edit_v2", &donor).await;
+        assert!(!failed);
+
+        // batch_v2 resolves the project from the session when omitted.
+        mcp.dispatch("project_open", &object(json!({"project_id": project_id})))
+            .await
+            .unwrap();
+        let batch_id = Uuid::new_v4();
+        let batch = object(json!({
+            "operation_id": batch_id,
+            "intent": {"kind": "propagation", "source_segment_id": ids[0],
+                "source_expected_revision": 1, "scope_file_id": null},
+            "changes": [{"segment_id": ids[1], "expected_revision": 0,
+                "patch": {"target": {"set": "Shared translation"}, "status": {"set": "draft"}}}]
+        }));
+        let (failed, applied) = structured_result(&mcp, "segment_batch_v2", &batch).await;
+        assert!(!failed, "{applied}");
+        assert_eq!(applied["operation_id"], json!(batch_id));
+        let change = &applied["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["before"]["target_present"], false);
+        assert_eq!(change["after"]["target_present"], true);
+        assert_eq!(change["after"]["modified_by"], "mcp:local");
+        assert_eq!(
+            structured_result(&mcp, "segment_batch_v2", &batch).await,
+            (false, applied.clone())
+        );
+        let mut forged = batch.clone();
+        forged.insert("actor_id".into(), json!("mcp:forged"));
+        assert!(mcp.dispatch("segment_batch_v2", &forged).await.is_err());
+
+        let grid_id = Uuid::new_v4();
+        let grid = object(json!({
+            "operation_id": grid_id, "project_id": project_id, "scope_file_id": null,
+            "groups": [{"donor_file_id": file_id, "donor_segment_id": ids[0],
+                "donor_expected_revision": 1, "donor_expected_source": "Repeated line",
+                "targets": [{"file_id": file_id, "segment_id": ids[2], "expected_revision": 0}]}]
+        }));
+        let (failed, grid_applied) = structured_result(&mcp, "segment_grid_v2", &grid).await;
+        assert!(!failed, "{grid_applied}");
+        let change = &grid_applied["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["segment_id"], json!(ids[2]));
+        assert_eq!(change["after"]["target_present"], true);
+        assert_eq!(change["after"]["modified_by"], "mcp:local");
+
+        let resume = object(json!({"operation_id": grid_id}));
+        let (failed, resumed) = structured_result(&mcp, "segment_resume_v2", &resume).await;
+        assert!(!failed, "{resumed}");
+        assert_eq!(resumed["operation_id"], json!(grid_id));
+        assert_eq!(resumed["outcome"]["schema"], "v2");
+        assert_eq!(resumed["outcome"]["outcome"], grid_applied["outcome"]);
+
+        let undo_id = Uuid::new_v4();
+        let undo = object(json!({"operation_id": undo_id, "original_operation_id": grid_id}));
+        let (failed, undone) = structured_result(&mcp, "segment_undo_v2", &undo).await;
+        assert!(!failed, "{undone}");
+        let change = &undone["outcome"]["applied"]["value"]["changes"][0];
+        assert_eq!(change["before"]["target_present"], true);
+        assert_eq!(change["after"]["target_present"], false);
+        assert_eq!(change["after"]["target"], "");
+        assert_eq!(change["after"]["modified_by"], "mcp:local");
+
+        // A stale grid is a structured tool error carrying the conflict outcome.
+        let mut stale = grid.clone();
+        stale.insert("operation_id".into(), json!(Uuid::new_v4()));
+        let (failed, conflict) = structured_result(&mcp, "segment_grid_v2", &stale).await;
+        assert!(failed);
+        assert!(conflict["outcome"]["conflict"].is_object(), "{conflict}");
+
+        let segments = imported_segments(&mcp, &project_id);
+        assert!(segments[1].target_present);
+        assert!(!segments[2].target_present);
     }
 }

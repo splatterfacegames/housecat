@@ -60,7 +60,25 @@ const EXPECTED_TOOLS: &[&str] = &[
     "voice_set_speaker",
     "voice_add_alias",
     "voice_few_shot",
+    // L02-08: version-fixed V2 surface (explicit target presence).
+    "segment_edit_v2",
+    "segment_batch_v2",
+    "segment_grid_v2",
+    "segment_undo_v2",
+    "segment_resume_v2",
 ];
+
+/// One untranslated unit, so the V2 edit below starts from an absent target.
+const XLIFF_ONE_UNIT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="ja" target-language="en" datatype="plaintext" original="one.txt">
+    <body>
+      <trans-unit id="a"><source>おはよう</source></trans-unit>
+      <trans-unit id="b"><source>またね</source></trans-unit>
+    </body>
+  </file>
+</xliff>
+"#;
 
 /// No single request should take anywhere near this long; the cap exists so a
 /// hung server fails the test instead of hanging CI forever.
@@ -203,6 +221,29 @@ impl McpServer {
             .unwrap_or_else(|e| panic!("tool {name} returned non-JSON text ({e}): {text}"))
     }
 
+    /// Call a tool and return `(isError, decoded JSON text)` without asserting
+    /// success: an edit conflict is a structured tool error that still carries
+    /// its outcome.
+    async fn call_tool_outcome(&mut self, name: &str, arguments: Value) -> (bool, Value) {
+        let result = self
+            .request("tools/call", json!({ "name": name, "arguments": arguments }))
+            .await;
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("tool {name} returned no text content: {result}"));
+        let body: Value = serde_json::from_str(text)
+            .unwrap_or_else(|e| panic!("tool {name} returned non-JSON text ({e}): {text}"));
+        assert_eq!(
+            result.get("structuredContent"),
+            Some(&body),
+            "text and structured content must agree: {result}"
+        );
+        (
+            result.get("isError").and_then(Value::as_bool).unwrap_or(false),
+            body,
+        )
+    }
+
     async fn shutdown(mut self) {
         drop(self.stdin);
         let _ = tokio::time::timeout(Duration::from_secs(10), self.child.wait()).await;
@@ -336,6 +377,128 @@ async fn stdio_handshake_lists_tools_and_honors_the_session_project() {
     // project_stats should resolve the same session project.
     let stats = server.call_tool("project_stats", json!({})).await;
     assert_eq!(stats["total_segments"].as_u64(), Some(0));
+
+    server.shutdown().await;
+}
+
+/// `segment_edit_v2` over the real transport returns the V2 outcome (with
+/// `target_present`) as the tool's value; a stale retry is a structured tool
+/// error, not a protocol error; and the V1 name still dispatches V1.
+#[tokio::test]
+async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
+    let dir = TempDir::new();
+    let db_path = dir.join("housecat-v2.db");
+    let project_path = dir.join("project");
+    std::fs::create_dir_all(&project_path).expect("create project dir");
+    let source = project_path.join("one.xlf");
+    std::fs::write(&source, XLIFF_ONE_UNIT).expect("write fixture");
+
+    let mut server = McpServer::spawn(&db_path).await;
+    server
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "housecat-mcp-test", "version": "0.0.0" },
+            }),
+        )
+        .await;
+    server.notify("notifications/initialized").await;
+
+    let project = server
+        .call_tool(
+            "project_create",
+            json!({
+                "name": "MCP V2",
+                "source_lang": "ja",
+                "target_lang": "en",
+                "path": project_path.to_string_lossy(),
+            }),
+        )
+        .await;
+    let project_id = project["id"].as_str().expect("project id").to_string();
+    server
+        .call_tool(
+            "file_import",
+            json!({ "project_id": project_id, "file_path": source.to_string_lossy() }),
+        )
+        .await;
+    let listed = server
+        .call_tool("segment_list", json!({ "project_id": project_id }))
+        .await;
+    let segments = listed["segments"].as_array().expect("segments");
+    assert_eq!(segments.len(), 2);
+    let first = segments[0]["id"].as_str().unwrap().to_string();
+    let second = segments[1]["id"].as_str().unwrap().to_string();
+    assert_eq!(segments[0]["target_present"], false);
+
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    let args = json!({
+        "segment_id": first,
+        "operation_id": operation_id,
+        "expected_revision": 0,
+        "patch": { "target": { "set": "" } },
+    });
+    let (failed, applied) = server.call_tool_outcome("segment_edit_v2", args.clone()).await;
+    assert!(!failed, "{applied}");
+    assert_eq!(applied["operation_id"], operation_id);
+    let snapshot = &applied["outcome"]["applied"]["value"]["segment"];
+    assert_eq!(snapshot["revision"], 1);
+    assert_eq!(snapshot["target"], "");
+    assert_eq!(snapshot["target_present"], true);
+    assert_eq!(snapshot["modified_by"], "mcp:local");
+
+    let (failed, replay) = server.call_tool_outcome("segment_edit_v2", args).await;
+    assert!(!failed);
+    assert_eq!(replay, applied, "same-ID retry must replay the receipt");
+
+    let (failed, conflict) = server
+        .call_tool_outcome(
+            "segment_edit_v2",
+            json!({
+                "segment_id": first,
+                "operation_id": uuid::Uuid::new_v4().to_string(),
+                "expected_revision": 0,
+                "patch": { "target": "unset" },
+            }),
+        )
+        .await;
+    assert!(failed, "a stale edit is a structured tool error: {conflict}");
+    assert_eq!(conflict["outcome"]["conflict"]["entity_ids"][0], first);
+
+    // A forged actor is refused at the protocol boundary.
+    let forged = server
+        .try_request(
+            "tools/call",
+            json!({ "name": "segment_edit_v2", "arguments": {
+                "segment_id": first,
+                "operation_id": uuid::Uuid::new_v4().to_string(),
+                "expected_revision": 1,
+                "patch": { "target": "unset" },
+                "actor_id": "mcp:forged",
+            }}),
+        )
+        .await;
+    assert!(forged.is_err(), "forged actor_id must be rejected: {forged:?}");
+
+    // The V1 tool name still runs V1 and its receipt carries no presence.
+    let (failed, v1) = server
+        .call_tool_outcome(
+            "segment_update",
+            json!({
+                "id": second,
+                "target": "Goodbye",
+                "status": "translated",
+                "operation_id": uuid::Uuid::new_v4().to_string(),
+                "expected_revision": 0,
+            }),
+        )
+        .await;
+    assert!(!failed, "{v1}");
+    let snapshot = &v1["outcome"]["applied"]["value"]["segment"];
+    assert_eq!(snapshot["target"], "Goodbye");
+    assert!(snapshot.get("target_present").is_none(), "{v1}");
 
     server.shutdown().await;
 }
