@@ -2908,6 +2908,10 @@ pub const MIGRATIONS: &[Migration] = &[
 ];
 
 #[cfg(test)]
+#[path = "migrations_convergence_tests.rs"]
+mod convergence_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::{schema::SCHEMA_SQL, Database};
