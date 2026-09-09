@@ -338,7 +338,33 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
                 reason: "parenthesised DEFAULT expression",
             }]
         );
-        assert!(!report.requires_mutation());
+        // The fixture predates the archive successor relations (L14-04), so
+        // convergence has exactly those four tables and their indexes to
+        // create, and no column to add; the unconvergeable column is still
+        // reported by name rather than hidden behind that work.
+        let mut created_tables = report.created_tables.clone();
+        created_tables.sort();
+        assert_eq!(
+            created_tables,
+            vec![
+                "asset_owner_events".to_string(),
+                "asset_versions".to_string(),
+                "operation_project_provenance".to_string(),
+                "preserved_documents".to_string(),
+            ]
+        );
+        assert!(
+            report.created_indexes.iter().all(|index| {
+                index.starts_with("idx_asset_owner_events_")
+                    || index.starts_with("idx_asset_versions_")
+                    || index.starts_with("idx_operation_project_provenance_")
+                    || index.starts_with("idx_preserved_documents_")
+            }),
+            "{:?}",
+            report.created_indexes
+        );
+        assert!(report.added_columns.is_empty(), "{:?}", report.added_columns);
+        assert!(report.created_triggers.is_empty(), "{:?}", report.created_triggers);
     }
     let db = Database::new(path.clone()).unwrap();
     let conn = db.get().unwrap();

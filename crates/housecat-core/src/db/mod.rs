@@ -2,6 +2,7 @@
 //!
 //! Uses SQLite with rusqlite for local-first data storage.
 
+pub mod archive_store;
 pub mod backup;
 pub mod character_card_repo;
 pub mod character_repo;

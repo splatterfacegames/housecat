@@ -1728,12 +1728,12 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
 }
 
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
     File::open(path)?.sync_all()
 }
 
 #[cfg(windows)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt};
 
     extern "system" {
@@ -1793,7 +1793,7 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(not(unix), not(windows)))]
-fn sync_directory(_path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -1810,7 +1810,7 @@ fn sync_tree(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn sync_file(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
     // FlushFileBuffers on Windows rejects a read-only handle. Restore files
     // are created by us and therefore opened read/write for a portable sync;
     // Unix accepts the same handle mode for regular files.

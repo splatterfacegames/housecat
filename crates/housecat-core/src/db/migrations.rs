@@ -941,6 +941,11 @@ fn validate_dispatch_ledger_data(
         }
     }
 
+    // A known batch operation is provenanced by its dispatch row, by pre-v9
+    // legacy membership, or by an operation_project_provenance decision.
+    // The third is what lets `delete_project` retain operation bytes after
+    // the dispatch row cascades (archive contract, root decision M1).
+    let has_provenance = table_exists(conn, "operation_project_provenance")?;
     let mut sql =
         String::from("SELECT EXISTS(SELECT 1 FROM operations o WHERE o.kind IN (?1, ?2, ?3)");
     if has_dispatches {
@@ -953,12 +958,17 @@ fn validate_dispatch_ledger_data(
             " AND NOT EXISTS (SELECT 1 FROM operation_dispatch_legacy l WHERE l.operation_id = o.id)",
         );
     }
+    if has_provenance {
+        sql.push_str(
+            " AND NOT EXISTS (SELECT 1 FROM operation_project_provenance p WHERE p.operation_id = o.id)",
+        );
+    }
     sql.push_str(")");
     let unmarked_known_batch: bool =
         conn.query_row(&sql, KNOWN_BATCH_OPERATION_KINDS, |row| row.get(0))?;
     if unmarked_known_batch {
         return Err(dispatch_migration_error(
-            "a known batch operation has neither a dispatch row nor pre-v9 provenance",
+            "a known batch operation has neither a dispatch row nor pre-v9 provenance nor a project provenance decision",
         ));
     }
 
@@ -3218,6 +3228,58 @@ mod tests {
             "{error}"
         );
         assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+    }
+
+    /// Contract M1: a known batch operation whose dispatch row cascaded away
+    /// with its project stays admissible when an operation_project_provenance
+    /// decision names it; without the decision it is still refused.
+    #[test]
+    fn a_dispatchless_batch_operation_opens_only_with_a_provenance_decision() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("provenance-open.db");
+        let operation_id = "44444444-4444-4444-8444-444444444444";
+        {
+            let db = Database::new(path.clone()).unwrap();
+            let conn = db.get().unwrap();
+            let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            insert_dispatch_project(&conn, project_id);
+            insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
+            // The dispatch row is gone (as after a project deletion); no
+            // legacy marker, no decision.
+        }
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("an unprovenanced batch operation was admitted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("neither a dispatch row nor pre-v9 provenance"),
+            "{error}"
+        );
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute(
+                "INSERT INTO operation_project_provenance (
+                    decision_id, operation_id, decision_sequence, supersedes_decision_id,
+                    classification, kind, request_schema, actor_id, request_sha256,
+                    document_context, evidence_origin, evidence_references, decided_by, decided_at
+                 ) VALUES (?1, ?2, 0, NULL, ?3, 'edit_segment_batch', 1, 'desktop:local', ?4,
+                           '{\"kind\":\"legacy_unbound\",\"references\":[]}', 'service', '[]',
+                           'service:delete_project', '2026-09-09T00:00:00Z')",
+                (
+                    Uuid::new_v4().to_string(),
+                    operation_id,
+                    r#"{"kind":"project_deleted","project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                    "a".repeat(64),
+                ),
+            )
+            .unwrap();
+        }
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(row_count(&conn, "operations").unwrap(), 1);
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
     }
 
     #[test]
