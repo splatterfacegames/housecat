@@ -658,6 +658,7 @@ mod tests {
                 id: Some("cue-1".to_string()),
                 source: "おはよう。".to_string(),
                 target: String::new(),
+                target_present: false,
                 state: Some("needs-review-translation".into()),
                 notes: vec!["確認してください".into()],
                 context: Some("scene-1".to_string()),

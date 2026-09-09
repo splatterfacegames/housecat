@@ -21,6 +21,8 @@ pub mod csv;
 pub mod script;
 pub mod sillytavern;
 pub mod common;
+#[cfg(test)]
+mod presence_tests;
 
 pub use common::*;
 pub use xliff::XliffParser;
@@ -127,9 +129,11 @@ pub fn parsed_segment_to_model(
 ) -> crate::models::Segment {
     use crate::models::{NoteType, Segment, SegmentNote, SegmentStatus};
     let mut segment = Segment::new(file_id, project_id, index, parsed.source.clone());
+    // The parser already lifted presence at import; carry the pair exactly.
+    // Translated/untranslated state follows presence, not text.
     segment.target = parsed.target.clone();
-    segment.target_present = !parsed.target.is_empty();
-    if !parsed.target.is_empty() {
+    segment.target_present = parsed.target_present;
+    if parsed.target_present {
         segment.status = SegmentStatus::Translated;
     }
     segment.metadata.original_id = parsed.id.clone();
@@ -154,7 +158,10 @@ pub fn model_to_parsed_segment(segment: &crate::models::Segment) -> ParsedSegmen
     ParsedSegment {
         id: segment.metadata.original_id.clone(),
         source: segment.source.clone(),
+        // Lossless projection: the exact pair, so a present-empty segment
+        // exports as `("", true)` and a writer can tell it from absent.
         target: segment.target.clone(),
+        target_present: segment.target_present,
         state: segment.metadata.state_qualifier.clone().or(legacy_state),
         notes: segment.notes.iter().map(|note| note.content.clone()).collect(),
         context: segment.metadata.resname.clone(),
@@ -239,6 +246,7 @@ mod projection_tests {
     fn shared_projection_preserves_format_state_notes_and_raw_speaker() {
         let parsed = ParsedSegment {
             id: Some("unit-1".into()), source: "猫".into(), target: "cat".into(),
+            target_present: true,
             state: Some("needs-review-translation".into()),
             notes: vec!["確認してください".into(), "".into()],
             context: Some("dialogue".into()), max_length: Some(42),

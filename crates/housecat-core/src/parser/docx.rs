@@ -181,6 +181,7 @@ impl BilingualParser for DocxParser {
                 id: Some(format!("{}", i + 1)),
                 source: text,
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes: Vec::new(),
                 context: None,
