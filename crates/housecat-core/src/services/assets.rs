@@ -76,7 +76,21 @@ pub struct AssetProducers<'a> {
 }
 
 /// Bytes staged during a transaction, discarded if it does not commit.
-struct StagedPaths(Vec<String>);
+///
+/// Public so a caller composing a producer into its own transaction
+/// (`register_preserved_original_in_tx`) can discard what was staged when
+/// that transaction does not commit; a committed catalog row keeps its path.
+#[derive(Debug, Default)]
+pub struct StagedPaths(Vec<String>);
+
+impl StagedPaths {
+    /// Remove every staged path no committed catalog row references.
+    pub fn discard(self, store: &AssetStore, conn: &Connection) {
+        for path in self.0 {
+            let _ = store.discard_unreferenced(conn, &path);
+        }
+    }
+}
 
 impl<'a> AssetProducers<'a> {
     pub fn new(db: &'a Database, store: &'a AssetStore) -> Self {
@@ -98,9 +112,7 @@ impl<'a> AssetProducers<'a> {
             }
             Err(error) => {
                 drop(tx);
-                for path in staged.0 {
-                    let _ = self.store.discard_unreferenced(&conn, &path);
-                }
+                staged.discard(self.store, &conn);
                 Err(error)
             }
         }
@@ -366,114 +378,8 @@ impl<'a> AssetProducers<'a> {
         request: PreservedOriginalRequest,
         verifier: &dyn RetainedManifestVerifier,
     ) -> ArchiveStoreResult<PreservedDocumentRow> {
-        require_admitted_profile(&request.format_profile)?;
-        if verifier.format_profile() != request.format_profile {
-            return Err(validation(format!(
-                "verifier for {} cannot verify {}",
-                verifier.format_profile(),
-                request.format_profile
-            )));
-        }
-        if request.format_profile == DOCX_PRESERVED_V1 {
-            // DOCX v1 profile rule: UUID epoch, and generation == epoch.
-            match &request.document_epoch {
-                DocumentEpoch::Uuid(epoch) if *epoch == request.original_generation => {}
-                DocumentEpoch::Uuid(_) => {
-                    return Err(validation("docx_preserved_v1 requires original_generation == document_epoch"))
-                }
-                DocumentEpoch::Revision(_) => {
-                    return Err(validation("docx_preserved_v1 uses a UUID epoch; a revision is never coerced"))
-                }
-            }
-        }
-        if request.source_binding_manifest.trim().is_empty() {
-            return Err(validation("a preserved epoch requires its complete source binding manifest"));
-        }
-        let verified = verifier.verify_retained_manifest(
-            &request.original_bytes,
-            &request.document_epoch,
-            &request.source_binding_manifest,
-        )?;
-        let original_sha256 = sha256_hex(&request.original_bytes);
-        if verified.package_sha256 != original_sha256 {
-            return Err(ArchiveStoreError::Integrity(
-                "verified package digest disagrees with the original bytes".into(),
-            ));
-        }
-        let profile_dir = match request.format_profile.as_str() {
-            DOCX_PRESERVED_V1 => "docx",
-            _ => unreachable!("admitted profiles are enumerated above"),
-        };
-        let artifact_relative_path = format!(
-            ".housecat/preserved/{profile_dir}/{}/{}.{profile_dir}",
-            request.file_id,
-            request.document_epoch.storage_value()
-        );
-
         self.transact(|tx, staged| {
-            let lease = AssetCatalogLease::acquire(tx, self.store, request.project_id)?;
-            let documents = PreservedDocumentRepository::new(tx);
-            if documents.find_epoch(request.file_id, &request.document_epoch)?.is_some() {
-                return Err(validation("this document epoch is already retained for the file"));
-            }
-            match request.role {
-                AssetRole::Current => {
-                    let live: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM project_files WHERE id = ? AND project_id = ?)",
-                        rusqlite::params![request.file_id.to_string(), request.project_id.to_string()],
-                        |row| row.get(0),
-                    )?;
-                    if !live {
-                        return Err(validation("a current epoch requires its live project file"));
-                    }
-                    if documents.current_for_file(request.file_id)?.is_some() {
-                        return Err(validation("the file already has a current epoch"));
-                    }
-                }
-                AssetRole::Historical => {
-                    if !documents.project_owns_file(request.project_id, request.file_id)? {
-                        return Err(validation(
-                            "a historical epoch requires positive retained project ownership of the file",
-                        ));
-                    }
-                }
-            }
-            let stage = self.store.stage(
-                request.project_id,
-                AssetKind::PreservedDocumentOriginal,
-                &request.original_bytes,
-            )?;
-            staged.0.push(stage.relative_path.clone());
-            let record = PreservedDocumentRow {
-                record_id: Uuid::new_v4(),
-                file_id: request.file_id,
-                project_id: request.project_id,
-                role: request.role,
-                format_profile: request.format_profile.clone(),
-                document_epoch: request.document_epoch.clone(),
-                original_generation: request.original_generation,
-                artifact_relative_path: artifact_relative_path.clone(),
-                original_bytes: request.original_bytes.len() as i64,
-                original_sha256: original_sha256.clone(),
-                unit_manifest_sha256: verified.unit_manifest_sha256.clone(),
-                source_binding_manifest: request.source_binding_manifest.clone(),
-            };
-            documents.insert(&lease, &record)?;
-            AssetVersionRepository::new(tx).insert(
-                &lease,
-                &AssetVersionRow {
-                    owner_project_id: request.project_id,
-                    owner_table: "preserved_documents".into(),
-                    owner_row_id: record.record_id,
-                    kind: AssetKind::PreservedDocumentOriginal,
-                    generation: request.original_generation,
-                    role: request.role,
-                    storage_relative_path: stage.relative_path,
-                    bytes: stage.bytes as i64,
-                    sha256: stage.sha256,
-                },
-            )?;
-            Ok(record)
+            register_preserved_original_in_tx(tx, self.store, staged, request, verifier)
         })
     }
 
@@ -487,6 +393,138 @@ impl<'a> AssetProducers<'a> {
     ) -> ArchiveStoreResult<ProvenanceDecisionRow> {
         self.transact(|tx, _| OperationProvenanceRepository::new(tx).append(decision))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Preserved originals: the in-transaction core (L00-02, item 3)
+// ---------------------------------------------------------------------------
+
+/// Register one preserved original inside the caller's IMMEDIATE
+/// transaction, so the file row, its segments and bindings, and the epoch
+/// commit together or not at all. The catalog lease is acquired here for
+/// the owner project; bytes are staged content-addressed and their paths
+/// recorded in `staged` for the caller to discard if it does not commit.
+/// `AssetProducers::register_preserved_original` is this in its own
+/// transaction.
+pub fn register_preserved_original_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    staged: &mut StagedPaths,
+    request: PreservedOriginalRequest,
+    verifier: &dyn RetainedManifestVerifier,
+) -> ArchiveStoreResult<PreservedDocumentRow> {
+    if tx.is_autocommit() {
+        return Err(validation(
+            "a preserved original is registered inside the producer's transaction",
+        ));
+    }
+    require_admitted_profile(&request.format_profile)?;
+    if verifier.format_profile() != request.format_profile {
+        return Err(validation(format!(
+            "verifier for {} cannot verify {}",
+            verifier.format_profile(),
+            request.format_profile
+        )));
+    }
+    if request.format_profile == DOCX_PRESERVED_V1 {
+        // DOCX v1 profile rule: UUID epoch, and generation == epoch.
+        match &request.document_epoch {
+            DocumentEpoch::Uuid(epoch) if *epoch == request.original_generation => {}
+            DocumentEpoch::Uuid(_) => {
+                return Err(validation("docx_preserved_v1 requires original_generation == document_epoch"))
+            }
+            DocumentEpoch::Revision(_) => {
+                return Err(validation("docx_preserved_v1 uses a UUID epoch; a revision is never coerced"))
+            }
+        }
+    }
+    if request.source_binding_manifest.trim().is_empty() {
+        return Err(validation("a preserved epoch requires its complete source binding manifest"));
+    }
+    let verified = verifier.verify_retained_manifest(
+        &request.original_bytes,
+        &request.document_epoch,
+        &request.source_binding_manifest,
+    )?;
+    let original_sha256 = sha256_hex(&request.original_bytes);
+    if verified.package_sha256 != original_sha256 {
+        return Err(ArchiveStoreError::Integrity(
+            "verified package digest disagrees with the original bytes".into(),
+        ));
+    }
+    let profile_dir = match request.format_profile.as_str() {
+        DOCX_PRESERVED_V1 => "docx",
+        _ => unreachable!("admitted profiles are enumerated above"),
+    };
+    let artifact_relative_path = format!(
+        ".housecat/preserved/{profile_dir}/{}/{}.{profile_dir}",
+        request.file_id,
+        request.document_epoch.storage_value()
+    );
+
+    let lease = AssetCatalogLease::acquire(tx, store, request.project_id)?;
+    let documents = PreservedDocumentRepository::new(tx);
+    if documents.find_epoch(request.file_id, &request.document_epoch)?.is_some() {
+        return Err(validation("this document epoch is already retained for the file"));
+    }
+    match request.role {
+        AssetRole::Current => {
+            let live: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_files WHERE id = ? AND project_id = ?)",
+                rusqlite::params![request.file_id.to_string(), request.project_id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !live {
+                return Err(validation("a current epoch requires its live project file"));
+            }
+            if documents.current_for_file(request.file_id)?.is_some() {
+                return Err(validation("the file already has a current epoch"));
+            }
+        }
+        AssetRole::Historical => {
+            if !documents.project_owns_file(request.project_id, request.file_id)? {
+                return Err(validation(
+                    "a historical epoch requires positive retained project ownership of the file",
+                ));
+            }
+        }
+    }
+    let stage = store.stage(
+        request.project_id,
+        AssetKind::PreservedDocumentOriginal,
+        &request.original_bytes,
+    )?;
+    staged.0.push(stage.relative_path.clone());
+    let record = PreservedDocumentRow {
+        record_id: Uuid::new_v4(),
+        file_id: request.file_id,
+        project_id: request.project_id,
+        role: request.role,
+        format_profile: request.format_profile.clone(),
+        document_epoch: request.document_epoch.clone(),
+        original_generation: request.original_generation,
+        artifact_relative_path,
+        original_bytes: request.original_bytes.len() as i64,
+        original_sha256,
+        unit_manifest_sha256: verified.unit_manifest_sha256.clone(),
+        source_binding_manifest: request.source_binding_manifest.clone(),
+    };
+    documents.insert(&lease, &record)?;
+    AssetVersionRepository::new(tx).insert(
+        &lease,
+        &AssetVersionRow {
+            owner_project_id: request.project_id,
+            owner_table: "preserved_documents".into(),
+            owner_row_id: record.record_id,
+            kind: AssetKind::PreservedDocumentOriginal,
+            generation: request.original_generation,
+            role: request.role,
+            storage_relative_path: stage.relative_path,
+            bytes: stage.bytes as i64,
+            sha256: stage.sha256,
+        },
+    )?;
+    Ok(record)
 }
 
 // ---------------------------------------------------------------------------
