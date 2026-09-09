@@ -7285,8 +7285,12 @@ mod tests {
         .is_ok());
     }
 
+    /// Contract M1 (root ruling, L14-04): `delete_project` retains the
+    /// terminal operation and its change rows, and records a
+    /// `project_deleted` provenance decision that keeps the dispatchless
+    /// batch operation admissible at the next open.
     #[test]
-    fn project_delete_removes_dispatched_operations_and_preserves_other_and_legacy_history() {
+    fn project_delete_retains_dispatched_operations_with_provenance_and_preserves_other_and_legacy_history() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("project-delete-ledger.db");
         let db = Database::new(path.clone()).unwrap();
@@ -7347,8 +7351,30 @@ mod tests {
         drop(db);
 
         let reopened = Database::new(path).unwrap();
-        assert_eq!(operation_count(&reopened, terminal_id), 0);
-        assert_eq!(row_count(&reopened, "operation_changes", terminal_id), 0);
+        assert_eq!(operation_count(&reopened, terminal_id), 1);
+        assert!(row_count(&reopened, "operation_changes", terminal_id) > 0);
+        let decisions: Vec<(i64, String)> = reopened
+            .get()
+            .unwrap()
+            .prepare(
+                "SELECT decision_sequence, classification FROM operation_project_provenance
+                 WHERE operation_id = ? ORDER BY decision_sequence",
+            )
+            .unwrap()
+            .query_map([terminal_id.0.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            decisions,
+            vec![(
+                0,
+                format!(
+                    "{{\"kind\":\"project_deleted\",\"project_id\":\"{}\"}}",
+                    removed.base.project
+                )
+            )]
+        );
         assert!(OperationRepository::new(&reopened.get().unwrap())
             .find_dispatch(terminal_id)
             .unwrap()
