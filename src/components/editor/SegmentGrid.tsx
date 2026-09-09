@@ -209,7 +209,10 @@ export function SegmentGrid() {
       const options = { dedupeKey: 'segment-batch-propagation' };
       switch (result.outcome.kind) {
         case 'applied':
-          toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
+          // A recipient the receipt reports unchanged was kept by the backend
+          // (a protected present-empty line); it did not fail.
+          toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}` +
+            (result.kept ? `; ${result.kept} kept` : ''), {
             ...options,
             title: 'Batch Propagation Complete',
             duration: 8000,
