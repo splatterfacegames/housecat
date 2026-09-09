@@ -479,6 +479,140 @@ mod tests {
         assert_eq!(parse_target_status("nonsense"), SegmentStatus::Draft);
     }
 
+    // ---------------------------------------------------------
+    // Target presence (packet L08-03): recipients must be absent,
+    // donors must carry nonempty text.
+    // ---------------------------------------------------------
+
+    mod presence {
+        use super::*;
+        use crate::db::{SegmentRepository, TmRepository};
+        use crate::models::operation_v2::TargetState;
+        use crate::models::{LanguageCode, Segment, TranslationMemory, TranslationUnit};
+
+        fn en() -> LanguageCode {
+            LanguageCode::new_unchecked("en")
+        }
+
+        fn fr() -> LanguageCode {
+            LanguageCode::new_unchecked("fr")
+        }
+
+        struct Fixture {
+            db: Arc<Database>,
+            project: Uuid,
+            file: Uuid,
+            tm: Uuid,
+        }
+
+        fn fixture(donor_target: &str) -> Fixture {
+            let db = Arc::new(Database::in_memory().unwrap());
+            let project = Uuid::new_v4();
+            let file = Uuid::new_v4();
+            {
+                let conn = db.get().unwrap();
+                conn.execute(
+                    "INSERT INTO projects (id,name,source_lang,target_lang,path,settings)
+                     VALUES (?,'Presence','en','fr','.','{}')",
+                    [project.to_string()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO project_files (id,project_id,filename,format,relative_path)
+                     VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+                    rusqlite::params![file.to_string(), project.to_string()],
+                )
+                .unwrap();
+            }
+            let tm_repo = TmRepository::new(&db);
+            let tm = TranslationMemory::new_master("Donor TM".to_string(), en(), fr());
+            tm_repo.create_tm(&tm).unwrap();
+            let tu = TranslationUnit::new(tm.id, en(), fr(), "Hello".into(), donor_target.into());
+            tm_repo.add_tu(&tu).unwrap();
+            Fixture { db, project, file, tm: tm.id }
+        }
+
+        /// Test setup writes the pair explicitly; nothing derives it.
+        fn seed_segment(fixture: &Fixture, index: u32, state: TargetState) -> Uuid {
+            let mut segment = Segment::new(fixture.file, fixture.project, index, "Hello".into());
+            segment.set_target_state(state);
+            segment.status = SegmentStatus::Draft;
+            SegmentRepository::new(&fixture.db).create_segment(&segment).unwrap();
+            segment.id
+        }
+
+        fn pair(fixture: &Fixture, id: Uuid) -> (String, bool) {
+            let segment = SegmentRepository::new(&fixture.db)
+                .get_segment(&id)
+                .unwrap()
+                .unwrap();
+            (segment.target, segment.target_present)
+        }
+
+        #[test]
+        fn present_empty_recipient_is_protected_and_absent_recipient_is_filled() {
+            let fixture = fixture("Bonjour");
+            let absent = seed_segment(&fixture, 0, TargetState::absent());
+            let present_empty = seed_segment(&fixture, 1, TargetState::present(String::new()));
+            let translated = seed_segment(&fixture, 2, TargetState::present("Salut".into()));
+
+            let result = pretranslate_project(
+                &fixture.db,
+                fixture.project,
+                &[fixture.tm],
+                &PreTranslationSettings::default(),
+            )
+            .unwrap();
+
+            assert_eq!(pair(&fixture, absent), ("Bonjour".to_string(), true));
+            assert_eq!(
+                pair(&fixture, present_empty),
+                (String::new(), true),
+                "a deliberately blanked line is a present target and not a recipient"
+            );
+            assert_eq!(pair(&fixture, translated), ("Salut".to_string(), true));
+            assert_eq!(result.processed_segments, 1);
+            assert_eq!(result.skipped_segments, 2);
+        }
+
+        #[test]
+        fn donor_without_target_text_is_refused() {
+            let fixture = fixture("");
+            let absent = seed_segment(&fixture, 0, TargetState::absent());
+
+            let result = pretranslate_project(
+                &fixture.db,
+                fixture.project,
+                &[fixture.tm],
+                &PreTranslationSettings::default(),
+            )
+            .unwrap();
+
+            assert_eq!(
+                pair(&fixture, absent),
+                (String::new(), false),
+                "an empty-target unit must never be applied, not even as (\"\", true)"
+            );
+            assert_eq!(result.processed_segments, 0);
+            assert_eq!(result.skipped_segments, 1);
+            assert!(result.errors.is_empty());
+        }
+
+        #[test]
+        fn whitespace_only_donor_is_refused_like_tm_write_admission() {
+            let fixture = fixture("   ");
+            let absent = seed_segment(&fixture, 0, TargetState::absent());
+            pretranslate_project(
+                &fixture.db,
+                fixture.project,
+                &[fixture.tm],
+                &PreTranslationSettings::default(),
+            )
+            .unwrap();
+            assert_eq!(pair(&fixture, absent), (String::new(), false));
+        }
+    }
+
     #[test]
     fn result_json_shape_is_stable() {
         let json = serde_json::to_value(PreTranslationResult {

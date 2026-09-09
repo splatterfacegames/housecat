@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod character;
 pub mod edit;
+pub mod find_replace;
 pub mod git_diff;
 pub mod pretranslate;
 pub mod qa;

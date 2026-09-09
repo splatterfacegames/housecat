@@ -21,6 +21,8 @@ pub mod csv;
 pub mod script;
 pub mod sillytavern;
 pub mod common;
+#[cfg(test)]
+mod presence_tests;
 
 pub use common::*;
 pub use xliff::XliffParser;
