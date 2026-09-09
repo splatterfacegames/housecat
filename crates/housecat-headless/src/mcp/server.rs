@@ -1119,14 +1119,12 @@ impl HousecatMcp {
             .map_err(internal)?;
 
         let total = segments.len() as u32;
-        let translated = segments
-            .iter()
-            .filter(|s| !s.target.trim().is_empty())
-            .count() as u32;
+        // Translated is presence, not text; word counts stay text-based.
+        let translated = segments.iter().filter(|s| s.target_present).count() as u32;
         let total_words: u32 = segments.iter().map(|s| word_count(&s.source) as u32).sum();
         let translated_words: u32 = segments
             .iter()
-            .filter(|s| !s.target.trim().is_empty())
+            .filter(|s| s.target_present)
             .map(|s| word_count(&s.source) as u32)
             .sum();
         let count_status = |status: SegmentStatus| {
@@ -1378,24 +1376,23 @@ impl HousecatMcp {
 
     async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::SegmentRepository;
+        use housecat_core::services::find_replace::{
+            build_pattern, replace_in_project, ReplaceOptions, ReplaceReport,
+        };
 
         let project_id = self.project_id(params, &["project_id"]).await?;
         let find = req_str(params, "find")?;
-        let replace = opt_str(params, "replace");
+        // An empty replacement is a real replacement (it empties the text
+        // and leaves the target present), so `""` is not read as "absent".
+        let replace = params
+            .get("replace")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let use_regex = opt_bool(params, "regex").unwrap_or(false);
         let case_sensitive = opt_bool(params, "case_sensitive").unwrap_or(false);
 
-        let body = if use_regex {
-            find.clone()
-        } else {
-            regex::escape(&find)
-        };
-        let pattern = if case_sensitive {
-            regex::Regex::new(&body)
-        } else {
-            regex::Regex::new(&format!("(?i){body}"))
-        }
-        .map_err(|e| invalid(format!("Invalid pattern: {e}")))?;
+        let pattern = build_pattern(&find, use_regex, case_sensitive)
+            .map_err(|e| invalid(format!("Invalid pattern: {e}")))?;
 
         let repo = SegmentRepository::new(&self.rt.db);
         let segments = repo
@@ -1403,8 +1400,6 @@ impl HousecatMcp {
             .map_err(internal)?;
 
         let mut matches = Vec::new();
-        let mut replaced = 0u32;
-
         for segment in &segments {
             for m in pattern.find_iter(&segment.target) {
                 matches.push(json!({
@@ -1413,20 +1408,31 @@ impl HousecatMcp {
                     "matched": m.as_str(),
                 }));
             }
-            if let Some(ref repl) = replace {
-                if pattern.is_match(&segment.target) {
-                    let new_target = pattern.replace_all(&segment.target, repl.as_str()).to_string();
-                    repo.update_segment_target(&segment.id, &new_target, segment.status)
-                        .map_err(internal)?;
-                    replaced += 1;
-                }
-            }
         }
+        // `replace` goes through the shared service: one journaled schema-2
+        // edit per changed segment carrying the exact pair, absent targets
+        // untouched, an emptied target present-empty. The actor is the
+        // adapter's, as for every other MCP write.
+        let report = match replace {
+            Some(repl) => {
+                let db = Arc::clone(&self.rt.db);
+                let actor = mcp_actor();
+                tokio::task::spawn_blocking(move || {
+                    replace_in_project(&db, &actor, project_id, &pattern, &repl, ReplaceOptions::default())
+                })
+                .await
+                .map_err(internal)?
+                .map_err(internal)?
+            }
+            None => ReplaceReport::default(),
+        };
 
         Self::json_response(json!({
             "total_matches": matches.len(),
-            "replaced": replaced,
+            "replaced": report.applied.len(),
             "matches": matches,
+            "replacements": report.applied,
+            "skipped": report.skipped,
         }))
     }
 
@@ -1812,7 +1818,7 @@ impl HousecatMcp {
                 translated_segments: parsed
                     .segments
                     .iter()
-                    .filter(|s| !s.target.is_empty())
+                    .filter(|s| s.target_present)
                     .count() as u32,
                 total_words: 0,
                 translated_words: 0,
@@ -3589,6 +3595,55 @@ mod tests {
         assert!(required.contains(&json!("expected_revision")));
         assert!(required.contains(&json!("patch")));
         assert_eq!(edit.input_schema["properties"]["expected_revision"]["type"], "integer");
+    }
+
+    /// Packet L00-02, item 1: `segment_find` with `replace` persists the
+    /// pair through the shared service as journaled schema-2 edits.
+    #[tokio::test]
+    async fn mcp_segment_find_replace_persists_present_empty_through_journaled_edits() {
+        let (_dir, mcp, project_id, _file, ids) = repeated_fixture();
+        let conn = mcp.rt.db.get().unwrap();
+        conn.execute(
+            "UPDATE segments SET target = 'x', target_present = 1 WHERE id = ?",
+            [ids[0].to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        let params = object(json!({
+            "project_id": project_id, "find": "x", "replace": "", "case_sensitive": true
+        }));
+        let response = mcp.dispatch("segment_find", &params).await.unwrap();
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        assert!(!result.is_error.unwrap_or(false));
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["replaced"], 1);
+        assert_eq!(body["replacements"][0]["after_target"], "");
+        assert_eq!(body["replacements"][0]["after_target_present"], true);
+        assert_eq!(body["skipped"].as_array().unwrap().len(), 0);
+        let conn = mcp.rt.db.get().unwrap();
+        let rows: Vec<(i64, String, i64, i64)> = conn
+            .prepare("SELECT idx, target, target_present, edit_revision FROM segments WHERE project_id = ? ORDER BY idx")
+            .unwrap()
+            .query_map([project_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(0, String::new(), 1, 1), (1, String::new(), 0, 0), (2, String::new(), 0, 0)]
+        );
+        let (count, actor, schema): (i64, String, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), MIN(actor_id), MIN(request_schema) FROM operations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((count, actor.as_str(), schema), (1, "mcp:local", 2));
     }
 
     #[tokio::test]

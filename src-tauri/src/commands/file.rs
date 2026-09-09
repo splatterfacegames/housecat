@@ -91,7 +91,7 @@ pub async fn import_file(
             translated_segments: parsed
                 .segments
                 .iter()
-                .filter(|s| !s.target.is_empty())
+                .filter(|s| s.target_present)
                 .count() as u32,
             total_words: 0, // Calculate later
             translated_words: 0,

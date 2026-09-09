@@ -179,7 +179,7 @@ impl FileArgs {
                     modified_at: chrono::Utc::now(),
                     stats: FileStats {
                         total_segments: parsed.segments.len() as u32,
-                        translated_segments: parsed.segments.iter().filter(|s| !s.target.is_empty()).count() as u32,
+                        translated_segments: parsed.segments.iter().filter(|s| s.target_present).count() as u32,
                         total_words: 0,
                         translated_words: 0,
                     },

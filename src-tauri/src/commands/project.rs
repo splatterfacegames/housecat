@@ -2,19 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
 use crate::core::segmentation::word_count;
-use crate::core::{TmContext, TmEngine, TmEngineConfig};
 use crate::db::{backup_project as write_project_backup, project_backup::restore_project_to, restore_project as restore_project_backup};
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
-use crate::models::translation_unit::TmMatchType;
-use crate::models::{
-    LanguageCode, MatchInfo, MatchType, Project, ProjectFile, ProjectStats, SegmentStatus,
-};
+use crate::models::{LanguageCode, Project, ProjectFile, ProjectStats};
 
 /// Application state
 // Defined in the core crate so the headless binary shares it; re-exported here
@@ -226,8 +221,10 @@ pub async fn calculate_project_stats(
             stats.locked_segments += 1;
         }
 
-        // Count by status
-        let is_translated = !segment.target.trim().is_empty();
+        // Translated is presence, not text: a deliberately blanked line is
+        // translated; a never-translated one is not. Word and character
+        // counts above stay text-based.
+        let is_translated = segment.target_present;
         if is_translated {
             stats.translated_segments += 1;
             stats.translated_source_words += source_words;
@@ -286,54 +283,15 @@ pub async fn calculate_project_stats(
     Ok(stats)
 }
 
-/// Pre-translation settings
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PreTranslationSettings {
-    /// Apply TM matches above this threshold
-    pub tm_threshold: u8,
-    /// Include 100% exact matches
-    pub apply_exact_matches: bool,
-    /// Include fuzzy matches (above threshold)
-    pub apply_fuzzy_matches: bool,
-    /// Include MT when no TM match found
-    pub apply_mt: bool,
-    /// MT provider to use: "deepl", "openai", "ollama"
-    pub mt_provider: Option<String>,
-    /// Only process untranslated segments
-    pub only_untranslated: bool,
-    /// Lock segments after pre-translation
-    pub lock_after: bool,
-    /// Status to set for pre-translated segments
-    pub target_status: String,
-}
+/// Pre-translation settings and result are the core service's own types: the
+/// wire shape the frontend sends and receives, unchanged.
+pub use housecat_core::services::pretranslate::{PreTranslationResult, PreTranslationSettings};
 
-impl Default for PreTranslationSettings {
-    fn default() -> Self {
-        Self {
-            tm_threshold: 75,
-            apply_exact_matches: true,
-            apply_fuzzy_matches: true,
-            apply_mt: false,
-            mt_provider: None,
-            only_untranslated: true,
-            lock_after: false,
-            target_status: "draft".to_string(),
-        }
-    }
-}
-
-/// Result of pre-translation
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PreTranslationResult {
-    pub total_segments: u32,
-    pub processed_segments: u32,
-    pub exact_matches: u32,
-    pub fuzzy_matches: u32,
-    pub mt_translations: u32,
-    pub skipped_segments: u32,
-    pub errors: Vec<String>,
-}
-
+/// Pre-translate through `services::pretranslate::pretranslate_project`, the
+/// single implementation the CLI runs too. Recipients are chosen on presence
+/// (a present-empty target is protected), donors must carry text, and the
+/// out-of-voice rule applies; the desktop no longer carries its own copy of
+/// the loop with a text-emptiness predicate.
 #[tauri::command]
 pub async fn pretranslate_project(
     state: State<'_, AppState>,
@@ -342,155 +300,13 @@ pub async fn pretranslate_project(
     settings: PreTranslationSettings,
 ) -> Result<PreTranslationResult, String> {
     let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
-
     let tm_uuids: Result<Vec<Uuid>, _> = tm_ids.iter().map(|id| Uuid::parse_str(id)).collect();
     let tm_uuids = tm_uuids.map_err(|e| e.to_string())?;
-
-    // Get project info
-    let project_repo = ProjectRepository::new(&state.db);
-    let project = project_repo
-        .get_project(&project_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("Project not found")?;
-
-    // Get all segments
-    let segment_repo = SegmentRepository::new(&state.db);
-    let segments = segment_repo
-        .list_segments_by_project(&project_uuid)
-        .map_err(|e| e.to_string())?;
-
-    // Setup TM engine
-    let config = TmEngineConfig {
-        fuzzy_threshold: settings.tm_threshold,
-        ..Default::default()
-    };
-    let engine = TmEngine::new(Arc::clone(&state.db), config);
-
-    let mut result = PreTranslationResult {
-        total_segments: segments.len() as u32,
-        processed_segments: 0,
-        exact_matches: 0,
-        fuzzy_matches: 0,
-        mt_translations: 0,
-        skipped_segments: 0,
-        errors: vec![],
-    };
-
-    let target_status = match settings.target_status.as_str() {
-        "translated" => SegmentStatus::Translated,
-        "reviewed" => SegmentStatus::Reviewed,
-        _ => SegmentStatus::Draft,
-    };
-
-    for segment in segments {
-        // Skip if already translated and only_untranslated is set
-        if settings.only_untranslated && !segment.target.trim().is_empty() {
-            result.skipped_segments += 1;
-            continue;
-        }
-
-        // Skip locked segments
-        if segment.locked {
-            result.skipped_segments += 1;
-            continue;
-        }
-
-        // Try to find TM match
-        let context = TmContext {
-            preceding_source: None, // Could enhance with actual context
-            following_source: None,
-            project_id: project_uuid,
-            include_project_tm: true,
-            fuzzy_threshold: Some(settings.tm_threshold),
-            max_results: Some(1),
-        // No voice scope resolved here yet; services::tm_match is the
-        // caller that supplies one once a project enables voice.
-        voice: None,
-    };
-
-        let matches = engine
-            .find_matches(
-                &segment.source,
-                &project.source_lang,
-                &project.target_lang,
-                &tm_uuids,
-                &context,
-            )
-            .unwrap_or_default();
-
-        let mut applied = false;
-
-        if let Some(best_match) = matches.first() {
-            let is_exact = best_match.score >= 100;
-            let is_fuzzy = best_match.score >= settings.tm_threshold && best_match.score < 100;
-
-            if (is_exact && settings.apply_exact_matches)
-                || (is_fuzzy && settings.apply_fuzzy_matches)
-            {
-                // Apply TM match
-                let match_type = match best_match.match_type {
-                    TmMatchType::ContextDouble => MatchType::ContextDouble,
-                    TmMatchType::ContextSingle => MatchType::ContextSingle,
-                    TmMatchType::Exact => MatchType::Exact,
-                    // Demoted below 100 by the out-of-scope penalty, so
-                    // `is_exact` above is already false and this can never be
-                    // auto-applied as an exact match. Recorded as itself rather
-                    // than flattened to fuzzy: the segment should say why its
-                    // score is what it is.
-                    TmMatchType::ExactOutOfVoice => MatchType::ExactOutOfVoice,
-                    TmMatchType::Fuzzy => MatchType::Fuzzy,
-                };
-
-                let match_info = MatchInfo {
-                    match_type,
-                    score: best_match.score,
-                    tu_id: best_match.tu.id,
-                    tm_id: best_match.tu.tm_id,
-                    from_client_tm: best_match.from_project_tm,
-                    original_source: if is_fuzzy {
-                        Some(best_match.tu.source.clone())
-                    } else {
-                        None
-                    },
-                };
-
-                if let Err(e) = segment_repo.update_segment_with_match(
-                    &segment.id,
-                    &best_match.tu.target,
-                    target_status,
-                    Some(match_info),
-                ) {
-                    result
-                        .errors
-                        .push(format!("Segment {}: {}", segment.index, e));
-                    continue;
-                }
-
-                result.processed_segments += 1;
-                if is_exact {
-                    result.exact_matches += 1;
-                } else {
-                    result.fuzzy_matches += 1;
-                }
-                applied = true;
-
-                // Lock if requested
-                if settings.lock_after {
-                    let _ = segment_repo.set_segment_locked(&segment.id, true);
-                }
-            }
-        }
-
-        // If no TM match and MT is enabled, we could apply MT here
-        // For now, we skip MT as it requires API keys which should be handled separately
-        if !applied && settings.apply_mt {
-            // MT would be applied here in a future enhancement
-            // This requires async HTTP calls and API key management
-            result.skipped_segments += 1;
-        } else if !applied {
-            result.skipped_segments += 1;
-        }
-    }
-
-    Ok(result)
+    housecat_core::services::pretranslate::pretranslate_project(
+        &state.db,
+        project_uuid,
+        &tm_uuids,
+        &settings,
+    )
+    .map_err(|e| e.to_string())
 }
