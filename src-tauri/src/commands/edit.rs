@@ -93,7 +93,7 @@ mod tests {
             let conn = db.get().unwrap();
             conn.execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?,'IPC','en','fr','.','{}')", [&project]).unwrap();
             conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')", [&file,&project]).unwrap();
-            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,status,notes,metadata) VALUES (?,?,?,0,'Source','','draft','[]','{}')", [&segment,&file,&project]).unwrap();
+            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata) VALUES (?,?,?,0,'Source','',0,'draft','[]','{}')", [&segment,&file,&project]).unwrap();
         }
         let request = json!({
             "operation_id": Uuid::new_v4(), "segment_id": segment,

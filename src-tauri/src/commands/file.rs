@@ -620,6 +620,7 @@ mod tests {
         let segment_repo = SegmentRepository::new(&db);
         let mut model = parsed_segment_to_model(file.id, project.id, 0, &parsed.segments[0]);
         model.target = "Bonjour".into();
+        model.target_present = true;
         segment_repo.bulk_insert_segments(&[model]).unwrap();
         let loaded_file = project_repo.get_file(&file.id).unwrap().unwrap();
         let loaded_segments = segment_repo.list_segments_by_file(&file.id).unwrap();

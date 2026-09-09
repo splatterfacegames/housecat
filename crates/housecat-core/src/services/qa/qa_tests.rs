@@ -100,6 +100,7 @@ fn create_segment(
     let mut segment = Segment::new(file_id, project_id, index, source.to_owned());
     segment.id = id;
     segment.target = target.to_owned();
+    segment.target_present = !target.is_empty();
     SegmentRepository::new(db)
         .create_segment(&segment)
         .expect("create segment");
@@ -258,7 +259,7 @@ fn source_synonym_and_all_target_form_outcomes_use_real_recognition() {
     for accepted in ["chat", "minou"] {
         let conn = db.get().expect("connection");
         conn.execute(
-            "UPDATE segments SET source = 'feline', target = ?1 WHERE id = ?2",
+            "UPDATE segments SET source = 'feline', target = ?1, target_present = 1 WHERE id = ?2",
             params![accepted, SEGMENT_ID.to_string()],
         )
         .expect("update segment");
@@ -269,7 +270,7 @@ fn source_synonym_and_all_target_form_outcomes_use_real_recognition() {
 
     let conn = db.get().expect("connection");
     conn.execute(
-        "UPDATE segments SET target = 'félin' WHERE id = ?1",
+        "UPDATE segments SET target = 'félin', target_present = 1 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("update segment");
@@ -344,7 +345,7 @@ fn valid_empty_legacy_settings_uses_explicit_defaults() {
     )
     .expect("write legacy settings");
     conn.execute(
-        "UPDATE segments SET target = '' WHERE id = ?1",
+        "UPDATE segments SET target = '', target_present = 0 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("empty target");
@@ -567,7 +568,7 @@ fn stored_profile_is_effective_and_explicit_override_wins() {
     )]));
     let conn = db.get().expect("connection");
     conn.execute(
-        "UPDATE segments SET target = '' WHERE id = ?1",
+        "UPDATE segments SET target = '', target_present = 0 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("empty target");
@@ -596,7 +597,7 @@ fn disabled_terminology_skips_corrupt_selected_resource() {
     )
     .expect("corrupt unused resource");
     conn.execute(
-        "UPDATE segments SET target = '' WHERE id = ?1",
+        "UPDATE segments SET target = '', target_present = 0 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("empty target");

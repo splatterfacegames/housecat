@@ -128,10 +128,15 @@ pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> Migra
 /// current-version database to the runtime compatibility shape.  Keep this in
 /// one place so startup and explicit migration both snapshot before any DDL.
 pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<bool> {
-    let requires_dispatch_ledger_repair = if get_version(conn)? == 9 {
-        classify_dispatch_ledger_compatibility(conn)?.requires_mutation()
-    } else {
-        false
+    let version = get_version(conn)?;
+    let requires_dispatch_ledger_repair = match version {
+        9 => classify_dispatch_ledger_compatibility(conn)?.requires_mutation(),
+        10 => {
+            require_complete_dispatch_ledger(conn)?;
+            validate_target_presence_objects(conn)?;
+            false
+        }
+        _ => false,
     };
     let missing_publish_columns = !table_exists(conn, "restore_journal")?
         || !column_exists(conn, "restore_journal", "publish_path")?
@@ -156,10 +161,14 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     // Classify a current database before opening the mutation transaction.
     // In particular, a missing v9 installation marker is ambiguous and must
     // fail before any compatibility DDL can make the database appear valid.
-    let dispatch_ledger_plan = if current == 9 {
-        Some(classify_dispatch_ledger_compatibility(conn)?)
-    } else {
-        None
+    let dispatch_ledger_plan = match current {
+        9 => Some(classify_dispatch_ledger_compatibility(conn)?),
+        10 => {
+            require_complete_dispatch_ledger(conn)?;
+            validate_target_presence_objects(conn)?;
+            None
+        }
+        _ => None,
     };
 
     // Keep compatibility repair and every pending migration in one transaction.
@@ -184,6 +193,8 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         // that claim the top of the ladder without the columns from the rungs
         // it skipped. Every ladder column is guarded, so putting back the
         // missing ones is additive and repairs such a database in place.
+        require_complete_dispatch_ledger(&tx)?;
+        validate_target_presence_objects(&tx)?;
         tx.commit()?;
         eprintln!("Database is up to date, no migrations needed");
         return Ok(());
@@ -195,6 +206,9 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     );
     for version in (current + 1)..=SCHEMA_VERSION {
         run_migration(&tx, version)?;
+        if version >= 9 {
+            require_complete_dispatch_ledger(&tx)?;
+        }
     }
     tx.commit()?;
 
@@ -887,6 +901,16 @@ fn repair_current_dispatch_ledger(
     validate_dispatch_ledger_data(conn, true, true)
 }
 
+fn require_complete_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
+    let plan = classify_dispatch_ledger_compatibility(conn)?;
+    if plan.requires_mutation() {
+        return Err(dispatch_migration_error(
+            "current database is missing required operation dispatch objects",
+        ));
+    }
+    Ok(())
+}
+
 fn install_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
     let dispatches_exist = validate_existing_dispatch_object(
         conn,
@@ -947,6 +971,223 @@ fn install_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
         [],
     )?;
     validate_dispatch_ledger_data(conn, true, true)
+}
+
+const TARGET_PRESENCE_COLUMNS: [(&str, &str, &str); 3] = [
+    ("segments", "target", "target_present"),
+    ("segment_revisions", "target_text", "target_present"),
+    ("edit_drafts", "latest_target", "latest_target_present"),
+];
+
+const TARGET_PRESENCE_TRIGGERS: [(&str, &str); 6] = [
+    (
+        "validate_segments_target_presence_insert",
+        "CREATE TRIGGER validate_segments_target_presence_insert
+         BEFORE INSERT ON segments
+         WHEN typeof(NEW.target) <> 'text'
+           OR typeof(NEW.target_present) <> 'integer'
+           OR NEW.target_present NOT IN (0, 1)
+           OR (NEW.target_present = 0 AND NEW.target <> '')
+         BEGIN SELECT RAISE(ABORT, 'invalid segments target presence'); END;",
+    ),
+    (
+        "validate_segments_target_presence_update",
+        "CREATE TRIGGER validate_segments_target_presence_update
+         BEFORE UPDATE OF target, target_present ON segments
+         WHEN typeof(NEW.target) <> 'text'
+           OR typeof(NEW.target_present) <> 'integer'
+           OR NEW.target_present NOT IN (0, 1)
+           OR (NEW.target_present = 0 AND NEW.target <> '')
+         BEGIN SELECT RAISE(ABORT, 'invalid segments target presence'); END;",
+    ),
+    (
+        "validate_segment_revisions_target_presence_insert",
+        "CREATE TRIGGER validate_segment_revisions_target_presence_insert
+         BEFORE INSERT ON segment_revisions
+         WHEN typeof(NEW.target_text) <> 'text'
+           OR typeof(NEW.target_present) <> 'integer'
+           OR NEW.target_present NOT IN (0, 1)
+           OR (NEW.target_present = 0 AND NEW.target_text <> '')
+         BEGIN SELECT RAISE(ABORT, 'invalid segment revision target presence'); END;",
+    ),
+    (
+        "validate_segment_revisions_target_presence_update",
+        "CREATE TRIGGER validate_segment_revisions_target_presence_update
+         BEFORE UPDATE OF target_text, target_present ON segment_revisions
+         WHEN typeof(NEW.target_text) <> 'text'
+           OR typeof(NEW.target_present) <> 'integer'
+           OR NEW.target_present NOT IN (0, 1)
+           OR (NEW.target_present = 0 AND NEW.target_text <> '')
+         BEGIN SELECT RAISE(ABORT, 'invalid segment revision target presence'); END;",
+    ),
+    (
+        "validate_edit_drafts_target_presence_insert",
+        "CREATE TRIGGER validate_edit_drafts_target_presence_insert
+         BEFORE INSERT ON edit_drafts
+         WHEN typeof(NEW.latest_target) <> 'text'
+           OR typeof(NEW.latest_target_present) <> 'integer'
+           OR NEW.latest_target_present NOT IN (0, 1)
+           OR (NEW.latest_target_present = 0 AND NEW.latest_target <> '')
+         BEGIN SELECT RAISE(ABORT, 'invalid edit draft target presence'); END;",
+    ),
+    (
+        "validate_edit_drafts_target_presence_update",
+        "CREATE TRIGGER validate_edit_drafts_target_presence_update
+         BEFORE UPDATE OF latest_target, latest_target_present ON edit_drafts
+         WHEN typeof(NEW.latest_target) <> 'text'
+           OR typeof(NEW.latest_target_present) <> 'integer'
+           OR NEW.latest_target_present NOT IN (0, 1)
+           OR (NEW.latest_target_present = 0 AND NEW.latest_target <> '')
+         BEGIN SELECT RAISE(ABORT, 'invalid edit draft target presence'); END;",
+    ),
+];
+
+fn presence_migration_error(message: impl Into<String>) -> MigrationError {
+    MigrationError::MigrationFailed(10, message.into())
+}
+
+fn validate_presence_column_shape(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> MigrationResult<bool> {
+    if !table_exists(conn, table)? {
+        return Err(presence_migration_error(format!(
+            "target presence table {table} is missing"
+        )));
+    }
+    let actual: Option<(String, bool, Option<String>, i32, i32)> = conn
+        .query_row(
+            "SELECT type, \"notnull\", dflt_value, pk, hidden
+             FROM pragma_table_xinfo(?1) WHERE name = ?2",
+            [table, column],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, i32>(1)? != 0,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((data_type, not_null, default, primary_key, hidden)) = actual else {
+        return Ok(false);
+    };
+    let expected_fragment = format!("{column}integernotnulldefault0check({column}in(0,1))");
+    let table_sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+        [table],
+        |row| row.get(0),
+    )?;
+    let normalized_table_sql = normalize_schema_token(&table_sql);
+    let exact_declaration = [
+        format!("({expected_fragment},"),
+        format!(",{expected_fragment},"),
+        format!(",{expected_fragment})"),
+        format!("({expected_fragment})"),
+    ]
+    .iter()
+    .any(|candidate| normalized_table_sql.contains(candidate));
+    if normalize_schema_token(&data_type) != "integer"
+        || !not_null
+        || normalize_optional_schema_token(default.as_deref()) != Some("0".into())
+        || primary_key != 0
+        || hidden != 0
+        || !exact_declaration
+    {
+        return Err(presence_migration_error(format!(
+            "{table}.{column} has an incompatible schema"
+        )));
+    }
+    Ok(true)
+}
+
+fn validate_presence_rows(
+    conn: &Connection,
+    table: &str,
+    text_column: &str,
+    presence_column: &str,
+) -> MigrationResult<()> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM {} WHERE typeof({}) <> 'text'
+           OR typeof({}) <> 'integer' OR {} NOT IN (0,1)
+           OR ({} = 0 AND {} <> ''))",
+        quote_identifier(table)?,
+        quote_identifier(text_column)?,
+        quote_identifier(presence_column)?,
+        quote_identifier(presence_column)?,
+        quote_identifier(presence_column)?,
+        quote_identifier(text_column)?,
+    );
+    let invalid: bool = conn.query_row(&sql, [], |row| row.get(0))?;
+    if invalid {
+        return Err(presence_migration_error(format!(
+            "{table} contains invalid target presence data"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_target_presence_objects(conn: &Connection) -> MigrationResult<()> {
+    for (table, text_column, presence_column) in TARGET_PRESENCE_COLUMNS {
+        if !validate_presence_column_shape(conn, table, presence_column)? {
+            return Err(presence_migration_error(format!(
+                "current database is missing {table}.{presence_column}"
+            )));
+        }
+        validate_presence_rows(conn, table, text_column, presence_column)?;
+    }
+    for (name, sql) in TARGET_PRESENCE_TRIGGERS {
+        if !exact_schema_object_definition(conn, "trigger", name, sql)? {
+            return Err(presence_migration_error(format!(
+                "current database is missing or has an incompatible {name} trigger"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn install_target_presence(conn: &Connection) -> MigrationResult<()> {
+    let mut newly_added = Vec::new();
+    for (table, text_column, presence_column) in TARGET_PRESENCE_COLUMNS {
+        let has_column = validate_presence_column_shape(conn, table, presence_column)?;
+        if has_column {
+            validate_presence_rows(conn, table, text_column, presence_column)?;
+        } else {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {presence_column} INTEGER NOT NULL DEFAULT 0
+                 CHECK ({presence_column} IN (0, 1));",
+            ))?;
+            newly_added.push((table, text_column, presence_column));
+        }
+    }
+
+    for (table, text_column, presence_column) in newly_added {
+        conn.execute(
+            &format!(
+                "UPDATE {} SET {} = CASE WHEN {} <> '' THEN 1 ELSE 0 END",
+                quote_identifier(table)?,
+                quote_identifier(presence_column)?,
+                quote_identifier(text_column)?,
+            ),
+            [],
+        )?;
+    }
+
+    for (name, sql) in TARGET_PRESENCE_TRIGGERS {
+        let exists = schema_object_exists(conn, "trigger", name)?;
+        if exists && !exact_schema_object_definition(conn, "trigger", name, sql)? {
+            return Err(presence_migration_error(format!(
+                "{name} has an incompatible schema"
+            )));
+        }
+        if !exists {
+            conn.execute_batch(sql)?;
+        }
+    }
+    validate_target_presence_objects(conn)
 }
 
 /// Run a specific migration
@@ -1050,6 +1291,10 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
         // Version 9: durable dispatch recovery and explicit provenance for
         // terminal operations that predate the ledger.
         9 => install_dispatch_ledger(conn)?,
+
+        // Version 10: exact target-presence state for current rows, revision
+        // history and durable drafts. Operation JSON remains version-owned.
+        10 => install_target_presence(conn)?,
 
         _ => {
             return Err(MigrationError::MigrationFailed(
@@ -2665,6 +2910,22 @@ mod tests {
         conn
     }
 
+    fn schema9_connection() -> Connection {
+        let conn = schema8_connection();
+        run_migration(&conn, 9).unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(
+            conn.query_row(
+                "SELECT singleton,installed_schema FROM operation_dispatch_meta",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (1, 9)
+        );
+        conn
+    }
+
     fn insert_dispatch_project(conn: &Connection, project_id: &str) {
         conn.execute(
             "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
@@ -2692,6 +2953,22 @@ mod tests {
             (operation_id, kind, request_json),
         )
         .unwrap();
+    }
+
+    fn target_presence_predecessor() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (9);
+             CREATE TABLE segments(id TEXT PRIMARY KEY, target TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft');
+             CREATE TABLE segment_revisions(id TEXT PRIMARY KEY, target_text TEXT NOT NULL);
+             CREATE TABLE edit_drafts(client_id TEXT PRIMARY KEY, latest_target TEXT NOT NULL);
+             INSERT INTO segments VALUES ('empty-translated','','translated'),('text-draft','translated text','draft');
+             INSERT INTO segment_revisions VALUES ('empty-revision',''),('text-revision','historical text');
+             INSERT INTO edit_drafts VALUES ('empty-draft',''),('text-draft','unsaved text');",
+        )
+        .unwrap();
+        conn
     }
 
     #[test]
@@ -2752,6 +3029,299 @@ mod tests {
             OPERATION_DISPATCH_META_TABLE
         )
         .unwrap());
+        validate_target_presence_objects(&conn).unwrap();
+    }
+
+    #[test]
+    fn migration_10_backfills_text_only_presence_independent_of_status_and_guards_writes() {
+        let conn = target_presence_predecessor();
+        run_migration(&conn, 10).unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 10);
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segments WHERE id='empty-translated'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segment_revisions WHERE id='text-revision'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT latest_target_present FROM edit_drafts WHERE client_id='empty-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        validate_target_presence_objects(&conn).unwrap();
+
+        assert!(conn
+            .execute(
+                "INSERT INTO segments(id,target) VALUES ('legacy-writer','nonempty')",
+                []
+            )
+            .is_err());
+        assert!(conn
+            .execute("UPDATE segments SET target='' WHERE id='text-draft'", [])
+            .is_ok());
+        assert!(conn
+            .execute(
+                "UPDATE segments SET target='nonempty' WHERE id='empty-translated'",
+                []
+            )
+            .is_err());
+        assert!(conn.execute("INSERT INTO segment_revisions(id,target_text,target_present) VALUES ('blob',CAST(X'' AS BLOB),1)", []).is_err());
+        assert!(conn.execute("INSERT INTO edit_drafts(client_id,latest_target,latest_target_present) VALUES ('intentional-empty','',1)", []).is_ok());
+    }
+
+    #[test]
+    fn migration_10_rolls_back_all_columns_and_version_for_an_incompatible_named_trigger() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "CREATE TABLE operations(id TEXT PRIMARY KEY,request_json TEXT,outcome_json TEXT);
+             CREATE TABLE operation_changes(operation_id TEXT,before_json TEXT,after_json TEXT);
+             CREATE TABLE operation_dispatches(operation_id TEXT PRIMARY KEY,request_json TEXT);
+             INSERT INTO operations VALUES ('op','request-v1-bytes','outcome-v1-bytes');
+             INSERT INTO operation_changes VALUES ('op','before-v1-bytes','after-v1-bytes');
+             INSERT INTO operation_dispatches VALUES ('op','dispatch-v1-bytes');
+             CREATE TRIGGER validate_edit_drafts_target_presence_update
+             BEFORE UPDATE ON edit_drafts BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err();
+        assert!(error.to_string().contains("incompatible schema"));
+        tx.rollback().unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        for (table, _, presence_column) in TARGET_PRESENCE_COLUMNS {
+            assert!(!column_exists(&conn, table, presence_column).unwrap());
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT target FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "translated text"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT o.request_json,o.outcome_json,c.before_json,c.after_json,d.request_json
+                 FROM operations o JOIN operation_changes c ON c.operation_id=o.id
+                 JOIN operation_dispatches d ON d.operation_id=o.id",
+                [],
+                |row| Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                )),
+            )
+            .unwrap(),
+            (
+                "request-v1-bytes".to_owned(),
+                "outcome-v1-bytes".to_owned(),
+                "before-v1-bytes".to_owned(),
+                "after-v1-bytes".to_owned(),
+                "dispatch-v1-bytes".to_owned(),
+            )
+        );
+    }
+
+    #[test]
+    fn current_schema_10_missing_presence_trigger_fails_closed() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        migrate(&mut conn).unwrap();
+        conn.execute("DROP TRIGGER validate_segments_target_presence_update", [])
+            .unwrap();
+        let error = migrate(&mut conn).unwrap_err();
+        assert!(error.to_string().contains("missing or has an incompatible"));
+        assert_eq!(get_version(&conn).unwrap(), 10);
+    }
+
+    #[test]
+    fn migration_10_rejects_non_text_legacy_rows_and_rolls_back_every_column() {
+        for corrupt in [
+            "UPDATE segments SET target=CAST(X'' AS BLOB) WHERE id='empty-translated'",
+            "UPDATE segment_revisions SET target_text=CAST(X'61' AS BLOB) WHERE id='text-revision'",
+            "UPDATE edit_drafts SET latest_target=CAST(X'' AS BLOB) WHERE client_id='empty-draft'",
+        ] {
+            let mut conn = target_presence_predecessor();
+            conn.execute(corrupt, []).unwrap();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            let error = run_migration(&tx, 10).unwrap_err().to_string();
+            assert!(error.contains("invalid target presence data"), "{error}");
+            tx.rollback().unwrap();
+
+            assert_eq!(get_version(&conn).unwrap(), 9);
+            for (table, _, presence_column) in TARGET_PRESENCE_COLUMNS {
+                assert!(!column_exists(&conn, table, presence_column).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn migration_10_rejects_an_incompatible_preexisting_column_before_mutation() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err().to_string();
+        assert!(error.contains("incompatible schema"), "{error}");
+        tx.rollback().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert!(!column_exists(&conn, "segment_revisions", "target_present").unwrap());
+        assert!(!column_exists(&conn, "edit_drafts", "latest_target_present").unwrap());
+    }
+
+    #[test]
+    fn migration_10_rejects_a_presence_column_with_extra_constraints() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0
+             CHECK (target_present IN (0, 1)) CHECK (target_present = 0);",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err().to_string();
+        assert!(error.contains("incompatible schema"), "{error}");
+        tx.rollback().unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert!(!column_exists(&conn, "segment_revisions", "target_present").unwrap());
+        assert!(!column_exists(&conn, "edit_drafts", "latest_target_present").unwrap());
+    }
+
+    #[test]
+    fn migration_10_preserves_exact_preexisting_presence_and_backfills_only_new_columns() {
+        let conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0
+             CHECK (target_present IN (0, 1));
+             UPDATE segments SET target_present=1 WHERE id IN ('empty-translated','text-draft');",
+        )
+        .unwrap();
+
+        run_migration(&conn, 10).unwrap();
+
+        assert_eq!(
+            conn.query_row(
+                "SELECT target || ':' || target_present FROM segments
+                 WHERE id='empty-translated'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            ":1"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target || ':' || target_present FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "translated text:1"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segment_revisions WHERE id='text-revision'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT latest_target_present FROM edit_drafts WHERE client_id='empty-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        validate_target_presence_objects(&conn).unwrap();
+    }
+
+    #[test]
+    fn schema_10_keeps_schema_9_terminal_dispatch_admission_active() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        migrate(&mut conn).unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 10);
+
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let operation_id = "77777777-7777-4777-8777-777777777777";
+        insert_dispatch_project(&conn, project_id);
+        let request_json = format!(
+            r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{project_id}"}}"#
+        );
+        let request_sha256 = hex::encode(Sha256::digest(request_json.as_bytes()));
+        conn.execute(
+            "INSERT INTO operations(
+                id,kind,actor_id,request_schema,request_sha256,request_json,
+                outcome_json,created_at,committed_at
+             ) VALUES (?1,'edit_segment_batch','desktop:local',1,?2,?3,
+                       '{\"rejected\":{\"code\":\"fixture\",\"message\":\"preserved\"}}',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z')",
+            (operation_id, &request_sha256, &request_json),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO operation_dispatches(
+                operation_id,project_id,kind,actor_id,request_schema,
+                request_sha256,request_json,state,created_at,completed_at,acknowledged_at
+             ) VALUES (?1,?2,'edit_segment_batch','desktop:local',1,
+                       ?3,?4,'completed',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z','2026-09-08T00:00:02Z')",
+            (operation_id, project_id, request_sha256, request_json),
+        )
+        .unwrap();
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
+
+        conn.execute("DELETE FROM operations WHERE id=?", [operation_id])
+            .unwrap();
+        let error = requires_compatibility_mutation(&conn)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("terminal operation"), "{error}");
+        assert_eq!(get_version(&conn).unwrap(), 10);
     }
 
     #[test]
@@ -2770,7 +3340,7 @@ mod tests {
         )
         .unwrap();
 
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
 
         let operation: (String, String, String, String) = conn
             .query_row(
@@ -2826,7 +3396,7 @@ mod tests {
         let mut conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         insert_terminal_operation(
             &conn,
             "22222222-2222-4222-8222-222222222222",
@@ -2845,8 +3415,7 @@ mod tests {
 
     #[test]
     fn schema9_missing_meta_table_is_ambiguous_even_when_ledger_tables_are_empty() {
-        let mut conn = schema8_connection();
-        migrate(&mut conn).unwrap();
+        let conn = schema9_connection();
         conn.execute("DROP TABLE operation_dispatch_meta", [])
             .unwrap();
 
@@ -2871,7 +3440,7 @@ mod tests {
                 run_migration(&conn, version).unwrap();
             }
             insert_dispatch_project(&conn, project_id);
-            migrate(&mut conn).unwrap();
+            run_migration(&conn, 9).unwrap();
             insert_terminal_operation(
                 &conn,
                 "missing-marker-operation",
@@ -2903,10 +3472,10 @@ mod tests {
 
     #[test]
     fn schema9_unmarked_known_batch_terminal_is_corruption() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         insert_terminal_operation(
             &conn,
             "33333333-3333-4333-8333-333333333333",
@@ -2926,8 +3495,7 @@ mod tests {
 
     #[test]
     fn schema9_recreates_only_missing_additive_ledger_objects() {
-        let mut conn = schema8_connection();
-        migrate(&mut conn).unwrap();
+        let mut conn = schema9_connection();
         conn.execute_batch(
             "DROP INDEX idx_operation_dispatches_recovery;
              DROP TABLE operation_dispatches;
@@ -2947,11 +3515,11 @@ mod tests {
 
     #[test]
     fn schema9_refuses_to_invent_a_missing_legacy_table_beside_operations() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
         insert_terminal_operation(&conn, "legacy-op", "future_operation", project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         conn.execute("DROP TABLE operation_dispatch_legacy", [])
             .unwrap();
 
@@ -2963,10 +3531,10 @@ mod tests {
 
     #[test]
     fn schema9_dispatch_constraints_and_project_delete_policy_are_enforced() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
 
         let insert = |state: &str, completed_at: Option<&str>, acknowledged_at: Option<&str>| {
             conn.execute(
@@ -2993,11 +3561,11 @@ mod tests {
 
     #[test]
     fn schema9_accepts_a_valid_completed_acknowledgement() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let operation_id = "77777777-7777-4777-8777-777777777777";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         let request_json = format!(
             r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{project_id}"}}"#
         );
@@ -3069,9 +3637,7 @@ mod tests {
             ),
         ];
         for (label, request_json, dispatch_project, forced_hash) in cases {
-            let db = Database::in_memory().unwrap();
-            let mut conn = db.get().unwrap();
-            migrate(&mut conn).unwrap();
+            let conn = schema9_connection();
             insert_dispatch_project(&conn, project_id);
             insert_dispatch_project(&conn, other_project_id);
             let request_hash = forced_hash
@@ -3100,9 +3666,7 @@ mod tests {
 
     #[test]
     fn schema9_does_not_structurally_decode_unknown_future_dispatch_requests() {
-        let db = Database::in_memory().unwrap();
-        let mut conn = db.get().unwrap();
-        migrate(&mut conn).unwrap();
+        let conn = schema9_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
         conn.execute(
@@ -3195,7 +3759,7 @@ mod tests {
     }
 
     #[test]
-    fn migration9_file_backup_contains_original_operation_and_history() {
+    fn full_8_to_10_file_backup_contains_original_operation_and_history() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("schema8-operation.db");
         let mut conn = Connection::open(&path).unwrap();
@@ -3217,7 +3781,7 @@ mod tests {
         .unwrap();
 
         migrate_with_backup(&mut conn, &path).unwrap();
-        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
         assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 1);
         drop(conn);
 
@@ -3277,7 +3841,7 @@ mod tests {
             for version in 2..=8 {
                 run_migration(&conn, version).unwrap();
             }
-            migrate(&mut conn).unwrap();
+            run_migration(&conn, 9).unwrap();
             conn.execute("DROP INDEX idx_operation_dispatches_recovery", [])
                 .unwrap();
         }
@@ -3320,9 +3884,7 @@ mod tests {
     #[test]
     fn schema9_rejects_wrong_index_table_checks_foreign_key_and_meta_rows() {
         fn valid_schema9() -> Connection {
-            let mut conn = schema8_connection();
-            migrate(&mut conn).unwrap();
-            conn
+            schema9_connection()
         }
 
         let wrong_index = valid_schema9();

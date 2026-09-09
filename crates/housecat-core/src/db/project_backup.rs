@@ -4213,7 +4213,7 @@ mod tests {
             let conn = source.get().unwrap();
             conn.execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Demo','en','ja',?2,'{}')", params![id.to_string(), dir.path().to_string_lossy().to_string()]).unwrap();
             conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'demo.xlf','xliff','nested/demo.xlf')", params![file_id.to_string(), id.to_string()]).unwrap();
-            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'Hello','こんにちは')", params![segment_id.to_string(), file_id.to_string(), id.to_string()]).unwrap();
+            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,'Hello','こんにちは',1)", params![segment_id.to_string(), file_id.to_string(), id.to_string()]).unwrap();
             conn.execute("INSERT INTO character_cards (id,project_id,name,data,avatar_path) VALUES (?1,?2,'No Avatar','{}',NULL)", params![card_id.to_string(), id.to_string()]).unwrap();
         }
         let archive = dir.path().join("demo.housecat");
@@ -4485,7 +4485,7 @@ mod tests {
         conn.execute("INSERT INTO character_cards (id,project_id,name,data) VALUES (?1,?2,'Shared','{}')", params![card.to_string(), owner.to_string()]).unwrap();
         conn.execute("INSERT INTO project_character_cards VALUES (?1,?2)", params![project.to_string(), card.to_string()]).unwrap();
         conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'b.txt','txt','b.txt')", params![file.to_string(), project.to_string()]).unwrap();
-        conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'S','T')", params![segment.to_string(), file.to_string(), project.to_string()]).unwrap();
+        conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,'S','T',1)", params![segment.to_string(), file.to_string(), project.to_string()]).unwrap();
         conn.execute("INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)", params![project.to_string(), card.to_string()]).unwrap();
         conn.execute("INSERT INTO rework_requests (id,project_id,segment_id,card_id,card_revision) VALUES (?1,?2,?3,?4,1)", params![request.to_string(), project.to_string(), segment.to_string(), card.to_string()]).unwrap();
         drop(conn);
@@ -5640,7 +5640,7 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,?4,?5)",
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,?4,?5,1)",
                 params![
                     segment_id.to_string(),
                     file_id.to_string(),

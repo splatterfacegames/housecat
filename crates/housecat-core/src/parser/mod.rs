@@ -128,6 +128,7 @@ pub fn parsed_segment_to_model(
     use crate::models::{NoteType, Segment, SegmentNote, SegmentStatus};
     let mut segment = Segment::new(file_id, project_id, index, parsed.source.clone());
     segment.target = parsed.target.clone();
+    segment.target_present = !parsed.target.is_empty();
     if !parsed.target.is_empty() {
         segment.status = SegmentStatus::Translated;
     }
