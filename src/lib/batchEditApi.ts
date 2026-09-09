@@ -9,6 +9,13 @@ import type {
   ResumeBatchOperationRequest,
   UndoSegmentBatchRequest,
 } from '../types/batchOperation';
+import type {
+  BatchEditResponseV2,
+  BatchSegmentEditRequestV2,
+  GridPropagationRequestV2,
+  ResumeBatchOperationResponseV2,
+  UndoSegmentBatchRequestV2,
+} from '../types/operation';
 import { invoke } from './api';
 import { isTauri } from './tauri';
 
@@ -114,6 +121,63 @@ export const batchEditApi = {
     return invoke('acknowledge_batch_operation', { request, binding }, {
       notification: 'silent',
       operation: 'segment-propagation-acknowledgement',
+      context: { projectId: request.project_id },
+    });
+  },
+
+  // ---- schema 2: the same gates, version-fixed command names ---------------
+  // Discovery and acknowledgement are shared with V1: the ledger reports each
+  // schema in its own list and an acknowledgement names only an ID.
+
+  applySegmentBatchV2: async (request: BatchSegmentEditRequestV2, binding: NativeWindowHostBinding): Promise<BatchEditResponseV2> => {
+    requireSafeRevision(request.intent.source_expected_revision);
+    for (const change of request.changes) requireSafeRevision(change.expected_revision);
+    requireDesktop();
+    requireBatchBinding(request.project_id, binding);
+    return invoke('apply_segment_batch_v2', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation',
+      context: { projectId: request.project_id },
+    });
+  },
+
+  undoSegmentBatchV2: async (request: UndoSegmentBatchRequestV2, binding: NativeWindowHostBinding): Promise<BatchEditResponseV2> => {
+    requireDesktop();
+    requireBatchBinding(request.project_id, binding);
+    return invoke('undo_segment_batch_v2', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation-undo',
+      context: { projectId: request.project_id },
+    });
+  },
+
+  applyGridPropagationV2: async (
+    request: GridPropagationRequestV2,
+    binding: NativeWindowHostBinding
+  ): Promise<BatchEditResponseV2> => {
+    for (const group of request.groups) {
+      requireSafeRevision(group.donor_expected_revision);
+      for (const target of group.targets) requireSafeRevision(target.expected_revision);
+    }
+    requireBatchBinding(request.project_id, binding);
+    requireDesktop();
+    return invoke('apply_grid_propagation_batch_v2', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation',
+      context: { projectId: request.project_id },
+    });
+  },
+
+  /** Version-dispatched resume: the outcome comes back tagged with the stored schema. */
+  resumeBatchOperationV2: async (
+    request: ResumeBatchOperationRequest,
+    binding: NativeWindowHostBinding
+  ): Promise<ResumeBatchOperationResponseV2> => {
+    requireDesktop();
+    requireBatchBinding(request.project_id, binding);
+    return invoke('resume_batch_operation_v2', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation-recovery',
       context: { projectId: request.project_id },
     });
   },

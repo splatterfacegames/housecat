@@ -98,26 +98,24 @@ describe('target presence IPC bindings', () => {
   });
 
   describe('updateTargetState', () => {
-    it('sends every valid pair over V2 with its presence', async () => {
+    it('states every empty target explicitly over V2: Set("") when present, Unset when absent', async () => {
       const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue(null);
-      await segmentApi.updateTargetState('s1', { target: 'hello', present: true }, 'draft', { notification: 'interactive' }, 2);
       await segmentApi.updateTargetState('s1', { target: '', present: true }, 'draft', { notification: 'interactive' }, 2);
       await segmentApi.updateTargetState('s1', { target: '', present: false }, 'draft', { notification: 'interactive' }, 2);
       expect(update.mock.calls).toEqual([
-        ['s1', 'hello', 'draft', { notification: 'interactive' }, 2, 'present'],
         ['s1', '', 'draft', { notification: 'interactive' }, 2, 'present'],
         ['s1', '', 'draft', { notification: 'interactive' }, 2, 'absent'],
       ]);
     });
 
-    it('falls back to the byte-identical V1 write only for a pair the editor never produces', async () => {
-      // Absent with text is not a state any editor action can reach. It is
-      // what legacy string-only state looks like, and the legacy write is
-      // what carries it: Rust lifts it with `TargetState::from_legacy`.
-      const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ target: 'legacy', revision: 3 } as never);
-      const acknowledged = await segmentApi.updateTargetState('s1', { target: 'legacy', present: false }, 'draft', { notification: 'interactive' }, 2);
-      expect(update.mock.calls).toEqual([['s1', 'legacy', 'draft', { notification: 'interactive' }, 2]]);
-      expect(acknowledged).toMatchObject({ target: 'legacy', target_present: true, revision: 3 });
+    it('keeps the byte-identical V1 write for a target with text', async () => {
+      // Rust lifts the V1 string with `TargetState::from_legacy`: text is
+      // present. The V1 acknowledgement is passed through untouched; the
+      // caller holds the pair it sent.
+      const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ target: 'hello', revision: 3 } as never);
+      const acknowledged = await segmentApi.updateTargetState('s1', { target: 'hello', present: true }, 'draft', { notification: 'interactive' }, 2);
+      expect(update.mock.calls).toEqual([['s1', 'hello', 'draft', { notification: 'interactive' }, 2]]);
+      expect(acknowledged).toEqual({ target: 'hello', revision: 3 });
     });
   });
 });
