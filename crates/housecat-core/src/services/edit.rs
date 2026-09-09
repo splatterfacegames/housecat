@@ -7,12 +7,13 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::db::{
-    Database, DbError, NewOperation, NewOperationChange, OperationRepoError, OperationRepository,
-    RevisionSourceType, StoredOperation,
+    Database, DbError, NewOperation, NewOperationChange, NewOperationChangeV2, OperationRepoError,
+    OperationRepository, RevisionSourceType, StoredOperation,
 };
 use crate::models::{
-    ActorId, ApplyOutcome, BatchEditReceipt, EditReceipt, EditSegmentRequest, FieldChange,
-    OperationId, RevisionToken, SegmentChangeReceipt, SegmentNote, SegmentPatch, SegmentSnapshot,
+    ActorId, ApplyOutcome, BatchEditReceipt, EditReceipt, EditReceiptV2, EditSegmentRequest,
+    EditSegmentRequestV2, FieldChange, OperationId, RevisionToken, SegmentChangeReceipt,
+    SegmentNote, SegmentPatch, SegmentPatchV2, SegmentSnapshot, SegmentSnapshotV2, TargetChangeV2,
     VoiceAssignment,
 };
 
@@ -725,6 +726,393 @@ pub(crate) fn apply_planned_changes(
         }
     }
     Ok(outcome)
+}
+
+// ---------------------------------------------------------------------------
+// Schema-2 single edit (L02-06). Additive: nothing above this line changes.
+// ---------------------------------------------------------------------------
+
+/// Schema tag for the V2 canonical request. The kind stays `edit_segment`;
+/// a reader dispatches on the stored `(kind, request_schema)` pair.
+pub const EDIT_REQUEST_SCHEMA_V2: i64 = 2;
+
+#[derive(Serialize)]
+struct CanonicalEditRequestV2<'a> {
+    request_schema: i64,
+    kind: &'static str,
+    actor_id: &'a ActorId,
+    segment_id: Uuid,
+    expected_revision: RevisionToken,
+    patch: &'a SegmentPatchV2,
+    draft_key: &'a Option<crate::models::DraftKey>,
+}
+
+/// Test seam: runs after the segment CAS and before any journal write so a
+/// test can prove the IMMEDIATE transaction never commits a half-written edit.
+type FailPoint<'a> = &'a dyn Fn() -> Result<(), EditServiceError>;
+
+pub fn apply_edit_v2(
+    db: &Database,
+    request: &EditSegmentRequestV2,
+) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
+    apply_edit_v2_with_failpoint(db, request, None)
+}
+
+pub fn canonical_edit_request_json_v2(
+    request: &EditSegmentRequestV2,
+) -> Result<String, EditServiceError> {
+    let canonical = CanonicalEditRequestV2 {
+        request_schema: EDIT_REQUEST_SCHEMA_V2,
+        kind: EDIT_OPERATION_KIND,
+        actor_id: &request.actor_id,
+        segment_id: request.segment_id,
+        expected_revision: request.expected_revision,
+        patch: &request.patch,
+        draft_key: &request.draft_key,
+    };
+    Ok(serde_json::to_string(&canonical)?)
+}
+
+fn apply_edit_v2_with_failpoint(
+    db: &Database,
+    request: &EditSegmentRequestV2,
+    after_cas: Option<FailPoint<'_>>,
+) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
+    let request_json = canonical_edit_request_json_v2(request)?;
+    let request_sha256 = sha256(&request_json);
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let repo = OperationRepository::new(&tx);
+
+    // 1. Replay by ID before any live-state check. A stored V1 operation
+    //    under this ID carries `request_schema: 1` in its canonical bytes, so
+    //    it can never equal a V2 request and is `operation_id_reused`.
+    if let Some(stored) = repo.find_operation(request.operation_id)? {
+        verify_stored_operation(&stored)?;
+        let outcome = if stored.request_json == request_json {
+            verify_stored_metadata(
+                &stored,
+                EDIT_OPERATION_KIND,
+                EDIT_REQUEST_SCHEMA_V2,
+                &request.actor_id,
+            )?;
+            serde_json::from_str(&stored.outcome_json)?
+        } else {
+            rejected(
+                "operation_id_reused",
+                "operation ID is already bound to a different canonical request",
+            )
+        };
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    let record = |outcome: &ApplyOutcome<EditReceiptV2>| -> Result<(), EditServiceError> {
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA_V2,
+            &request_sha256,
+            &request_json,
+            outcome,
+        )
+    };
+
+    // 2. Validate.
+    if let Some((code, message)) = validate_request_v2(request) {
+        let outcome = rejected(code, message);
+        record(&outcome)?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    // 3. Load the required V2 snapshot; never the V1 lifting.
+    let Some(before) = repo.load_segment_snapshot_v2(request.segment_id)? else {
+        let outcome = rejected("not_found", "segment does not exist");
+        record(&outcome)?;
+        tx.commit()?;
+        return Ok(outcome);
+    };
+
+    if before.revision != request.expected_revision {
+        let outcome = ApplyOutcome::Conflict {
+            entity_ids: vec![request.segment_id],
+        };
+        record(&outcome)?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    if before.locked
+        && (!request.patch.target.is_keep()
+            || !request.patch.status.is_keep()
+            || !request.patch.match_info.is_keep())
+    {
+        let outcome = rejected(
+            "segment_locked",
+            "locked segments reject target, status, and match changes",
+        );
+        record(&outcome)?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    if let FieldChange::Set(voice) = &request.patch.voice {
+        if let Some(message) = validate_voice_assignment(&tx, voice)? {
+            let outcome = rejected("invalid_voice_assignment", message);
+            record(&outcome)?;
+            tx.commit()?;
+            return Ok(outcome);
+        }
+    }
+
+    // 4. Plan: compare complete V2 states (text and presence).
+    let mut after = apply_patch_v2(&before, &request.patch, &request.actor_id)?;
+    let changed = !same_editable_state_v2(&before, &after)?;
+    if !changed {
+        let outcome = ApplyOutcome::Applied {
+            operation_id: request.operation_id,
+            value: EditReceiptV2 {
+                changed: false,
+                segment: before.clone(),
+            },
+        };
+        record(&outcome)?;
+        acknowledge_applied_draft_v2(&repo, request, &request_json, &before)?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    let Some(next_revision) = before.revision.0.checked_add(1) else {
+        let outcome = rejected(
+            "revision_overflow",
+            "segment revision cannot be incremented",
+        );
+        record(&outcome)?;
+        tx.commit()?;
+        return Ok(outcome);
+    };
+    after.revision = RevisionToken(next_revision);
+    after.modified_by = Some(request.actor_id.0.clone());
+
+    // 5. Write. The IMMEDIATE lock excludes any concurrent writer, so a CAS
+    //    miss here is corruption: fail closed, and the transaction drops
+    //    without committing.
+    if !repo.update_segment_cas_v2(request.expected_revision, &after)? {
+        return Err(EditServiceError::Repository(
+            OperationRepoError::InvalidStoredData(format!(
+                "CAS changed no row for segment {} at revision {} inside an immediate transaction",
+                request.segment_id, request.expected_revision.0
+            )),
+        ));
+    }
+    if let Some(failpoint) = after_cas {
+        failpoint()?;
+    }
+
+    let outcome = ApplyOutcome::Applied {
+        operation_id: request.operation_id,
+        value: EditReceiptV2 {
+            changed: true,
+            segment: after.clone(),
+        },
+    };
+    // The operation row precedes its change row: operation_changes carries an
+    // immediate foreign key to operations(id).
+    record(&outcome)?;
+    repo.insert_segment_change_v2(&NewOperationChangeV2 {
+        operation_id: request.operation_id,
+        ordinal: 0,
+        entity_kind: "segment",
+        entity_id: request.segment_id,
+        before: &before,
+        after: &after,
+    })?;
+    if target_state_or_match_changed_v2(&before, &after)? {
+        repo.insert_revision_v2(
+            request.operation_id,
+            &request.actor_id,
+            &after,
+            legacy_source_for_patch_v2(&request.patch),
+        )?;
+    }
+    acknowledge_applied_draft_v2(&repo, request, &request_json, &after)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// V2 twin of `validate_request`. Identical ID, length and scope rules; the
+/// only difference is that `TargetChangeV2::Set(text)` carries no
+/// representability constraint, so an empty target is valid.
+fn validate_request_v2(request: &EditSegmentRequestV2) -> Option<(&'static str, &'static str)> {
+    if !valid_scoped_id(&request.actor_id.0) {
+        return Some((
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        ));
+    }
+    if request.expected_revision.0 < 0 {
+        return Some(("invalid_revision", "expected revision cannot be negative"));
+    }
+    if request.patch.is_empty() {
+        return Some((
+            "empty_patch",
+            "segment patch must change or explicitly set a field",
+        ));
+    }
+    if let Some(draft) = &request.draft_key {
+        if !valid_id(&draft.client_id) || draft.generation < 0 {
+            return Some((
+                "invalid_draft_key",
+                "draft client ID and generation must be valid",
+            ));
+        }
+    }
+    if let TargetChangeV2::Set(target) = &request.patch.target {
+        if target.contains('\0') {
+            return Some(("invalid_target", "target cannot contain a NUL character"));
+        }
+    }
+    if let FieldChange::Set(notes) = &request.patch.notes {
+        if notes.iter().any(|note| note.content.contains('\0')) {
+            return Some((
+                "invalid_notes",
+                "note content cannot contain a NUL character",
+            ));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if notes.iter().any(|note| !ids.insert(note.id)) {
+            return Some(("invalid_notes", "note identifiers must be unique"));
+        }
+    }
+    if !request.patch.notes.is_keep() && request.patch.append_note.is_some() {
+        return Some((
+            "ambiguous_notes_patch",
+            "notes replacement and note append cannot be requested together",
+        ));
+    }
+    if let Some(note) = &request.patch.append_note {
+        if note.content.trim().is_empty() || note.content.contains('\0') {
+            return Some((
+                "invalid_note",
+                "appended note content must be non-empty and contain no NUL character",
+            ));
+        }
+    }
+    None
+}
+
+/// Apply a V2 patch. The target transition goes through
+/// `TargetChangeV2::apply` on the snapshot's `TargetState`; presence is never
+/// derived from text.
+fn apply_patch_v2(
+    before: &SegmentSnapshotV2,
+    patch: &SegmentPatchV2,
+    actor_id: &ActorId,
+) -> Result<SegmentSnapshotV2, EditServiceError> {
+    let mut after = before.clone();
+    let target_state = before
+        .target_state()
+        .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+    let next_target = patch.target.apply(&target_state);
+    after.target = next_target.target().to_owned();
+    after.target_present = next_target.is_present();
+    if let FieldChange::Set(value) = patch.status {
+        after.status = value;
+    }
+    if let FieldChange::Set(value) = &patch.notes {
+        after.notes = value.clone();
+    }
+    if let FieldChange::Set(value) = patch.locked {
+        after.locked = value;
+    }
+    if let FieldChange::Set(value) = &patch.match_info {
+        after.match_info = value.clone();
+    }
+    if let FieldChange::Set(value) = &patch.voice {
+        after.voice = value.clone();
+    }
+    if let Some(intent) = &patch.append_note {
+        let mut note = SegmentNote::new(intent.content.clone(), intent.note_type);
+        note.author = Some(actor_id.0.clone());
+        after.notes.push(note);
+    }
+    Ok(after)
+}
+
+/// Complete V2 editable state: text *and* presence, plus every other field
+/// V1 compares.
+fn same_editable_state_v2(
+    left: &SegmentSnapshotV2,
+    right: &SegmentSnapshotV2,
+) -> Result<bool, serde_json::Error> {
+    Ok(serde_json::to_vec(&(
+        &left.target,
+        left.target_present,
+        left.status,
+        &left.notes,
+        left.locked,
+        left.staged,
+        &left.match_info,
+        &left.voice,
+    ))? == serde_json::to_vec(&(
+        &right.target,
+        right.target_present,
+        right.status,
+        &right.notes,
+        right.locked,
+        right.staged,
+        &right.match_info,
+        &right.voice,
+    ))?)
+}
+
+/// A `segment_revisions` row is target history; it is written when the
+/// target *state* (text or presence) or the match provenance changed, as V1
+/// does for text alone.
+fn target_state_or_match_changed_v2(
+    before: &SegmentSnapshotV2,
+    after: &SegmentSnapshotV2,
+) -> Result<bool, serde_json::Error> {
+    Ok(before.target != after.target
+        || before.target_present != after.target_present
+        || serde_json::to_vec(&before.match_info)? != serde_json::to_vec(&after.match_info)?)
+}
+
+fn acknowledge_applied_draft_v2(
+    repo: &OperationRepository<'_>,
+    request: &EditSegmentRequestV2,
+    request_json: &str,
+    applied: &SegmentSnapshotV2,
+) -> Result<(), EditServiceError> {
+    if let Some(draft) = &request.draft_key {
+        let state = applied
+            .target_state()
+            .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        repo.acknowledge_draft_v2(
+            &draft.client_id,
+            request.segment_id,
+            request.operation_id,
+            draft.generation,
+            request_json,
+            applied.revision,
+            &state,
+        )?;
+    }
+    Ok(())
+}
+
+fn legacy_source_for_patch_v2(patch: &SegmentPatchV2) -> RevisionSourceType {
+    match &patch.match_info {
+        FieldChange::Set(Some(info)) => match info.match_type {
+            crate::models::MatchType::MachineTranslation => RevisionSourceType::Mt,
+            _ => RevisionSourceType::Import,
+        },
+        _ => RevisionSourceType::Human,
+    }
 }
 
 #[cfg(test)]
