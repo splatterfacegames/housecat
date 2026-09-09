@@ -181,27 +181,22 @@ number; do not trust a figure written in prose. Key tables:
   `character_phase_boundaries` (Voice model)
 - `tu_fts` (Full-text search virtual table)
 
-Schema defined in `crates/housecat-core/src/db/schema.rs`, migrations in
-`migrations.rs`. The idiom: full DDL goes in **both** `SCHEMA_SQL` (fresh
-databases) and an idempotent migration arm (existing ones), with every `ALTER`
-guarded by a `pragma_table_info` existence check. Columns added to tables that
-already exist are additionally listed in `LADDER_COLUMNS`, and
-`ensure_ladder_columns` re-adds any that are missing at startup — a version
-stamp is not proof a migration ran. Indexing uses hash-based lookups for exact
-matches and context matching.
+Schema defined in `crates/housecat-core/src/db/schema.rs`. **`SCHEMA_SQL` is
+the single DDL authority and is converged on every open** — tables and the
+seed row, then every declared column a pre-existing table lacks (derived from
+the DDL by a parser tested against SQLite itself), then indexes and triggers —
+inside the same transaction as any pending data step. To add a table, column,
+index or trigger: put it in `SCHEMA_SQL` and nothing else. There is no
+migration arm to write. Columns SQLite cannot `ADD` on a legacy lineage are
+reported by name on stderr, not fatal — the product is committed to opening
+those databases.
 
-**Decision (Jetha, 2026-09-08): the numbered migration ladder is not wanted
-long-term.** HouseCat has one user and one database; there are no databases in
-the field at unknown versions. The ladder exists only to carry that one
-database forward, and it has already produced a database that claimed a
-version it had not reached. The intended direction is a *converging* schema:
-`SCHEMA_SQL` as the single source of truth applied on every open, with
-`LADDER_COLUMNS` generalised to every declared column, and the version number
-kept only to refuse databases written by a newer build. Renames, type changes
-and backfills become one-off scripts, not permanent arms. Do not extend the
-ladder for new work without raising this; if a slice needs a new version
-number, that is the moment to do the conversion instead. Until it is done, the
-existing arms stay and the startup repair stays.
+`SCHEMA_VERSION` survives for two reasons only: to refuse a database written
+by a newer build, and to key the ordered **data** steps that remain in
+`migrations.rs` (burned-lineage card repair, dispatch-ledger validation,
+presence backfill). Do not add a version number for DDL. Do not add an arm
+for anything that is not a one-shot data change. (Decision: Jetha,
+2026-09-08; implemented in L00-01.)
 
 **Rule:** `integration/attack-plan` is at schema 10 (target presence). It must
 not merge to `master` before the Wave B6 joint gate in
