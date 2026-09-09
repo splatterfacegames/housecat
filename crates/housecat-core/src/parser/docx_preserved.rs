@@ -19,6 +19,20 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::{ParserError, ParserResult};
 
+#[path = "docx_target.rs"]
+mod target;
+
+pub use target::{
+    author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
+    encode_docx_target_fragment_v1, DocxCanonicalTargetStateV1, DocxPlainTextPlacementV1,
+    DocxSourceTargetNodeV1, DocxTargetAuthoringContextV1, DocxTargetBoundaryIdV1,
+    DocxTargetCapabilityV1, DocxTargetCodecLimitsV1, DocxTargetContainerKindV1,
+    DocxTargetDraftNodeV1, DocxTargetError, DocxTargetGraphDraftV1, DocxTargetIntentV1,
+    DocxTargetMovementZoneParentV1, DocxTargetMovementZoneV1, DocxTargetNodeV1, DocxTargetStateV1,
+    DocxTargetUnitSnapshotV1, VerifiedDocxTargetCoverageV1, VerifiedDocxTargetGraphV1,
+    VerifiedDocxTargetSkeletonSetV1, VerifiedDocxTargetSkeletonV1,
+};
+
 const WORD_NS: &[u8] = b"http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const RELATIONSHIP_NS: &[u8] =
     b"http://schemas.openxmlformats.org/officeDocument/2006/relationships";

@@ -26,9 +26,8 @@ transcript = b"".join(
 )
 actual = hashlib.sha256(transcript).hexdigest()
 expected = case["expected_target_graph_sha256"]
-if expected == "TO_BE_GENERATED":
-    case["expected_target_graph_sha256"] = actual
-    path.write_text(json.dumps(case, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-elif actual != expected:
+if not isinstance(expected, str) or len(expected) != 64:
+    raise SystemExit("expected_target_graph_sha256 must be a frozen 64-digit hex digest")
+if actual != expected:
     raise SystemExit(f"digest mismatch: expected {expected}, got {actual}")
 print(actual)
