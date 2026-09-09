@@ -848,6 +848,24 @@ CREATE TABLE IF NOT EXISTS operation_project_provenance (
 
 CREATE INDEX IF NOT EXISTS idx_operation_project_provenance_operation
     ON operation_project_provenance(operation_id, decision_sequence);
+
+-- ============================================================
+-- Workspace admission record (L14-05). The durable half of the
+-- cross-process admission barrier a successor restore runs under: one
+-- installation-owned row carrying the workspace identity, the opaque
+-- ready epoch new work is admitted under, and the restore whose
+-- publication is pending (NULL when none). It is created explicitly by the
+-- successor restore under the exclusive gate, never by an ordinary entry
+-- point, and is never a project archive member. Its transactional
+-- durability boundary is the restore journal's.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS workspace_admission (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    workspace_id TEXT NOT NULL CHECK (workspace_id GLOB '????????-????-????-????-????????????' AND workspace_id NOT GLOB '*[^0-9a-f-]*' AND workspace_id <> '00000000-0000-0000-0000-000000000000'),
+    ready_epoch TEXT NOT NULL CHECK (ready_epoch GLOB '????????-????-????-????-????????????' AND ready_epoch NOT GLOB '*[^0-9a-f-]*' AND ready_epoch <> '00000000-0000-0000-0000-000000000000'),
+    pending_restore_id TEXT CHECK (pending_restore_id IS NULL OR pending_restore_id <> '')
+);
 "#;
 
 /// Current schema version. It refuses a database written by a newer build and

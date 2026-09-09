@@ -816,6 +816,20 @@ pub fn restore_project_to(
         &mut expanded_total,
         limits,
     )?;
+    // L14-05 seam (i): read-time format dispatch. A format-3 archive belongs
+    // to the successor reader (`services::archive`); this reader never
+    // guesses at it.
+    #[derive(Deserialize)]
+    struct ManifestFormat {
+        format: u32,
+    }
+    let declared_format: ManifestFormat = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
+    if declared_format.format == crate::db::project_archive_v3::ARCHIVE_FORMAT {
+        return Err(ProjectBackupError::Invalid(
+            "format 3 project archive: this reader serves format 2 only; restore it through the successor reader".into(),
+        ));
+    }
     let archive_manifest: ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
     let member_count = 1usize
@@ -1385,6 +1399,17 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
+    // L14-05 seam (ii): a journal governed by the admission record is the
+    // successor's (retain-all recovery); one without stays on this path
+    // (contract B2 decision — never both for one journal).
+    if crate::services::archive::journal_is_under_admission(&conn, &pending.restore_id)
+        .map_err(|error| ProjectBackupError::Invalid(error.to_string()))?
+    {
+        drop(conn);
+        return crate::services::archive::recover_journal_under_admission(db, &pending.restore_id)
+            .map(|_| ())
+            .map_err(|error| ProjectBackupError::Invalid(error.to_string()));
+    }
     let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
         journal
     else {
@@ -2243,7 +2268,7 @@ fn recovery_artifact_is_active(path: &Path) -> bool {
     nonempty
 }
 
-fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA synchronous=FULL;")?;
     let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = conn.query_row(
         "PRAGMA wal_checkpoint(FULL)",
@@ -2658,7 +2683,7 @@ fn force_cross_device() -> bool {
 }
 
 #[cfg(windows)]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -2679,7 +2704,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(source.as_os_str().as_bytes())
@@ -2704,7 +2729,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     // macOS provides the directory-aware, atomic RENAME_EXCL operation through
     // renameatx_np.  Unlike rename(2), it fails if the destination appeared
     // after validation and therefore cannot clobber a competitor.
@@ -2741,7 +2766,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
-fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "atomic no-replace rename unavailable",

@@ -10,6 +10,7 @@ pub mod connection;
 pub mod datetime;
 pub mod glossary_repo;
 pub mod migrations;
+pub mod project_archive_v3;
 pub mod project_backup;
 pub mod project_repo;
 pub mod operation_repo;
