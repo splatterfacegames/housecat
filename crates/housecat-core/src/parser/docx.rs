@@ -15,13 +15,19 @@ mod preserved;
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
 pub use preserved::{
     author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
-    encode_docx_target_fragment_v1, DocxArchiveLimits, DocxCanonicalTargetStateV1,
-    DocxPackageMember, DocxParagraph, DocxPlainTextPlacementV1, DocxPreservedDocument,
-    DocxSourceTargetNodeV1, DocxSpanEdit, DocxStructureNotice, DocxTargetAuthoringContextV1,
+    encode_docx_target_fragment_v1, project_docx_target_v1, DocxArchiveLimits,
+    DocxCanonicalTargetStateV1, DocxNamespaceDependencyV1, DocxNamespacePrefixV1,
+    DocxNamespaceUseV1, DocxPackageMember, DocxParagraph, DocxPlainTextPlacementV1,
+    DocxPreservedDocument, DocxSourceTargetNodeV1, DocxSpanEdit, DocxStructureNotice,
+    DocxTargetAnchorRoleV1, DocxTargetAnchorV1, DocxTargetAuthoringContextV1,
     DocxTargetBoundaryIdV1, DocxTargetCapabilityV1, DocxTargetCodecLimitsV1,
-    DocxTargetContainerKindV1, DocxTargetDraftNodeV1, DocxTargetError, DocxTargetGraphDraftV1,
-    DocxTargetIntentV1, DocxTargetMovementZoneParentV1, DocxTargetMovementZoneV1, DocxTargetNodeV1,
-    DocxTargetStateV1, DocxTargetUnitSnapshotV1, DocxTextSpan, VerifiedDocxTargetCoverageV1,
+    DocxTargetContainerKindV1, DocxTargetContainerMovementV1, DocxTargetContainerParentV1,
+    DocxTargetContainerV1, DocxTargetContentProjectionV1, DocxTargetDraftNodeV1, DocxTargetError,
+    DocxTargetExportReceiptV1, DocxTargetFixedLocationV1, DocxTargetFixedOccurrenceV1,
+    DocxTargetGraphDraftV1, DocxTargetIntentV1, DocxTargetMovementZoneParentV1,
+    DocxTargetMovementZoneV1, DocxTargetNodeV1, DocxTargetOpaquePlacementV1, DocxTargetOpaqueV1,
+    DocxTargetStateV1, DocxTargetTextIntervalV1, DocxTargetTextTemplateV1,
+    DocxTargetUnitSnapshotV1, DocxTargetUnitWitnessV1, DocxTextSpan, VerifiedDocxTargetCoverageV1,
     VerifiedDocxTargetGraphV1, VerifiedDocxTargetSkeletonSetV1, VerifiedDocxTargetSkeletonV1,
 };
 

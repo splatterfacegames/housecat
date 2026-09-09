@@ -24,13 +24,19 @@ mod target;
 
 pub use target::{
     author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
-    encode_docx_target_fragment_v1, DocxCanonicalTargetStateV1, DocxPlainTextPlacementV1,
-    DocxSourceTargetNodeV1, DocxTargetAuthoringContextV1, DocxTargetBoundaryIdV1,
-    DocxTargetCapabilityV1, DocxTargetCodecLimitsV1, DocxTargetContainerKindV1,
-    DocxTargetDraftNodeV1, DocxTargetError, DocxTargetGraphDraftV1, DocxTargetIntentV1,
-    DocxTargetMovementZoneParentV1, DocxTargetMovementZoneV1, DocxTargetNodeV1, DocxTargetStateV1,
-    DocxTargetUnitSnapshotV1, VerifiedDocxTargetCoverageV1, VerifiedDocxTargetGraphV1,
-    VerifiedDocxTargetSkeletonSetV1, VerifiedDocxTargetSkeletonV1,
+    encode_docx_target_fragment_v1, project_docx_target_v1, DocxCanonicalTargetStateV1,
+    DocxNamespaceDependencyV1, DocxNamespacePrefixV1, DocxNamespaceUseV1, DocxPlainTextPlacementV1,
+    DocxSourceTargetNodeV1, DocxTargetAnchorRoleV1, DocxTargetAnchorV1,
+    DocxTargetAuthoringContextV1, DocxTargetBoundaryIdV1, DocxTargetCapabilityV1,
+    DocxTargetCodecLimitsV1, DocxTargetContainerKindV1, DocxTargetContainerMovementV1,
+    DocxTargetContainerParentV1, DocxTargetContainerV1, DocxTargetContentProjectionV1,
+    DocxTargetDraftNodeV1, DocxTargetError, DocxTargetExportReceiptV1, DocxTargetFixedLocationV1,
+    DocxTargetFixedOccurrenceV1, DocxTargetGraphDraftV1, DocxTargetIntentV1,
+    DocxTargetMovementZoneParentV1, DocxTargetMovementZoneV1, DocxTargetNodeV1,
+    DocxTargetOpaquePlacementV1, DocxTargetOpaqueV1, DocxTargetStateV1, DocxTargetTextIntervalV1,
+    DocxTargetTextTemplateV1, DocxTargetUnitSnapshotV1, DocxTargetUnitWitnessV1,
+    VerifiedDocxTargetCoverageV1, VerifiedDocxTargetGraphV1, VerifiedDocxTargetSkeletonSetV1,
+    VerifiedDocxTargetSkeletonV1,
 };
 
 const WORD_NS: &[u8] = b"http://schemas.openxmlformats.org/wordprocessingml/2006/main";
