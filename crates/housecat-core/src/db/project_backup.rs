@@ -2243,7 +2243,7 @@ fn recovery_artifact_is_active(path: &Path) -> bool {
     nonempty
 }
 
-fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA synchronous=FULL;")?;
     let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = conn.query_row(
         "PRAGMA wal_checkpoint(FULL)",
@@ -2658,7 +2658,7 @@ fn force_cross_device() -> bool {
 }
 
 #[cfg(windows)]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -2679,7 +2679,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(source.as_os_str().as_bytes())
@@ -2704,7 +2704,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     // macOS provides the directory-aware, atomic RENAME_EXCL operation through
     // renameatx_np.  Unlike rename(2), it fails if the destination appeared
     // after validation and therefore cannot clobber a competitor.
@@ -2741,7 +2741,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
-fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "atomic no-replace rename unavailable",

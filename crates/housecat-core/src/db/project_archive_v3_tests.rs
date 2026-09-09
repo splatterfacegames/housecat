@@ -79,14 +79,50 @@ fn minimal_tables(project_id: Uuid) -> Vec<(String, Vec<u8>)> {
 }
 
 fn write_raw_zip(path: &Path, members: &[(String, Vec<u8>)]) {
-    let file = std::fs::File::create(path).unwrap();
-    let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for (name, bytes) in members {
-        zip.start_file(name.clone(), options).unwrap();
-        zip.write_all(bytes).unwrap();
+    // Hand-built stored ZIP: unlike the zip crate's writer this admits
+    // duplicate names, which is exactly what a hostile archive can carry.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
     }
-    zip.finish().unwrap().sync_all().unwrap();
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, bytes) in members {
+        let offset = out.len() as u32;
+        let crc = crc32(bytes);
+        let name_bytes = name.as_bytes();
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0x00, 0x08, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(bytes);
+        central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0x00, 0x08, 0, 0, 0, 0, 0, 0]);
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    out.extend_from_slice(&(members.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(members.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    std::fs::write(path, out).unwrap();
 }
 
 /// A complete, valid, minimal archive written through the real writer.
@@ -184,7 +220,7 @@ fn the_registered_column_sets_are_exactly_the_declared_schema_columns() {
         let codec = table_codec(name).unwrap();
         let declared: Vec<String> = schema
             .tables()
-            .find(|(t, _, _)| *t == *name)
+            .find(|(t, _, _)| *t == name)
             .map(|(_, columns, _)| columns.iter().map(|c| c.name.clone()).collect())
             .unwrap_or_else(|| panic!("{name} not declared"));
         let mut registered: Vec<String> = codec.columns.iter().map(|c| c.name.to_string()).collect();
@@ -330,7 +366,13 @@ fn real_columns_reject_non_finite_numbers_and_structured_columns_are_typed() {
         serde_json::to_vec(&serde_json::json!({"name": "preserved_documents", "rows": [row]})).unwrap()
     };
     assert!(decode_table_member("preserved_documents", &member(serde_json::json!({"kind":"uuid","value": uuid(4).to_string()})), &ARCHIVE_LIMITS).is_ok());
-    assert!(decode_table_member("preserved_documents", &member(serde_json::json!({"kind":"revision","value": 3})), &ARCHIVE_LIMITS).is_ok());
+    // The tagged codec admits a revision epoch; the DOCX profile does not,
+    // and a revision is never coerced to a UUID under it.
+    assert_eq!(
+        serde_json::from_value::<crate::db::archive_store::DocumentEpoch>(serde_json::json!({"kind":"revision","value": 3})).unwrap(),
+        crate::db::archive_store::DocumentEpoch::Revision(3)
+    );
+    assert!(decode_table_member("preserved_documents", &member(serde_json::json!({"kind":"revision","value": 3})), &ARCHIVE_LIMITS).is_err());
     for bad in [
         serde_json::json!({"kind":"epoch","value": 1}),
         serde_json::json!({"kind":"revision","value": 1.0}),
@@ -339,7 +381,7 @@ fn real_columns_reject_non_finite_numbers_and_structured_columns_are_typed() {
         serde_json::json!({"kind":"uuid","value": null}),
         serde_json::json!({"kind":"uuid","value": uuid(4).to_string(), "extra": 1}),
         serde_json::json!({"kind":"uuid","value": "00000000-0000-0000-0000-000000000000"}),
-        serde_json::json!({"kind":"uuid","value": uuid(4).to_string().to_uppercase()}),
+        serde_json::json!({"kind":"uuid","value": uuid(0xab).to_string().to_uppercase()}),
         serde_json::json!("not an object"),
     ] {
         assert!(decode_table_member("preserved_documents", &member(bad.clone()), &ARCHIVE_LIMITS).is_err(), "{bad}");
@@ -394,7 +436,7 @@ fn manifest_envelope_is_strict() {
         ("format 4", Box::new(|m| m["format"] = serde_json::json!(4))),
         ("archive_kind", Box::new(|m| m["archive_kind"] = serde_json::json!("workspace"))),
         ("nil project", Box::new(|m| m["project_id"] = serde_json::json!(Uuid::nil().to_string()))),
-        ("uppercase uuid", Box::new(|m| m["snapshot_id"] = serde_json::json!(uuid(9).to_string().to_uppercase()))),
+        ("uppercase uuid", Box::new(|m| m["snapshot_id"] = serde_json::json!(uuid(0xab).to_string().to_uppercase()))),
         ("created_at not RFC3339 UTC", Box::new(|m| m["created_at"] = serde_json::json!("2026-09-09 00:00:00"))),
         ("created_at with offset", Box::new(|m| m["created_at"] = serde_json::json!("2026-09-09T00:00:00+09:00"))),
         ("schema zero", Box::new(|m| m["source_database_schema"] = serde_json::json!(0))),
@@ -849,7 +891,7 @@ fn table_member_digests_cover_the_exact_staged_bytes() {
         bytes.insert(1, b' ');
         members[index].1 = bytes;
     });
-    assert!(read_error(&reserialised).contains("digest") || read_error(&reserialised).contains("sha256"));
+    assert!(read_error(&reserialised).contains("inventory"), "{}", read_error(&reserialised));
     // A row count that disagrees with the member is rejected even with a
     // matching digest.
     let count = dir.path().join("count.housecat");
