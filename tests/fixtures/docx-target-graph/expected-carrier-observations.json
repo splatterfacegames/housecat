@@ -1,0 +1,43 @@
+{
+  "paragraph_index": 0,
+  "paragraph_text": "ここクリック ",
+  "top_level_sequence": [
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+  ],
+  "elements": [
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t",
+      "text": "ここ"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rPr"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}b"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t",
+      "attributes": {
+        "{http://www.w3.org/XML/1998/namespace}space": "preserve"
+      },
+      "text": "クリック "
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnoteReference",
+      "attributes": {
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id": "3"
+      }
+    }
+  ]
+}
