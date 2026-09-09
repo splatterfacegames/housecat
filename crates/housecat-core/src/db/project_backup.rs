@@ -51,6 +51,12 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
     max_total_expanded_bytes: MAX_TOTAL_EXPANDED_BYTES,
 };
 
+/// Terminal `restore_journal.state`: rollback completed but left rows in
+/// place because work the restore does not own still depended on them. The
+/// journal's `row_ids` then lists exactly those rows. Recovery never acts on
+/// this state again.
+const ROLLED_BACK_PARTIAL: &str = "rolled_back_partial";
+
 const TABLES: &[(&str, &str)] = &[
     (
         "clients",
@@ -1429,6 +1435,14 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             "pending restore token mismatch".into(),
         ));
     }
+    if state == ROLLED_BACK_PARTIAL {
+        // Terminal record: rollback finished but left rows behind because
+        // work the restore does not own still depended on them. The journal
+        // keeps their identities for an operator; nothing here may be
+        // re-deleted or re-cleaned on a later pass.
+        log::warn!("restore rollback retained rows with external dependents");
+        return Ok(());
+    }
     let destination = PathBuf::from(destination_text);
     let publish_path = journal_publish_path
         .or_else(|| pending.publish_path.clone())
@@ -1588,9 +1602,23 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
                 "restore journal state changed during recovery".into(),
             ));
         }
+        // Children were journaled after their parents, so the reverse walk
+        // reaches each parent only after its restore-owned children are gone.
+        // Whatever still references the parent at that point belongs to the
+        // translator; the schema would cascade it away with the parent, so
+        // the parent stays. The cascade set comes from the live schema and is
+        // loaded inside the transaction: either every row is checked against
+        // it or nothing commits.
+        let cascade = CascadeIndex::load(&tx)?;
+        let mut retained: Vec<&JournalRow> = Vec::new();
         for row in ids.iter().rev() {
-            if !journal_row_is_unchanged(&tx, row, &project_id)? {
-                continue;
+            match journal_row_disposition(&tx, row, &project_id, &cascade)? {
+                JournalRowDisposition::Remove => {}
+                JournalRowDisposition::Retain => {
+                    retained.push(row);
+                    continue;
+                }
+                JournalRowDisposition::Absent => continue,
             }
             let table = &row.table;
             let id = &row.key;
@@ -1612,10 +1640,36 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
                 )?;
             }
         }
+        retained.reverse();
+        let partial = !retained.is_empty();
+        if partial {
+            // Record what was left behind, in journal order, in the same
+            // transaction as the deletions so the record and the rows agree.
+            tx.execute(
+                "UPDATE restore_journal SET state=?2, row_ids=?3 WHERE restore_id=?1",
+                params![
+                    pending.restore_id,
+                    ROLLED_BACK_PARTIAL,
+                    serde_json::to_string(&retained)?
+                ],
+            )?;
+        }
         tx.commit()?;
         database_durability_barrier(&conn)?;
         if destination.exists() {
-            remove_owned_directory(&destination, &token)?;
+            // Only rows of the restored project place assets under the
+            // destination. If that project survived, keep every asset a
+            // surviving row still references and remove only the rest.
+            let surviving = if partial {
+                surviving_destination_assets(&conn, &project_id, &destination)?
+            } else {
+                Vec::new()
+            };
+            if surviving.is_empty() {
+                remove_owned_directory(&destination, &token)?;
+            } else {
+                remove_owned_members(&destination, &token, &surviving)?;
+            }
         }
         if staging.exists() && staging.join(".housecat-restore-owner").exists() {
             remove_owned_directory(&staging, &token)?;
@@ -1626,10 +1680,14 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         if let Ok(lock) = destination_lock_path(db, &destination) {
             remove_owned_reservation(&lock, &token);
         }
-        conn.execute(
-            "DELETE FROM restore_journal WHERE restore_id=?1",
-            [&pending.restore_id],
-        )?;
+        if partial {
+            log::warn!("restore rollback retained rows with external dependents");
+        } else {
+            conn.execute(
+                "DELETE FROM restore_journal WHERE restore_id=?1",
+                [&pending.restore_id],
+            )?;
+        }
         return Ok(());
     }
     if !staging.exists() {
@@ -1844,6 +1902,106 @@ fn remove_owned_directory(path: &Path, token: &str) -> std::io::Result<()> {
     }
     std::fs::remove_dir_all(&tombstone)?;
     sync_parent(&tombstone)
+}
+
+/// Assets under the destination that rows of the restored project still
+/// reference after rollback: file assets by `relative_path` and card avatars
+/// by `avatar_path`. Rows are read from the database, not the journal, so a
+/// file or card the translator added meanwhile keeps its asset too. Missing
+/// files are simply not listed.
+fn surviving_destination_assets(
+    conn: &Connection,
+    project_id: &str,
+    destination: &Path,
+) -> ProjectBackupResult<Vec<PathBuf>> {
+    let mut assets = Vec::new();
+    for row in dump_rows(conn, "project_files", "project_id = ?1", project_id)? {
+        let Some(raw) = row.get("relative_path").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if let Some(relative) = safe_relative(raw) {
+            assets.push(destination.join(relative));
+        }
+    }
+    for row in dump_rows(
+        conn,
+        "character_cards",
+        "project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1)",
+        project_id,
+    )? {
+        if let Some(path) = row.get("avatar_path").and_then(|value| value.as_str()) {
+            assets.push(PathBuf::from(path));
+        }
+    }
+    Ok(assets)
+}
+
+/// Remove the restore-owned contents of an authenticated destination while
+/// leaving every file in `retained` (and the directories that hold them) in
+/// place. Ownership is proven exactly as in `remove_owned_directory`; the
+/// directory itself is removed only when nothing remains. Symbolic links are
+/// never followed and never deleted.
+fn remove_owned_members(path: &Path, token: &str, retained: &[PathBuf]) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "restore cleanup target is not a directory",
+        ));
+    }
+    let owner = path.join(".housecat-restore-owner");
+    if std::fs::read_to_string(&owner)
+        .ok()
+        .is_none_or(|contents| contents.trim() != token)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "restore cleanup target ownership changed",
+        ));
+    }
+    let retained: HashSet<PathBuf> = retained
+        .iter()
+        .filter_map(|asset| asset.canonicalize().ok())
+        .collect();
+    let owner_identity = owner.canonicalize()?;
+    fn prune(dir: &Path, retained: &HashSet<PathBuf>, owner: &Path) -> std::io::Result<bool> {
+        let mut empty = true;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let child = entry.path();
+            let kind = std::fs::symlink_metadata(&child)?.file_type();
+            if kind.is_symlink() {
+                empty = false;
+                continue;
+            }
+            if kind.is_dir() {
+                if prune(&child, retained, owner)? {
+                    std::fs::remove_dir(&child)?;
+                } else {
+                    empty = false;
+                }
+                continue;
+            }
+            let canonical = child.canonicalize()?;
+            if canonical == owner {
+                continue;
+            }
+            if retained.contains(&canonical) {
+                empty = false;
+                continue;
+            }
+            std::fs::remove_file(&child)?;
+        }
+        Ok(empty)
+    }
+    let empty = prune(path, &retained, &owner_identity)?;
+    std::fs::remove_file(&owner)?;
+    if empty {
+        std::fs::remove_dir(path)?;
+    } else {
+        sync_directory(path)?;
+    }
+    sync_parent(path)
 }
 
 fn path_identity(path: &Path) -> std::io::Result<FileIdentity> {
@@ -3291,34 +3449,176 @@ fn journal_rows_from_json(value: &str) -> ProjectBackupResult<Vec<JournalRow>> {
         .collect()
 }
 
-fn journal_row_is_unchanged(
+/// What rollback does with one journaled row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JournalRowDisposition {
+    /// The row is exactly what the restore wrote and nothing outside the
+    /// restore depends on it: delete it.
+    Remove,
+    /// The row changed, or a row the restore does not own still references
+    /// it (directly, or through a foreign key that would cascade): keep it
+    /// and its journal entry.
+    Retain,
+    /// The row no longer exists; there is nothing to delete or record.
+    Absent,
+}
+
+/// One `ON DELETE CASCADE` foreign key from `child` to a journaled parent.
+struct CascadeDependent {
+    child: String,
+    from: Vec<String>,
+    to: Vec<String>,
+    /// The child is a link table the restore populates without journaling
+    /// (no `id` column). Its rows for the restored project are the restore's
+    /// own and may cascade; rows for any other project are external.
+    restore_owned_by_project: bool,
+}
+
+/// Cascade dependents of every table, derived from the live schema rather
+/// than a hand-maintained list so a new child table cannot silently reopen
+/// the cascade hole.
+struct CascadeIndex {
+    dependents: BTreeMap<String, Vec<CascadeDependent>>,
+}
+
+impl CascadeIndex {
+    fn load(conn: &Connection) -> ProjectBackupResult<Self> {
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut dependents: BTreeMap<String, Vec<CascadeDependent>> = BTreeMap::new();
+        for child in &tables {
+            // (id, seq, table, from, to, on_update, on_delete, match)
+            let keys: Vec<(i64, String, String, Option<String>, String)> = conn
+                .prepare(&format!("PRAGMA foreign_key_list({})", quote_identifier(child)?))?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(6)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            if keys.is_empty() {
+                continue;
+            }
+            let columns = table_columns(conn, child)?;
+            let restore_owned_by_project = child != "character_card_revisions"
+                && TABLES.iter().any(|(name, _)| name == child)
+                && !columns.iter().any(|column| column == "id")
+                && columns.iter().any(|column| column == "project_id");
+            // Composite keys arrive as several rows sharing one id.
+            let mut grouped: BTreeMap<i64, (String, Vec<String>, Vec<String>)> = BTreeMap::new();
+            for (id, parent, from, to, on_delete) in keys {
+                if !on_delete.eq_ignore_ascii_case("CASCADE") {
+                    continue;
+                }
+                let to = match to {
+                    Some(to) => to,
+                    None => primary_key_column(conn, &parent)?,
+                };
+                let entry = grouped
+                    .entry(id)
+                    .or_insert_with(|| (parent.clone(), Vec::new(), Vec::new()));
+                entry.1.push(from);
+                entry.2.push(to);
+            }
+            for (_, (parent, from, to)) in grouped {
+                dependents.entry(parent).or_default().push(CascadeDependent {
+                    child: child.clone(),
+                    from,
+                    to,
+                    restore_owned_by_project,
+                });
+            }
+        }
+        Ok(Self { dependents })
+    }
+
+    /// True when a row outside the restore's ownership would be deleted by
+    /// the cascade from this parent row.
+    fn has_surviving_dependent(
+        &self,
+        conn: &Connection,
+        table: &str,
+        row: &BTreeMap<String, serde_json::Value>,
+        project_id: &str,
+    ) -> ProjectBackupResult<bool> {
+        let Some(dependents) = self.dependents.get(table) else {
+            return Ok(false);
+        };
+        for dependent in dependents {
+            let mut values = Vec::with_capacity(dependent.to.len() + 1);
+            let mut predicate = Vec::with_capacity(dependent.to.len() + 1);
+            for (index, (from, to)) in dependent.from.iter().zip(&dependent.to).enumerate() {
+                let value = row.get(to).ok_or_else(|| {
+                    ProjectBackupError::Invalid(format!(
+                        "{table} journal payload lacks cascade key column {to}"
+                    ))
+                })?;
+                values.push(json_to_sql(value)?);
+                predicate.push(format!("{}=?{}", quote_identifier(from)?, index + 1));
+            }
+            if dependent.restore_owned_by_project {
+                values.push(SqlValue::Text(project_id.to_owned()));
+                predicate.push(format!("project_id<>?{}", values.len()));
+            }
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE {})",
+                quote_identifier(&dependent.child)?,
+                predicate.join(" AND "),
+            );
+            let exists: bool = conn.query_row(&sql, params_from_iter(values), |r| r.get(0))?;
+            if exists {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn primary_key_column(conn: &Connection, table: &str) -> ProjectBackupResult<String> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_identifier(table)?))?;
+    let keys: Vec<String> = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?)))?
+        .filter_map(|row| row.map(|(name, pk)| (pk > 0).then_some(name)).transpose())
+        .collect::<Result<_, _>>()?;
+    match keys.as_slice() {
+        [single] => Ok(single.clone()),
+        _ => Err(ProjectBackupError::Invalid(format!(
+            "cannot derive the cascade key of {table}"
+        ))),
+    }
+}
+
+fn journal_row_disposition(
     conn: &Connection,
     journal_row: &JournalRow,
     project_id: &str,
-) -> ProjectBackupResult<bool> {
+    cascade: &CascadeIndex,
+) -> ProjectBackupResult<JournalRowDisposition> {
     let Some(row) = journal_row.row.as_ref() else {
         // Pre-payload journals cannot prove a row was not adopted or changed;
         // retain legacy compatibility while never treating them as an exact
         // ownership proof for newly written journals.
-        return Ok(true);
+        return Ok(JournalRowDisposition::Remove);
     };
-    if !current_row_matches_exact(conn, &journal_row.table, row, &journal_row.key)? {
-        return Ok(false);
+    match current_row_matches_exact(conn, &journal_row.table, row, &journal_row.key)? {
+        None => return Ok(JournalRowDisposition::Absent),
+        Some(false) => return Ok(JournalRowDisposition::Retain),
+        Some(true) => {}
     }
-    Ok(!row_has_external_reference(
-        conn,
-        &journal_row.table,
-        row,
-        project_id,
-    )?)
+    if row_has_external_reference(conn, &journal_row.table, row, project_id, cascade)? {
+        return Ok(JournalRowDisposition::Retain);
+    }
+    Ok(JournalRowDisposition::Remove)
 }
 
+/// `Some(true)` when the row exists with exactly the journaled payload,
+/// `Some(false)` when it exists with different content, `None` when absent.
 fn current_row_matches_exact(
     conn: &Connection,
     table: &str,
     expected: &BTreeMap<String, serde_json::Value>,
     key: &str,
-) -> ProjectBackupResult<bool> {
+) -> ProjectBackupResult<Option<bool>> {
     let (where_sql, values) = if table == "character_card_revisions" {
         let card_id = expected.get("card_id").and_then(|value| value.as_str()).ok_or_else(|| {
             ProjectBackupError::Invalid("revision has invalid card_id".into())
@@ -3351,22 +3651,29 @@ fn current_row_matches_exact(
         })
         .optional()?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(columns.iter().enumerate().all(|(index, column)| {
+    Ok(Some(columns.iter().enumerate().all(|(index, column)| {
         expected
             .get(column)
             .and_then(|value| json_to_sql(value).ok())
             .is_some_and(|value| value == actual[index])
-    }))
+    })))
 }
 
+/// True when deleting this journaled row would remove or orphan something
+/// the restore does not own: a cross-project link to a shared resource, or
+/// any child row that the schema would cascade-delete with it.
 fn row_has_external_reference(
     conn: &Connection,
     table: &str,
     row: &BTreeMap<String, serde_json::Value>,
     project_id: &str,
+    cascade: &CascadeIndex,
 ) -> ProjectBackupResult<bool> {
+    if cascade.has_surviving_dependent(conn, table, row, project_id)? {
+        return Ok(true);
+    }
     let key = row.get("id").and_then(|value| value.as_str()).unwrap_or_default();
     let exists = match table {
         "projects" => conn.query_row(
