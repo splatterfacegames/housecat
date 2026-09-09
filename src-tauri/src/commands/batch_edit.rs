@@ -3,9 +3,11 @@
 use housecat_core::db::Database;
 use housecat_core::models::{
     AcknowledgeBatchOperationRequest, ActorId, ApplyOutcome, BatchEditIntent, BatchEditReceipt,
-    BatchOperationAcknowledgement, BatchRecoveryState, BatchSegmentEditRequest, BatchSegmentPatch,
-    DiscoverBatchRecoveryRequest, GridPropagationGroup, GridPropagationRequest, OperationId,
-    ResumeBatchOperationRequest, UndoSegmentBatchRequest,
+    BatchEditReceiptV2, BatchOperationAcknowledgement, BatchRecoveryState,
+    BatchSegmentEditRequest, BatchSegmentEditRequestV2, BatchSegmentPatch, BatchSegmentPatchV2,
+    DiscoverBatchRecoveryRequest, GridPropagationGroup, GridPropagationGroupV2,
+    GridPropagationRequest, GridPropagationRequestV2, OperationId, ResumeBatchOperationRequest,
+    ResumedBatchOutcome, UndoSegmentBatchRequest, UndoSegmentBatchRequestV2,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{State, WebviewWindow};
@@ -53,6 +55,137 @@ pub struct DesktopBatchOperationRequest {
 pub struct DesktopBatchEditResponse {
     pub operation_id: OperationId,
     pub outcome: ApplyOutcome<BatchEditReceipt>,
+}
+
+// -- Schema 2 (explicit target presence) --------------------------------------
+//
+// Each request is the core V2 request minus `actor_id`; the adapter attributes
+// every write to `desktop:local`. Presence travels inside the patches
+// (`TargetChangeV2`) or is read live by the service (grid), never derived here.
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopBatchEditRequestV2 {
+    pub operation_id: OperationId,
+    pub intent: BatchEditIntent,
+    pub project_id: Uuid,
+    pub changes: Vec<BatchSegmentPatchV2>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopUndoBatchRequestV2 {
+    pub operation_id: OperationId,
+    pub project_id: Uuid,
+    pub original_operation_id: OperationId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopGridPropagationRequestV2 {
+    pub operation_id: OperationId,
+    pub project_id: Uuid,
+    pub scope_file_id: Option<Uuid>,
+    pub groups: Vec<GridPropagationGroupV2>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DesktopBatchEditResponseV2 {
+    pub operation_id: OperationId,
+    pub outcome: ApplyOutcome<BatchEditReceiptV2>,
+}
+
+/// A resumed dispatch replays under its own stored schema, so the outcome is
+/// tagged (`{"schema": "v1" | "v2", "outcome": ...}`) rather than lifted.
+#[derive(Debug, Serialize)]
+pub struct DesktopResumeBatchResponseV2 {
+    pub operation_id: OperationId,
+    pub outcome: ResumedBatchOutcome,
+}
+
+fn apply_desktop_batch_v2(
+    db: &Database,
+    request: DesktopBatchEditRequestV2,
+) -> Result<DesktopBatchEditResponseV2, String> {
+    let operation_id = request.operation_id;
+    let outcome = housecat_core::services::batch_edit::apply_segment_batch_v2(
+        db,
+        &BatchSegmentEditRequestV2 {
+            operation_id,
+            actor_id: ActorId("desktop:local".to_string()),
+            intent: request.intent,
+            project_id: request.project_id,
+            changes: request.changes,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DesktopBatchEditResponseV2 {
+        operation_id,
+        outcome,
+    })
+}
+
+fn undo_desktop_batch_v2(
+    db: &Database,
+    request: DesktopUndoBatchRequestV2,
+) -> Result<DesktopBatchEditResponseV2, String> {
+    let operation_id = request.operation_id;
+    let outcome = housecat_core::services::batch_edit::undo_segment_batch_v2(
+        db,
+        &UndoSegmentBatchRequestV2 {
+            operation_id,
+            actor_id: ActorId("desktop:local".to_string()),
+            project_id: request.project_id,
+            original_operation_id: request.original_operation_id,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DesktopBatchEditResponseV2 {
+        operation_id,
+        outcome,
+    })
+}
+
+fn apply_desktop_grid_v2(
+    db: &Database,
+    request: DesktopGridPropagationRequestV2,
+) -> Result<DesktopBatchEditResponseV2, String> {
+    let operation_id = request.operation_id;
+    let outcome = housecat_core::services::batch_edit::apply_grid_propagation_v2(
+        db,
+        &GridPropagationRequestV2 {
+            operation_id,
+            actor_id: ActorId("desktop:local".to_string()),
+            project_id: request.project_id,
+            scope_file_id: request.scope_file_id,
+            groups: request.groups,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DesktopBatchEditResponseV2 {
+        operation_id,
+        outcome,
+    })
+}
+
+fn resume_desktop_batch_operation_v2(
+    db: &Database,
+    request: DesktopBatchOperationRequest,
+) -> Result<DesktopResumeBatchResponseV2, String> {
+    let operation_id = request.operation_id;
+    let outcome = housecat_core::services::batch_edit::resume_batch_operation_v2(
+        db,
+        &ResumeBatchOperationRequest {
+            operation_id,
+            project_id: request.project_id,
+            actor_id: ActorId("desktop:local".to_string()),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DesktopResumeBatchResponseV2 {
+        operation_id,
+        outcome,
+    })
 }
 
 fn apply_desktop_batch(
@@ -280,6 +413,87 @@ pub async fn acknowledge_batch_operation(
     tauri::async_runtime::spawn_blocking(move || {
         tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
             acknowledge_desktop_batch_operation(&db, request)
+        })
+        .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+// -- Schema 2 commands. Version-fixed names; the V1 commands above are not
+// rebound. `discover_batch_recovery` and `acknowledge_batch_operation` already
+// carry the V2 recovery shapes (`unacknowledged_v2`, `latest_propagation_v2`)
+// and are shared by both schemas, so they are not duplicated here.
+
+#[tauri::command]
+pub async fn apply_segment_batch_v2(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: DesktopBatchEditRequestV2,
+    binding: WindowHostBinding,
+) -> Result<DesktopBatchEditResponseV2, String> {
+    validate_batch_binding(request.project_id, &binding)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            apply_desktop_batch_v2(&db, request)
+        })
+        .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn undo_segment_batch_v2(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: DesktopUndoBatchRequestV2,
+    binding: WindowHostBinding,
+) -> Result<DesktopBatchEditResponseV2, String> {
+    validate_batch_binding(request.project_id, &binding)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            undo_desktop_batch_v2(&db, request)
+        })
+        .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn apply_grid_propagation_batch_v2(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: DesktopGridPropagationRequestV2,
+    binding: WindowHostBinding,
+) -> Result<DesktopBatchEditResponseV2, String> {
+    validate_batch_binding(request.project_id, &binding)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            apply_desktop_grid_v2(&db, request)
+        })
+        .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn resume_batch_operation_v2(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: DesktopBatchOperationRequest,
+    binding: WindowHostBinding,
+) -> Result<DesktopResumeBatchResponseV2, String> {
+    validate_batch_binding(request.project_id, &binding)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            resume_desktop_batch_operation_v2(&db, request)
         })
         .map_err(|error| error.to_string())?
     })

@@ -116,6 +116,12 @@ fn main() {
             housecat_lib::commands::discover_batch_recovery,
             housecat_lib::commands::resume_batch_operation,
             housecat_lib::commands::acknowledge_batch_operation,
+            // Revision-checked edits, schema 2 (explicit target presence)
+            housecat_lib::commands::apply_segment_edit_v2,
+            housecat_lib::commands::apply_segment_batch_v2,
+            housecat_lib::commands::undo_segment_batch_v2,
+            housecat_lib::commands::apply_grid_propagation_batch_v2,
+            housecat_lib::commands::resume_batch_operation_v2,
             // Git commands
             housecat_lib::commands::git_init,
             housecat_lib::commands::git_is_repo,

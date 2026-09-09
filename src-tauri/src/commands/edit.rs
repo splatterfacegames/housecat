@@ -2,14 +2,17 @@
 
 use housecat_core::db::Database;
 use housecat_core::models::{
-    ActorId, ApplyOutcome, DraftKey, EditReceipt, EditSegmentRequest, OperationId, RevisionToken,
-    SegmentPatch,
+    ActorId, ApplyOutcome, DraftKey, EditReceipt, EditReceiptV2, EditSegmentRequest,
+    EditSegmentRequestV2, OperationId, RevisionToken, SegmentPatch, SegmentPatchV2,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
 use super::AppState;
+
+/// Every desktop-originated edit is attributed to this actor.
+const DESKTOP_ACTOR_ID: &str = "desktop:local";
 
 /// Actor attribution belongs to the desktop adapter, never to the IPC caller.
 #[derive(Debug, Deserialize)]
@@ -26,6 +29,29 @@ pub struct DesktopEditRequest {
 pub struct DesktopEditResponse {
     pub operation_id: OperationId,
     pub outcome: ApplyOutcome<EditReceipt>,
+}
+
+/// Schema-2 wire request: [`EditSegmentRequestV2`] minus `actor_id`. The
+/// `patch.target` field is [`housecat_core::models::TargetChangeV2`]'s serde
+/// form — `"keep"`, `{"set": "text"}` or `"unset"` — so target presence is
+/// always stated by the caller and never derived from the text.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopEditRequestV2 {
+    pub operation_id: OperationId,
+    pub segment_id: Uuid,
+    pub expected_revision: RevisionToken,
+    pub patch: SegmentPatchV2,
+    pub draft_key: Option<DraftKey>,
+}
+
+/// Schema-2 response. Deserializable so the shared wire fixture can prove the
+/// receipt round-trips with its presence flag intact.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopEditResponseV2 {
+    pub operation_id: OperationId,
+    pub outcome: ApplyOutcome<EditReceiptV2>,
 }
 
 fn apply_desktop_edit(
@@ -58,6 +84,41 @@ pub async fn apply_segment_edit(
 ) -> Result<DesktopEditResponse, String> {
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || apply_desktop_edit(&db, request))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn apply_desktop_edit_v2(
+    db: &Database,
+    request: DesktopEditRequestV2,
+) -> Result<DesktopEditResponseV2, String> {
+    let operation_id = request.operation_id;
+    let outcome = housecat_core::services::edit::apply_edit_v2(
+        db,
+        &EditSegmentRequestV2 {
+            operation_id,
+            actor_id: ActorId(DESKTOP_ACTOR_ID.to_string()),
+            segment_id: request.segment_id,
+            expected_revision: request.expected_revision,
+            patch: request.patch,
+            draft_key: request.draft_key,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DesktopEditResponseV2 {
+        operation_id,
+        outcome,
+    })
+}
+
+/// Version-fixed schema-2 edit. Never rebinds `apply_segment_edit`.
+#[tauri::command]
+pub async fn apply_segment_edit_v2(
+    state: State<'_, AppState>,
+    request: DesktopEditRequestV2,
+) -> Result<DesktopEditResponseV2, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || apply_desktop_edit_v2(&db, request))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -222,9 +283,9 @@ mod tests {
         let retry =
             apply_desktop_edit_v2(&db, serde_json::from_value(request.clone()).unwrap()).unwrap();
         assert_eq!(
-            serde_json::to_string(&retry).unwrap(),
-            serde_json::to_string(&first).unwrap(),
-            "same-ID retry must return identical bytes"
+            serde_json::to_value(retry).unwrap(),
+            first,
+            "same-ID retry must return the identical receipt"
         );
 
         let mut stale = request.clone();
