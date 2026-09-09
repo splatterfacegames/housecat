@@ -199,14 +199,13 @@ impl<'a> ProjectRepository<'a> {
                 .map_err(|e| super::DbError::Validation(e.to_string()))?;
         }
         // Terminal operations are not children of projects, while their
-        // dispatch rows are. Remove the terminal side first so the project
-        // cascade cannot leave a post-v9 operation without provenance.
-        tx.execute(
-            "DELETE FROM operations WHERE id IN (
-               SELECT operation_id FROM operation_dispatches WHERE project_id = ?
-             )",
-            [id.to_string()],
-        )?;
+        // dispatch rows are. The operation and change rows are retained
+        // (archive contract, root decision M1); what keeps them admissible
+        // once the dispatch row cascades is a provenance decision recorded
+        // here, before DELETE FROM projects, for every terminal operation
+        // the project's dispatches reference.
+        crate::services::assets::record_project_deletion_provenance_in_tx(&tx, *id)
+            .map_err(|e| super::DbError::Validation(e.to_string()))?;
         tx.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
         tx.commit()?;
         Ok(())

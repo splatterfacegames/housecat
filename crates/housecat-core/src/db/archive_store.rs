@@ -1625,6 +1625,19 @@ impl<'a> PreservedDocumentRepository<'a> {
 pub enum ProvenanceClassification {
     Project { project_id: Uuid },
     WorkspaceUnscoped,
+    /// The operation belonged to `project_id`, which has since been deleted;
+    /// recorded by `delete_project` before the cascade (contract M1, root
+    /// ruling 2026-09-09). Its bytes are retained; its dispatch row is not.
+    ProjectDeleted { project_id: Uuid },
+}
+
+impl ProvenanceClassification {
+    pub fn project_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Project { project_id } | Self::ProjectDeleted { project_id } => Some(*project_id),
+            Self::WorkspaceUnscoped => None,
+        }
+    }
 }
 
 /// One reference of a preserved `document_context`.
@@ -1859,8 +1872,8 @@ impl<'a> OperationProvenanceRepository<'a> {
         if decision.request_schema <= 0 {
             return Err(validation("request_schema must be positive"));
         }
-        if let ProvenanceClassification::Project { project_id } = &decision.classification {
-            require_uuid(*project_id, "classification project_id")?;
+        if let Some(project_id) = decision.classification.project_id() {
+            require_uuid(project_id, "classification project_id")?;
         }
         decision.document_context.validate()?;
         validate_evidence(decision.evidence_origin, &decision.evidence_references)?;
@@ -1889,8 +1902,19 @@ impl<'a> OperationProvenanceRepository<'a> {
                 {
                     return Err(validation("decision identity fields disagree with the operation's trail"));
                 }
+                // Service-generated scope is immutable. The one transition a
+                // service may record is a project's deletion, which keeps
+                // the project identity and only marks it gone.
+                let deletion_of_same_project = matches!(
+                    (&latest.classification, &decision.classification),
+                    (
+                        ProvenanceClassification::Project { project_id: before },
+                        ProvenanceClassification::ProjectDeleted { project_id: after },
+                    ) if before == after
+                );
                 if latest.evidence_origin == EvidenceOrigin::Service
                     && latest.classification != decision.classification
+                    && !deletion_of_same_project
                 {
                     return Err(validation(
                         "service-generated scope is immutable; a contradicting witness requires explicit corruption repair",

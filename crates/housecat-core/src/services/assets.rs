@@ -24,10 +24,10 @@ use crate::db::archive_store::{
     AssetCatalogLease, AssetKey, AssetKind, AssetOwnerEventRepository, AssetOwnerEventRow,
     AssetRole, AssetStore, AssetVersionRepository, AssetVersionRow, CapturedMembership,
     CapturedOwnerRow,
-    DocumentEpoch, EventAction, EvidenceOrigin, NewOwnerEvent, NewProvenanceDecision,
-    OperationProvenanceRepository, OwnerTable, PreservedDocumentRepository, PreservedDocumentRow,
-    ProjectWitness, ProvenanceDecisionRow, RetainedManifestVerifier, SharedCardLink,
-    DOCX_PRESERVED_V1,
+    DocumentContext, DocumentEpoch, EventAction, EvidenceOrigin, NewOwnerEvent,
+    NewProvenanceDecision, OperationProvenanceRepository, OwnerTable, PreservedDocumentRepository,
+    PreservedDocumentRow, ProjectWitness, ProvenanceClassification, ProvenanceDecisionRow,
+    RetainedManifestVerifier, SharedCardLink, DOCX_PRESERVED_V1,
 };
 use crate::db::Database;
 
@@ -910,4 +910,59 @@ pub(crate) fn revoke_share_in_tx(
             evidence: vec![],
         },
     )
+}
+
+/// Provenance for every terminal operation a project's dispatches reference,
+/// appended by `delete_project` before the cascade removes those dispatch
+/// rows (contract M1). The decision keeps the operation's identity fields
+/// from its live row and classifies it `project_deleted`; the document
+/// context is carried forward from the operation's latest decision when one
+/// exists, otherwise `legacy_unbound`: at deletion time the service can
+/// verify that no preserved binding was ever recorded for the operation, and
+/// it must not guess one.
+pub(crate) fn record_project_deletion_provenance_in_tx(
+    tx: &Connection,
+    project_id: Uuid,
+) -> ArchiveStoreResult<Vec<ProvenanceDecisionRow>> {
+    let mut statement = tx.prepare(
+        "SELECT o.id, o.kind, o.actor_id, o.request_schema, o.request_sha256
+         FROM operations o
+         WHERE o.id IN (SELECT operation_id FROM operation_dispatches WHERE project_id = ?)
+         ORDER BY o.id",
+    )?;
+    let operations = statement
+        .query_map([project_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    let repository = OperationProvenanceRepository::new(tx);
+    let mut decisions = Vec::with_capacity(operations.len());
+    for (id, kind, actor_id, request_schema, request_sha256) in operations {
+        let operation_id = Uuid::parse_str(&id)
+            .map_err(|e| validation(format!("operations.id {id:?} is not a UUID: {e}")))?;
+        let document_context = match repository.latest(operation_id)? {
+            Some(latest) => latest.document_context,
+            None => DocumentContext::LegacyUnbound,
+        };
+        decisions.push(repository.append(NewProvenanceDecision {
+            operation_id,
+            classification: ProvenanceClassification::ProjectDeleted { project_id },
+            kind,
+            request_schema,
+            actor_id,
+            request_sha256,
+            document_context,
+            evidence_origin: EvidenceOrigin::Service,
+            evidence_references: vec![],
+            decided_by: "service:delete_project".into(),
+        })?);
+    }
+    Ok(decisions)
 }

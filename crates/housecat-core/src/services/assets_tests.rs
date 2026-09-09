@@ -583,35 +583,39 @@ fn deleting_the_owner_of_a_pre_catalog_shared_card_opens_the_new_owners_chain_be
         .is_empty());
 }
 
-/// Contract M1 root decision: `delete_project` retains operation bytes.
-///
-/// Ignored under an explicit stop condition reported with this packet:
-/// `validate_dispatch_ledger_data` (migrations.rs, "a known batch operation
-/// has neither a dispatch row nor pre-v9 provenance") refuses to open a
-/// database in which a known batch operation survives the cascade of its
-/// dispatch row, and `services::batch_edit` tests
-/// `project_delete_removes_dispatched_operations_and_preserves_other_and_legacy_history`
-/// asserts the deletion. Both are outside this packet's owned files.
+/// Contract M1 root decision: `delete_project` retains operation bytes and
+/// records a `project_deleted` provenance decision for each of them, so the
+/// dispatch-ledger open check admits the database afterwards.
 #[test]
-#[ignore = "stop condition: retaining operations conflicts with the dispatch ledger open check and an existing batch_edit test"]
 fn deleting_a_project_retains_its_operations_and_provenance_rows() {
     let workspace = workspace();
     let conn = workspace.db.get().unwrap();
     let q = insert_project(&conn);
     let operation = Uuid::new_v4();
+    let request_json = format!(
+        r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{q}"}}"#
+    );
+    let request_sha256 = sha256_hex(request_json.as_bytes());
     conn.execute(
         "INSERT INTO operations (id, kind, actor_id, request_schema, request_sha256, request_json, outcome_json, created_at, committed_at)
-         VALUES (?, 'edit_segment_batch', 'desktop:local', 1, ?, '{}', '{}', 't', 't')",
-        rusqlite::params![operation.to_string(), "a".repeat(64)],
+         VALUES (?, 'edit_segment_batch', 'desktop:local', 1, ?, ?, '{}', 't', 't')",
+        rusqlite::params![operation.to_string(), request_sha256, request_json],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO operation_changes (operation_id, ordinal, entity_kind, entity_id, before_json, after_json)
+         VALUES (?, 0, 'segment', ?, '{}', '{}')",
+        rusqlite::params![operation.to_string(), Uuid::new_v4().to_string()],
     )
     .unwrap();
     conn.execute(
         "INSERT INTO operation_dispatches (operation_id, project_id, kind, actor_id, request_schema, request_sha256, request_json, state, created_at, completed_at)
-         VALUES (?, ?, 'edit_segment_batch', 'desktop:local', 1, ?, '{}', 'completed', 't', 't')",
-        rusqlite::params![operation.to_string(), q.to_string(), "a".repeat(64)],
+         VALUES (?, ?, 'edit_segment_batch', 'desktop:local', 1, ?, ?, 'completed', 't', 't')",
+        rusqlite::params![operation.to_string(), q.to_string(), request_sha256, request_json],
     )
     .unwrap();
     drop(conn);
+    // An earlier service decision scopes the operation to Q with a plain context.
     AssetProducers::new(&workspace.db, &workspace.store)
         .append_provenance_decision(NewProvenanceDecision {
             operation_id: operation,
@@ -619,7 +623,7 @@ fn deleting_a_project_retains_its_operations_and_provenance_rows() {
             kind: "edit_segment_batch".into(),
             request_schema: 1,
             actor_id: "desktop:local".into(),
-            request_sha256: "a".repeat(64),
+            request_sha256: request_sha256.clone(),
             document_context: DocumentContext::Plain,
             evidence_origin: EvidenceOrigin::Service,
             evidence_references: vec![],
@@ -627,13 +631,38 @@ fn deleting_a_project_retains_its_operations_and_provenance_rows() {
         })
         .unwrap();
     let before = dump(&workspace.db.get().unwrap(), "operation_project_provenance");
+    let operations_before = dump(&workspace.db.get().unwrap(), "operations");
+    let changes_before = dump(&workspace.db.get().unwrap(), "operation_changes");
     ProjectRepository::new(&workspace.db).delete_project(&q).unwrap();
     let conn = workspace.db.get().unwrap();
-    assert_eq!(dump(&conn, "operation_project_provenance"), before);
-    let retained: i64 = conn
-        .query_row("SELECT COUNT(*) FROM operations WHERE id = ?", [operation.to_string()], |r| r.get(0))
-        .unwrap();
-    assert_eq!(retained, 1, "operation bytes survive project deletion");
+    // Bytes retained exactly; the dispatch row cascaded with its project.
+    assert_eq!(dump(&conn, "operations"), operations_before);
+    assert_eq!(dump(&conn, "operation_changes"), changes_before);
+    assert!(dump(&conn, "operation_dispatches").is_empty());
+    // The earlier decision survives and is superseded by the deletion decision.
+    let after = dump(&conn, "operation_project_provenance");
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1]["decision_sequence"], "i:1");
+    assert_eq!(after[1]["supersedes_decision_id"], format!("t:{}", &before[0]["decision_id"][2..]));
+    assert_eq!(
+        after[1]["classification"],
+        format!("t:{{\"kind\":\"project_deleted\",\"project_id\":\"{q}\"}}")
+    );
+    assert_eq!(after[1]["document_context"], after[0]["document_context"], "context carried forward");
+    assert_eq!(after[1]["decided_by"], "t:service:delete_project");
+    assert_eq!(after[1]["evidence_origin"], "t:service");
+    let trail = OperationProvenanceRepository::new(&conn).trail(operation).unwrap();
+    assert_eq!(trail.len(), 2);
+    assert_eq!(trail[1].classification, ProvenanceClassification::ProjectDeleted { project_id: q });
+    drop(conn);
+    // Reopen: the retained batch operation is admitted by the ledger check.
+    let path = workspace.db.path().clone();
+    drop(workspace.db);
+    let reopened = crate::db::Database::new(path).unwrap();
+    let conn = reopened.get().unwrap();
+    assert_eq!(dump(&conn, "operations"), operations_before);
+    assert_eq!(dump(&conn, "operation_project_provenance"), after);
 }
 
 #[test]
