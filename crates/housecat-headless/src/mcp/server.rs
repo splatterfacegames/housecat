@@ -710,9 +710,12 @@ fn tools() -> Vec<Tool> {
                     "model": p_str("Model name (openai, openai_compatible, ollama)"),
                     "endpoint": p_str("Base URL (openai_compatible, ollama)"),
                     "formality": p_str("formal, informal, or default (DeepL only)"),
+                    "project_id": p_str(
+                        "Project UUID (or the session project). With no `glossary`, its approved terminology is recognized in `text` and sent as hints.",
+                    ),
                     "glossary": json!({
                         "type": "array",
-                        "description": "Glossary hints",
+                        "description": "Glossary hints; supplied hints win over project terminology",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1745,10 +1748,35 @@ impl HousecatMcp {
         let model = opt_str(params, "model");
         let endpoint = opt_str(params, "endpoint");
 
-        let glossary_hints: Vec<GlossaryHint> = match params.get("glossary") {
+        let supplied: Vec<GlossaryHint> = match params.get("glossary") {
             Some(value) => serde_json::from_value(value.clone())
                 .map_err(|e| invalid(format!("invalid `glossary`: {e}")))?,
             None => Vec::new(),
+        };
+        // Caller-supplied hints win. With none, the project's own terminology
+        // fills them in through the one recognizer, so an MT provider is told
+        // about exactly the terms QA will check. Without a project either, the
+        // request carries no hints, as before.
+        let glossary_hints = if supplied.is_empty() {
+            match self.project_id(params, &["project_id"]).await {
+                Err(_) => Vec::new(),
+                Ok(project_id) => {
+                    let db = Arc::clone(&self.rt.db);
+                    let source = text.clone();
+                    tokio::task::spawn_blocking(move || {
+                        housecat_core::services::terminology::glossary_hints_for_source(
+                            &db,
+                            &project_id,
+                            &source,
+                        )
+                    })
+                    .await
+                    .map_err(internal)?
+                    .map_err(internal)?
+                }
+            }
+        } else {
+            supplied
         };
 
         let formality = opt_str(params, "formality").map(|f| match f.as_str() {
