@@ -73,11 +73,34 @@ rule_patterns! {
 /// QA Engine for running quality checks
 pub struct QaEngine {
     profile: QaProfile,
+    /// The project's locales, when the caller knows them. Rules that cannot be
+    /// decided without a locale refuse rather than guess while these are `None`.
+    source_locale: Option<String>,
+    target_locale: Option<String>,
 }
 
 impl QaEngine {
     pub fn new(profile: QaProfile) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            source_locale: None,
+            target_locale: None,
+        }
+    }
+
+    /// Supply the project's resolved source and target locales.
+    ///
+    /// `services::qa` already resolves both; without them the locale-sensitive
+    /// rules stay in their refuse-to-guess mode rather than inventing a
+    /// convention.
+    pub fn with_locales(
+        mut self,
+        source_locale: impl Into<String>,
+        target_locale: impl Into<String>,
+    ) -> Self {
+        self.source_locale = Some(source_locale.into());
+        self.target_locale = Some(target_locale.into());
+        self
     }
 
     /// Run context-free QA checks on a segment.
@@ -972,11 +995,28 @@ impl QaEngine {
             .map(|m| m.as_str())
             .collect();
 
-        // Normalize numbers for comparison (remove formatting)
-        let normalize = |n: &str| n.replace([',', '.'], "");
+        // `,` and `.` swap roles between locales, so which one is the decimal
+        // point is not a property of the string. Resolve it from each side's
+        // own locale, and if either side's locale does not settle the question,
+        // both sides fall back to digits only — the rule then cannot tell 1.5
+        // from 15, which is exactly what "refuse to guess" costs, and is still
+        // better than asserting a mismatch it cannot prove.
+        let source_convention = NumberConvention::for_locale(self.source_locale.as_deref());
+        let target_convention = NumberConvention::for_locale(self.target_locale.as_deref());
+        let (source_convention, target_convention) =
+            match (source_convention, target_convention) {
+                (Some(source), Some(target)) => (source, target),
+                _ => (NumberConvention::DigitsOnly, NumberConvention::DigitsOnly),
+            };
 
-        let source_normalized: Vec<String> = source_nums.iter().map(|n| normalize(n)).collect();
-        let target_normalized: Vec<String> = target_nums.iter().map(|n| normalize(n)).collect();
+        let source_normalized: Vec<String> = source_nums
+            .iter()
+            .map(|n| source_convention.canonical(n))
+            .collect();
+        let target_normalized: Vec<String> = target_nums
+            .iter()
+            .map(|n| target_convention.canonical(n))
+            .collect();
 
         let missing: Vec<&str> = source_nums
             .iter()
@@ -1417,6 +1457,86 @@ impl QaEngine {
     }
 }
 
+/// Which of `.` and `,` a locale uses as its decimal separator.
+///
+/// The old normalization deleted both, so `1.5` and `15` normalized to the same
+/// string and a translator could drop a decimal point without QA noticing. The
+/// separators are locale-dependent, so the rule needs the locale; where it does
+/// not have one, [`NumberConvention::DigitsOnly`] preserves the old, lenient
+/// behaviour rather than picking a convention at random.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NumberConvention {
+    /// `1,234.5` — `.` decimal, `,` grouping.
+    DotDecimal,
+    /// `1.234,5` — `,` decimal, `.` grouping.
+    CommaDecimal,
+    /// The locale did not settle the question: compare digits only.
+    DigitsOnly,
+}
+
+/// Primary language subtags that write the decimal separator as `,`. Anything
+/// not listed and not in [`DOT_DECIMAL_LANGUAGES`] is a refusal, not a default.
+const COMMA_DECIMAL_LANGUAGES: &[&str] = &[
+    "af", "az", "be", "bg", "bs", "ca", "cs", "da", "de", "el", "es", "et", "eu", "fi", "fr", "gl",
+    "hr", "hu", "hy", "id", "is", "it", "ka", "kk", "lt", "lv", "mk", "mn", "nb", "nl", "nn", "no",
+    "pl", "pt", "ro", "ru", "sk", "sl", "sq", "sr", "sv", "tr", "uk", "vi",
+];
+
+/// Primary language subtags that write the decimal separator as `.`.
+const DOT_DECIMAL_LANGUAGES: &[&str] = &[
+    "bn", "en", "ga", "he", "hi", "iw", "ja", "km", "ko", "ms", "my", "si", "sw", "ta", "te", "th",
+    "ur", "zh",
+];
+
+impl NumberConvention {
+    /// `None` when the locale is absent or not one this table can answer for —
+    /// the caller must then refuse to decide rather than assume.
+    fn for_locale(locale: Option<&str>) -> Option<Self> {
+        let locale = locale?.trim();
+        let primary = locale
+            .split(['-', '_'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if primary.is_empty() {
+            return None;
+        }
+        if DOT_DECIMAL_LANGUAGES.contains(&primary.as_str()) {
+            Some(Self::DotDecimal)
+        } else if COMMA_DECIMAL_LANGUAGES.contains(&primary.as_str()) {
+            Some(Self::CommaDecimal)
+        } else {
+            None
+        }
+    }
+
+    /// A locale-independent spelling of one number as the number pattern found
+    /// it: at most one `.` or `,` group, so the separator's role is the only
+    /// question. Grouping separators vanish; a decimal separator becomes `.`
+    /// with insignificant trailing zeros removed, so `1.50` and `1.5` agree.
+    fn canonical(self, raw: &str) -> String {
+        let decimal = match self {
+            Self::DotDecimal => '.',
+            Self::CommaDecimal => ',',
+            Self::DigitsOnly => return raw.replace([',', '.'], ""),
+        };
+
+        match raw.split_once(decimal) {
+            None => raw.replace([',', '.'], ""),
+            Some((integer, fraction)) => {
+                let integer = integer.replace([',', '.'], "");
+                let fraction = fraction.replace([',', '.'], "");
+                let fraction = fraction.trim_end_matches('0');
+                if fraction.is_empty() {
+                    integer
+                } else {
+                    format!("{integer}.{fraction}")
+                }
+            }
+        }
+    }
+}
+
 /// The first character that is neither whitespace nor inside a tag, together
 /// with the byte span of the **grapheme cluster** it opens, in the original
 /// string.
@@ -1790,6 +1910,97 @@ mod tests {
         assert!(has_rule(
             &engine.check_segment(&doubled),
             "leading_trailing_spaces"
+        ));
+    }
+
+    fn number_profile() -> QaProfile {
+        QaProfile {
+            name: "Numbers".to_string(),
+            rules: vec![QaRule {
+                id: "number_mismatch".to_string(),
+                name: "Number Mismatch".to_string(),
+                category: QaCategory::Formatting,
+                severity: QaSeverity::Warning,
+                enabled: true,
+                settings: Default::default(),
+            }],
+            auto_check: true,
+            block_on_error: true,
+            block_on_warning: false,
+        }
+    }
+
+    fn number_finding(source_locale: &str, target_locale: &str, source: &str, target: &str) -> bool {
+        let engine = QaEngine::new(number_profile()).with_locales(source_locale, target_locale);
+        has_rule(
+            &engine.check_segment(&make_segment_with_target(source, target)),
+            "number_mismatch",
+        )
+    }
+
+    #[test]
+    fn number_mismatch_reads_the_separator_roles_from_the_locale() {
+        // English target: `.` is the decimal point, `,` groups.
+        assert!(
+            number_finding("en", "en", "It costs 1.5 units", "It costs 15 units"),
+            "1.5 rendered as 15 is a dropped decimal point, not a formatting variant"
+        );
+        assert!(!number_finding(
+            "en",
+            "en",
+            "It costs 1,000 units",
+            "It costs 1000 units"
+        ));
+
+        // German target: the roles invert, and the same pair is correct.
+        assert!(!number_finding(
+            "en",
+            "de",
+            "It costs 1.5 units",
+            "Es kostet 1,5 Einheiten"
+        ));
+        assert!(!number_finding(
+            "en",
+            "de",
+            "It costs 1,000 units",
+            "Es kostet 1.000 Einheiten"
+        ));
+        assert!(number_finding(
+            "en",
+            "de",
+            "It costs 1.5 units",
+            "Es kostet 15 Einheiten"
+        ));
+
+        // Full locale tags and case resolve the same way as bare subtags.
+        assert!(number_finding(
+            "en-US",
+            "EN_GB",
+            "It costs 1.5 units",
+            "It costs 15 units"
+        ));
+    }
+
+    #[test]
+    fn number_mismatch_refuses_to_guess_without_a_usable_locale() {
+        // No locales at all, and a locale outside the table: both refuse, and a
+        // refusal means the lenient digits-only comparison, never a claimed
+        // mismatch the rule cannot prove.
+        let no_locale = QaEngine::new(number_profile());
+        assert!(!has_rule(
+            &no_locale.check_segment(&make_segment_with_target("1.5", "15")),
+            "number_mismatch"
+        ));
+        assert!(!number_finding("en", "und", "1.5", "15"));
+
+        // Refusal is not blindness: a number that is simply absent still counts.
+        assert!(!has_rule(
+            &no_locale.check_segment(&make_segment_with_target("5 items", "5つ")),
+            "number_mismatch"
+        ));
+        assert!(has_rule(
+            &no_locale.check_segment(&make_segment_with_target("5 items", "アイテム")),
+            "number_mismatch"
         ));
     }
 

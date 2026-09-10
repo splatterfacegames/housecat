@@ -304,6 +304,44 @@ fn assert_spans_slice(db: &Database, segment_id: &Uuid, result: &QaResult) {
     }
 }
 
+/// The locale the service resolves must actually reach the locale-sensitive
+/// rules; otherwise `number_mismatch` is still guessing.
+#[test]
+fn project_locales_reach_the_number_rule() {
+    let cases = [
+        ("en", "en", "1.5", "15", true),
+        ("en", "en", "1,000", "1000", false),
+        ("en", "de", "1.5", "1,5", false),
+        ("en", "de", "1,000", "1.000", false),
+        ("en", "de", "1.5", "15", true),
+    ];
+
+    for (source_locale, target_locale, source, target, expect_finding) in cases {
+        let db = Database::in_memory().expect("database");
+        create_project(
+            &db,
+            PROJECT_ID,
+            source_locale,
+            target_locale,
+            profile(vec![rule("number_mismatch", QaSeverity::Warning, true)]),
+            Vec::new(),
+        );
+        create_file(&db, FILE_ID, PROJECT_ID);
+        create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, source, target);
+
+        let result = run_segment_qa(&db, &SEGMENT_ID, None).expect("QA succeeds");
+        assert_eq!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "number_mismatch"),
+            expect_finding,
+            "{source_locale}->{target_locale}: {source:?} vs {target:?}: {:?}",
+            result.issues
+        );
+    }
+}
+
 #[test]
 fn selected_scope_ignores_unselected_contradictory_glossary() {
     let db = basic_fixture(terminology_profile());

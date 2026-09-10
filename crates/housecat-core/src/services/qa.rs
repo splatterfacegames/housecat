@@ -267,7 +267,10 @@ fn run_prepared_segment(mut prepared: PreparedQa) -> Result<QaResult, QaServiceE
         .segments
         .pop()
         .ok_or_else(|| corrupt("QA preparation", "segment input is missing".to_owned()))?;
-    let engine = QaEngine::new(prepared.profile);
+    // The locale-sensitive rules get the locales the service already resolved,
+    // rather than guessing whether `,` is a decimal point.
+    let engine = QaEngine::new(prepared.profile)
+        .with_locales(&prepared.source_locale, &prepared.target_locale);
     match prepared.snapshot.as_ref() {
         Some(snapshot) => {
             let context = QaTerminologyContext {
@@ -282,7 +285,8 @@ fn run_prepared_segment(mut prepared: PreparedQa) -> Result<QaResult, QaServiceE
 }
 
 fn run_prepared_project(prepared: PreparedQa) -> Result<BatchQaResult, QaServiceError> {
-    let engine = QaEngine::new(prepared.profile);
+    let engine = QaEngine::new(prepared.profile)
+        .with_locales(&prepared.source_locale, &prepared.target_locale);
     match prepared.snapshot.as_ref() {
         Some(snapshot) => {
             let context = QaTerminologyContext {
