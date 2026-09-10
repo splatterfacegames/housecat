@@ -1002,3 +1002,56 @@ integrated at `bd0fa29`) and `target-review-sdl-ab2df77` caches plus one
 incremental dir, both pure Cargo build output carrying `CACHEDIR.TAG` — 87 GB
 free. That permits two concurrent worker targets, not three, which is why
 L03-04 is held.
+
+## L05-03 integrated 2026-09-10 at `3c2f5e9`
+
+The three disagreeing terminology matchers are now one. Reviewed against the
+packet on the diff `c46e783..03e6a1a` and verified independently of the
+worker's report: no `matches_in`, `check_forbidden`,
+`find_unicode_bounded_match` or `find_matching_entries` implementation
+survives, `src/lib/glossaryMatching.ts` is gone, and `core/terminology.rs`,
+`services/qa/qa_tests.rs` and the 18-case golden fixture are byte-unchanged —
+the accepted recognizer and QA's behaviour were not disturbed while their
+callers changed around them.
+
+Cross-adapter agreement is asserted on whole serialized results rather than
+counts, on both an en->fr and a ja->en fixture. A source synonym now activates
+its entry through all four paths, which the legacy matcher never did. `猫`
+matches inside `猫です` and not inside `黒猫` everywhere. Byte spans convert to
+UTF-16 once, at the IPC boundary, returning null on a non-scalar boundary.
+
+Full suite on the integrated commit: **1162 Rust tests, 843 frontend tests,
+`tsc --noEmit` clean, 0 failures.**
+
+Four deviations accepted, each reported by the worker rather than hidden: the
+`rg toLowerCase` invariant is not literally satisfied (remaining hits are
+error messages, diff/fuzzy helpers and a typed-prefix filter — none recognizes
+terms; the invariant was a badly-worded proxy and reporting it beat contorting
+the code); the browser mock now returns an empty recognition rather than
+matching in JS, a deliberate behaviour loss in mock mode chosen over
+reintroducing the very implementation this slice deleted; the empty string
+left the agreement corpus because MCP's own argument validation rejects it
+first; and four legacy tests were deleted with their matcher, including one
+that asserted `猫` does not match `猫です` and is now positively wrong.
+
+Packet corrections: QA has 20 service tests, not 22. MCP `EXPECTED` stays 49 —
+the tool kept its name. New debt: `models::mt::GlossaryHint` is a dead
+duplicate of the live `mt::provider::GlossaryHint`.
+
+**L03-04 dispatched at `3c2f5e9`**, deliberately after this integration
+because L05-03 rewrote `services/qa.rs`. Worktree `c1-l03`, target
+`B:\housecat\target-c1-l03`. L04-05 still running.
+
+## Confirmed defect routed to Wave C2 / L06
+
+An XLIFF exported from the database declares no language pair.
+`parsed_file_with_preserved_metadata` restores source/target language only for
+SdlXliff; every other format gets `(None, None)`, and neither export call site
+passes the project's languages although `projects.source_lang`/`target_lang`
+hold them. The writer emits `source-language` only `if let Some`, so the
+attribute is simply absent. XLIFF 1.2 makes it required on `<file>`, so the
+deliverable is schema-invalid and a client's tool may refuse it.
+
+Witnessed by `crates/housecat-core/tests/c2_export_identity.rs`, which asserts
+today's broken behaviour on purpose so the suite stays green while the defect
+cannot be forgotten; each test carries the instruction to flip it when fixed.
