@@ -13,6 +13,112 @@ use super::{
     SOURCE_LANGUAGE_KEY, TARGET_LANGUAGE_KEY,
 };
 
+/// The XLIFF 1.2 inline elements the reader reconstructs into segment text
+/// and the writer must therefore emit back as markup rather than as escaped
+/// text. Any other `<` in a segment is content and is escaped.
+const INLINE_ELEMENTS: [&str; 9] = ["g", "x", "bx", "ex", "bpt", "ept", "ph", "it", "mrk"];
+
+fn is_inline_element(name: &str) -> bool {
+    INLINE_ELEMENTS.contains(&name)
+}
+
+/// Append a start/empty/end tag for an inline element, with **escaped**
+/// attribute values.
+///
+/// The reader used to re-emit attribute values exactly as it decoded them, so
+/// a value containing `"` or `&` produced a segment string that is not
+/// well-formed XML — and the writer then either escaped the whole tag into
+/// visible text or emitted the malformed attribute.
+fn push_inline_tag(out: &mut String, element: &BytesStart, self_closing: bool) {
+    out.push('<');
+    out.push_str(&String::from_utf8_lossy(element.name().as_ref()));
+    for attr in element.attributes().flatten() {
+        let value = attr
+            .unescape_value()
+            .map(|value| value.into_owned())
+            .unwrap_or_else(|_| String::from_utf8_lossy(&attr.value).to_string());
+        out.push(' ');
+        out.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+        out.push_str("=\"");
+        out.push_str(&quick_xml::escape::escape(&value));
+        out.push('"');
+    }
+    if self_closing {
+        out.push_str("/>");
+    } else {
+        out.push('>');
+    }
+}
+
+/// Length of the inline tag starting at `text[0] == '<'`, or `None` if what
+/// starts there is not one of [`INLINE_ELEMENTS`].
+fn inline_tag_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = 1;
+    if bytes.get(index) == Some(&b'/') {
+        index += 1;
+    }
+    let name_start = index;
+    while bytes
+        .get(index)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+    {
+        index += 1;
+    }
+    if !is_inline_element(&text[name_start..index]) {
+        return None;
+    }
+    // The name must end the tag or be followed by a separator, so `<gone>` is
+    // not mistaken for a `<g>`.
+    match bytes.get(index) {
+        Some(b'>') | Some(b'/') => {}
+        Some(byte) if byte.is_ascii_whitespace() => {}
+        _ => return None,
+    }
+    let mut quote: Option<u8> = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(index + 1),
+            None => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Serialize a segment string for writing: inline markup stays markup,
+/// everything else is escaped content.
+///
+/// The writer previously handed the whole string to `BytesText::new`, which
+/// escapes it, so a reconstructed `<g id="1">` came back out of a round trip
+/// as the visible text `&lt;g id="1"&gt;` — markup turned into words in the
+/// client's deliverable. Escaping only the content keeps `parse → write →
+/// parse` stable in both directions.
+pub(crate) fn serialize_inline_fragment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(offset) = rest.find('<') {
+        out.push_str(&quick_xml::escape::escape(&rest[..offset]));
+        let tail = &rest[offset..];
+        match inline_tag_len(tail) {
+            Some(length) => {
+                out.push_str(&tail[..length]);
+                rest = &tail[length..];
+            }
+            None => {
+                out.push_str("&lt;");
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(&quick_xml::escape::escape(rest));
+    out
+}
+
 /// Record the language pair a document declared into the file-level property
 /// map, so the import adapters persist it and the database projection can
 /// hand it back to the writer. XLIFF 1.2 requires `source-language` on
@@ -138,17 +244,7 @@ impl XliffParser {
                         // Handle inline tags
                         b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" | b"mrk"
                             if self.preserve_tags && (in_source || in_target) => {
-                                // Reconstruct tag
-                                current_text.push('<');
-                                current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
-                                for attr in e.attributes().flatten() {
-                                    current_text.push(' ');
-                                    current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
-                                    current_text.push_str("=\"");
-                                    current_text.push_str(&String::from_utf8_lossy(&attr.value));
-                                    current_text.push('"');
-                                }
-                                current_text.push('>');
+                                push_inline_tag(&mut current_text, e, false);
                             }
                         _ => {}
                     }
@@ -202,22 +298,14 @@ impl XliffParser {
                 }
                 Ok(Event::Empty(ref e)) => {
                     // Self-closing tags like <x/>
-                    if self.preserve_tags && (in_source || in_target) {
-                        match e.name().as_ref() {
-                            b"x" | b"bx" | b"ex" | b"ph" => {
-                                current_text.push('<');
-                                current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
-                                for attr in e.attributes().flatten() {
-                                    current_text.push(' ');
-                                    current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
-                                    current_text.push_str("=\"");
-                                    current_text.push_str(&String::from_utf8_lossy(&attr.value));
-                                    current_text.push('"');
-                                }
-                                current_text.push_str("/>");
-                            }
-                            _ => {}
-                        }
+                    // `<it/>`, `<g/>` and `<mrk/>` were dropped here entirely:
+                    // only four of the nine inline elements had an arm, so a
+                    // self-closing isolated tag vanished from the segment.
+                    if self.preserve_tags
+                        && (in_source || in_target)
+                        && is_inline_element(&String::from_utf8_lossy(e.name().as_ref()))
+                    {
+                        push_inline_tag(&mut current_text, e, true);
                     }
                 }
                 Ok(Event::Eof) => break,
@@ -440,7 +528,9 @@ impl BilingualParser for XliffParser {
             // Source
             writer.write_event(Event::Start(BytesStart::new("source")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::Text(BytesText::new(&seg.source)))
+            writer.write_event(Event::Text(BytesText::from_escaped(
+                serialize_inline_fragment(&seg.source),
+            )))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
             writer.write_event(Event::End(BytesEnd::new("source")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
@@ -452,7 +542,9 @@ impl BilingualParser for XliffParser {
             }
             writer.write_event(Event::Start(target_start))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::Text(BytesText::new(&seg.target)))
+            writer.write_event(Event::Text(BytesText::from_escaped(
+                serialize_inline_fragment(&seg.target),
+            )))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
             writer.write_event(Event::End(BytesEnd::new("target")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
@@ -502,6 +594,100 @@ mod tests {
     </body>
   </file>
 </xliff>"#;
+
+    /// Every inline element the reader claims to support, in both container
+    /// forms, plus an attribute value carrying the two characters that made
+    /// the old reconstruction malformed.
+    const XLIFF_12_INLINE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="ja" datatype="plaintext" original="inline.txt">
+    <body>
+      <trans-unit id="1">
+        <source>A <g id="1">bold</g> and <bpt id="2">[b]</bpt>paired<ept id="2">[/b]</ept> and <ph id="3">&amp;nbsp;</ph> and <x id="4"/> and <mrk mtype="protected">kept</mrk> and <it id="5" pos="open">[i]</it></source>
+        <target>Z <g id="1">太字</g> と <bpt id="2">[b]</bpt>対<ept id="2">[/b]</ept> と <ph id="3">&amp;nbsp;</ph> と <x id="4"/> と <mrk mtype="protected">kept</mrk> と <it id="5" pos="open">[i]</it></target>
+      </trans-unit>
+      <trans-unit id="2">
+        <source>Ampersand &amp; angle &lt; in content, and <ph id="6" ctype="x-a&quot;b&amp;c">code</ph></source>
+        <target>AT&amp;T &lt; 1, and <ph id="6" ctype="x-a&quot;b&amp;c">code</ph></target>
+      </trans-unit>
+      <trans-unit id="3">
+        <source>Isolated <g id="7"/> and <mrk id="8"/> and <it id="9" pos="close"/></source>
+        <target>孤立 <g id="7"/> と <mrk id="8"/> と <it id="9" pos="close"/></target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>"#;
+
+    fn write_to_string(file: &ParsedFile) -> String {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.xlf");
+        XliffParser::new().write_file(&path, file).expect("the export writes");
+        std::fs::read_to_string(&path).unwrap()
+    }
+
+    /// The invariant of item 2: markup stays markup, and a second trip
+    /// changes nothing.
+    #[test]
+    fn inline_codes_survive_a_round_trip_as_markup() {
+        let parser = XliffParser::new();
+        let first = parser.parse_bytes(XLIFF_12_INLINE.as_bytes()).unwrap();
+        let written = write_to_string(&first);
+
+        assert!(
+            written.contains(r#"<g id="1">bold</g>"#),
+            "inline markup must not be escaped into visible text:\n{written}",
+        );
+        assert!(
+            !written.contains("&lt;g id"),
+            "the deliverable still shows escaped markup:\n{written}",
+        );
+        assert!(written.contains(r#"<x id="4"/>"#), "{written}");
+        assert!(written.contains(r#"<mrk mtype="protected">kept</mrk>"#), "{written}");
+        assert!(written.contains(r#"<it id="5" pos="open">[i]</it>"#), "{written}");
+        // Self-closing `<g/>`, `<mrk/>` and `<it/>` used to be dropped.
+        assert!(written.contains(r#"<g id="7"/>"#), "{written}");
+        assert!(written.contains(r#"<mrk id="8"/>"#), "{written}");
+        assert!(written.contains(r#"<it id="9" pos="close"/>"#), "{written}");
+
+        let second = parser.parse_bytes(written.as_bytes()).unwrap();
+        assert_eq!(second.segments.len(), first.segments.len());
+        for (before, after) in first.segments.iter().zip(&second.segments) {
+            assert_eq!(after.source, before.source, "source drifted");
+            assert_eq!(after.target, before.target, "target drifted");
+        }
+        // And a third pass is byte-identical to the second: stable, not merely
+        // convergent.
+        assert_eq!(write_to_string(&second), written);
+    }
+
+    /// An attribute value containing `"` and `&` used to be re-emitted raw,
+    /// producing a segment string that is not well-formed XML at all.
+    #[test]
+    fn inline_attribute_values_are_escaped_on_the_way_out() {
+        let parser = XliffParser::new();
+        let parsed = parser.parse_bytes(XLIFF_12_INLINE.as_bytes()).unwrap();
+        let segment = &parsed.segments[1];
+        assert!(
+            segment.source.contains(r#"ctype="x-a&quot;b&amp;c""#),
+            "the reconstruction must escape the value: {}",
+            segment.source,
+        );
+        let written = write_to_string(&parsed);
+        assert!(written.contains(r#"ctype="x-a&quot;b&amp;c""#), "{written}");
+        // Content characters stay content: `AT&T` is escaped, not markup.
+        assert!(written.contains("AT&amp;T &lt; 1"), "{written}");
+        let again = parser.parse_bytes(written.as_bytes()).unwrap();
+        assert_eq!(again.segments[1].target, parsed.segments[1].target);
+    }
+
+    /// A `<` that does not open a known inline element is content.
+    #[test]
+    fn unknown_markup_in_a_segment_is_escaped_as_content() {
+        assert_eq!(serialize_inline_fragment("a < b"), "a &lt; b");
+        assert_eq!(serialize_inline_fragment("<b>bold</b>"), "&lt;b&gt;bold&lt;/b&gt;");
+        assert_eq!(serialize_inline_fragment("<gone>"), "&lt;gone&gt;");
+        assert_eq!(serialize_inline_fragment(r#"<g id="1">x</g>"#), r#"<g id="1">x</g>"#);
+    }
 
     #[test]
     fn test_parse_xliff_12() {
