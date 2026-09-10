@@ -145,21 +145,26 @@ pub(crate) fn import_file_inner(
         metadata: parsed.metadata.properties.clone(),
     };
 
-    // Save project file, replacing any earlier import of the same path
+    // An earlier import of the same relative path is a *reimport*, not a
+    // replacement. This loop used to delete the file's segments and its row,
+    // which is the same destruction `reimport_file` performed and the reason
+    // a translator lost work by dragging an updated file in again rather than
+    // pressing reimport. It reconciles now, through the same service.
     let project_repo = ProjectRepository::new(db);
-    let segment_repo = SegmentRepository::new(db);
-    for existing in project_repo
+    if let Some(existing) = project_repo
         .list_files(&project_uuid)
         .map_err(|e| e.to_string())?
-        .iter()
-        .filter(|f| f.relative_path == project_file.relative_path)
+        .into_iter()
+        .find(|f| f.relative_path == project_file.relative_path)
     {
-        segment_repo
-            .delete_segments_by_file(&existing.id)
-            .map_err(|e| e.to_string())?;
-        project_repo
-            .delete_file(&existing.id)
-            .map_err(|e| e.to_string())?;
+        if existing.format != format {
+            return Err(format!(
+                "format_changed: {} was imported as {:?} and this file parses as {:?}; \
+                 remove the file from the project before importing a different format",
+                existing.filename, existing.format, format
+            ));
+        }
+        return reimport_file_inner(db, &existing.id.to_string());
     }
     project_repo
         .add_file(&project_file)
@@ -174,7 +179,7 @@ pub(crate) fn import_file_inner(
         .collect();
 
     // Save segments
-    segment_repo
+    SegmentRepository::new(db)
         .bulk_insert_segments(&segments)
         .map_err(|e| e.to_string())?;
 

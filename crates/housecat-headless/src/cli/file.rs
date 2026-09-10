@@ -46,6 +46,17 @@ enum FileCommand {
         /// Output path; replaced atomically, untouched on any failure
         output_path: String,
     },
+    /// Reimport a file from disk, reconciling it against the stored
+    /// segments instead of replacing them.
+    ///
+    /// Unchanged units keep their identity, target presence pair, status,
+    /// notes, lock, speaker, phase and revision history; a unit whose source
+    /// changed keeps its translation and is flagged for review; a removed
+    /// unit that carried work is retained in the operation ledger. The whole
+    /// thing is one transaction and one ledger operation.
+    Reimport {
+        file_id: String,
+    },
     /// Import a TMX file into a translation memory
     ImportTmx {
         tm_id: String,
@@ -153,6 +164,30 @@ pub(crate) fn export_preserved(
             file_id,
             destination: output_path,
             expected_revisions: &[],
+        },
+    )
+    .map_err(|error| format!("{}: {error}", error.code()))
+}
+
+/// Reconcile one project file against the source on disk.
+///
+/// The body the CLI subcommand and the MCP tool both run, and the same
+/// `services::reconcile::reconcile_file` the desktop `reimport_file` command
+/// calls: there is one reimport in the product, not three.
+pub(crate) fn reconcile(
+    db: &Database,
+    file_id: Uuid,
+    actor: &str,
+) -> Result<housecat_core::services::reconcile::ReconcileReceipt, String> {
+    use housecat_core::models::{ActorId, OperationId};
+    use housecat_core::services::reconcile::{reconcile_file, ReconcileRequest};
+
+    reconcile_file(
+        db,
+        &ReconcileRequest {
+            file_id,
+            actor_id: ActorId(actor.to_string()),
+            operation_id: OperationId(Uuid::new_v4()),
         },
     )
     .map_err(|error| format!("{}: {error}", error.code()))
@@ -294,6 +329,12 @@ impl FileArgs {
                 let path = PathBuf::from(output_path);
                 let receipt = export_preserved(&rt.db, file_uuid, &path)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            }
+            FileCommand::Reimport { file_id } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let receipt = reconcile(&rt.db, file_uuid, "cli:reimport")
+                    .map_err(|error| anyhow::anyhow!("{}", error))?;
                 println!("{}", serde_json::to_string_pretty(&receipt)?);
             }
             FileCommand::ImportTmx { tm_id, file_path } => {

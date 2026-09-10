@@ -467,6 +467,49 @@ fn every_adapter_reaches_the_shared_bilingual_import() {
     );
 }
 
+/// Gate 7d — every adapter reaches the one reconciliation service (L02-11).
+///
+/// Reimport was desktop-only and destructive: it deleted every segment in the
+/// file and inserted freshly minted ones, taking targets, presence, notes,
+/// locks, statuses, speakers, phases and — through the `segment_revisions`
+/// cascade — the whole version history with them. Neither headless surface
+/// could reimport at all. There is one service now, and all three front ends
+/// must reach it.
+#[test]
+fn every_adapter_reaches_the_shared_reconciliation_service() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let adapters = [
+        "src-tauri/src/commands/file.rs",
+        "crates/housecat-headless/src/cli/file.rs",
+        "crates/housecat-headless/src/mcp/server.rs",
+    ];
+    for adapter in adapters {
+        let source = std::fs::read_to_string(repo.join(adapter))
+            .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        assert!(
+            source.contains("services::reconcile"),
+            "{adapter} does not reach services::reconcile; an adapter that cannot name the \
+             service has a copy of it",
+        );
+    }
+
+    // The desktop shell is where the destructive copy lived. It must not
+    // delete a file's segments any more: reconciliation updates rows in
+    // place, which is the only reason a surviving segment keeps its history.
+    let desktop = std::fs::read_to_string(repo.join("src-tauri/src/commands/file.rs"))
+        .expect("the desktop file commands are readable");
+    assert!(
+        !desktop.contains("delete_segments_by_file"),
+        "the desktop shell still deletes a file's segments; reimport belongs to the service",
+    );
+    // And the message that named reconciliation as a path which does not
+    // exist must be gone, because it does exist.
+    assert!(
+        !desktop.contains("does not exist yet"),
+        "the DOCX refusal still names reconciliation as nonexistent",
+    );
+}
+
 /// Gate 8 — the presence pair is representable end to end through the model
 /// that every adapter shares. A pair the model refuses cannot reach storage,
 /// and the three legitimate populations all survive it.
