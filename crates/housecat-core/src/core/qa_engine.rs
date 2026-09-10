@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
 use super::terminology::{
@@ -1032,17 +1033,11 @@ impl QaEngine {
 
     fn check_capitalization(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         let tag_pattern_re = TAG_PATTERN.as_ref()?;
-        // Get first non-whitespace, non-tag character
-        let get_first_char = |s: &str| -> Option<char> {
-            let clean = tag_pattern_re.replace_all(s, "");
-            clean.trim().chars().next()
-        };
-
-        let source_first = get_first_char(&segment.source);
-        let target_first = get_first_char(&segment.target);
+        let source_first = first_content_grapheme(&segment.source, tag_pattern_re).map(|it| it.0);
+        let target_first = first_content_grapheme(&segment.target, tag_pattern_re);
 
         match (source_first, target_first) {
-            (Some(s), Some(t)) => {
+            (Some(s), Some((t, target_span))) => {
                 let source_upper = s.is_uppercase();
                 let target_upper = t.is_uppercase();
 
@@ -1059,7 +1054,7 @@ impl QaEngine {
                             "Capitalization mismatch: source starts with '{s}', target with '{t}'"
                         ),
                         source_span: None,
-                        target_span: Some(TextSpan { start: 0, end: 1 }),
+                        target_span: Some(target_span),
                         suggestion: Some(format!("Consider capitalizing '{}'", t.to_uppercase())),
                         auto_fixable: true,
                     })
@@ -1405,6 +1400,39 @@ impl QaEngine {
     }
 }
 
+/// The first character that is neither whitespace nor inside a tag, together
+/// with the byte span of the **grapheme cluster** it opens, in the original
+/// string.
+///
+/// `capitalization` used to emit `TextSpan { start: 0, end: 1 }` unconditionally.
+/// That is wrong three ways at once: it ignores leading whitespace and tags, it
+/// cuts one byte out of a multi-byte scalar (so any Cyrillic, Greek or accented
+/// Latin initial produced a span that panics when sliced), and it stops short of
+/// the combining marks that belong to the same visible letter. Returning the
+/// real cluster fixes all three.
+fn first_content_grapheme(text: &str, tag_pattern: &Regex) -> Option<(char, TextSpan)> {
+    let tags: Vec<(usize, usize)> = tag_pattern
+        .find_iter(text)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+
+    let start = text.char_indices().find_map(|(index, ch)| {
+        let inside_tag = tags.iter().any(|(from, to)| index >= *from && index < *to);
+        (!inside_tag && !ch.is_whitespace()).then_some(index)
+    })?;
+
+    let rest = text.get(start..)?;
+    let cluster = UnicodeSegmentation::graphemes(rest, true).next()?;
+    let ch = cluster.chars().next()?;
+    Some((
+        ch,
+        TextSpan {
+            start,
+            end: start + cluster.len(),
+        },
+    ))
+}
+
 /// Preferred target term by entry id, over the snapshot the recognizer was run
 /// against.
 ///
@@ -1665,6 +1693,40 @@ mod tests {
             "{:?}",
             result.issues
         );
+    }
+
+    fn capitalization_issue(segment: &Segment) -> Option<QaIssue> {
+        let engine = QaEngine::new(QaProfile::default());
+        engine
+            .check_segment(segment)
+            .issues
+            .into_iter()
+            .find(|issue| issue.rule_id == "capitalization")
+    }
+
+    #[test]
+    fn capitalization_span_covers_the_real_initial_grapheme() {
+        // (target, expected slice) — Cyrillic, Greek, accented Latin, a
+        // combining sequence, an astral initial, and the tag/whitespace offset
+        // the fixed `0..1` span also got wrong.
+        let cases = [
+            ("привет мир", "п"),
+            ("γειά σου", "γ"),
+            ("école ouverte", "é"),
+            ("e\u{301}cole ouverte", "e\u{301}"),
+            ("  <b>привет</b> мир", "п"),
+        ];
+
+        for (target, expected) in cases {
+            let segment = make_segment_with_target("Hello world", target);
+            let issue = capitalization_issue(&segment)
+                .unwrap_or_else(|| panic!("expected a capitalization finding for {target:?}"));
+            let span = issue
+                .target_span
+                .unwrap_or_else(|| panic!("expected a target span for {target:?}"));
+            // Slicing is the assertion: a mid-scalar span panics here.
+            assert_eq!(&segment.target[span.start..span.end], expected, "{target:?}");
+        }
     }
 
     #[test]
