@@ -943,3 +943,25 @@ Shared-library PR33 merged as2f7f0aedc6bde6215c0f6db99921a2f8357572f0 after all 
 Subsequent verification: typecheck and the eight independent batch recovery tests passed with the adopted pin. Native build completed; delayed palette Enter activated Terminology, including a repeat retaining selection across1400x900 to1024x720 resize and18.475 seconds. Exact executable hash and artifacts are in native-progress. The warmed Cargo target is now reserved for L06 correction verification.
 
 UniDic trial report b88868d is evidence only; no production dictionary dependency or shared recognizer has been adopted. L05 is completing normalization/span-mapping and offline dependency design before the implementation contract is frozen. No full rival match/exceed certification or master merge is claimed.
+
+## Wave B closed 2026-09-10: the joint gate passes
+
+`crates/housecat-core/tests/b6_joint_gate.rs` (510eda0) is the B6b gate: eight
+end-to-end tests on one commit covering migrate (all nine historical lineages
+open, converge and keep their rows), reopen (idempotent, twice), successor
+archive round trip across all three presence populations, format-2/format-3
+reader separation with an explicit refusal, adapter reach (desktop, CLI and MCP
+each name the same five archive service entries), an injected backup failure
+that publishes nothing and releases its leases, post-archive reopen, and the
+shared `TargetState` model.
+
+Full workspace suite on the integrated commit: 1145 Rust tests, 0 failures.
+Frontend was last green at B6a (835 tests, 386c584) and is unchanged since.
+The desktop adapter's now-unused legacy backup-writer import is removed; the
+legacy readers stay because an older archive must still restore.
+
+`integration/attack-plan` is now eligible to merge to `master` under the rule in
+CLAUDE.md. That merge has not been made — it is a separate decision, and Wave C
+continues on the integration branch.
+
+Wave B is complete: B0-B6 all integrated. Wave C is next.
