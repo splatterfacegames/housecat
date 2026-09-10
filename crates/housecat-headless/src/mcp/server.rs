@@ -771,6 +771,17 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "segmentation_preview",
+            "Show the sentence boundaries a project's segmentation rules would produce for a              text, without changing anything. Use it to check an abbreviation exception before              it rewrites a file",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "text": p_str("The text to segment"),
+                }),
+                &["text"],
+            ),
+        ),
+        Tool::new(
             "qa_check",
             "Run QA checks on a segment or on a whole project",
             schema(
@@ -1196,6 +1207,7 @@ impl HousecatMcp {
             "project_glossary_link" => self.project_glossary_link(params).await,
             "project_glossary_unlink" => self.project_glossary_unlink(params).await,
             "project_glossary_reprioritise" => self.project_glossary_reprioritise(params).await,
+            "segmentation_preview" => self.segmentation_preview(params).await,
             "qa_check" => self.qa_check(params).await,
             "character_list" => self.character_list(params).await,
             "character_get" => self.character_get(params).await,
@@ -1898,6 +1910,25 @@ impl HousecatMcp {
     }
 
     // -- QA ----------------------------------------------------------------
+
+    /// The preview API, reachable by an agent. Reads the project row and
+    /// nothing else; writes nothing at all.
+    async fn segmentation_preview(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::segmentation::preview_for_project;
+
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let text = req_str(params, "text")?;
+        let db = Arc::clone(&self.rt.db);
+        let result =
+            tokio::task::spawn_blocking(move || preview_for_project(&db, project_id, &text))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+        Self::ok(result)
+    }
 
     async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::services::qa;
@@ -2813,6 +2844,8 @@ mod tests {
         "glossary_entries",
         "glossary_match",
         "qa_check",
+        // L09-02: the segmentation engine, reachable at last.
+        "segmentation_preview",
         "character_list",
         "character_get",
         "prompt_list",
@@ -2867,11 +2900,12 @@ mod tests {
     /// four archive tools: 49; L04-05 added `segment_confirm` and
     /// `tm_import_bilingual`: 51; L04-06 added the four project-TM link
     /// operations: 55; L05-04 added the four project-glossary link
-    /// operations: 59; L02-11 added `file_reimport`: 60.
+    /// operations: 59; L02-11 added `file_reimport`: 60; L09-02 added
+    /// `segmentation_preview`: 61.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 60);
-        assert_eq!(EXPECTED.len(), 60);
+        assert_eq!(tools().len(), 61);
+        assert_eq!(EXPECTED.len(), 61);
     }
 
     #[test]
