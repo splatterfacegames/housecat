@@ -49,6 +49,55 @@
 //! what it was, and a project that has asked carries an explicit marker for
 //! the slice that teaches reconciliation the same policy. See the packet
 //! report for L09-02.
+//!
+//! # SRX: refused, not half-implemented
+//!
+//! There is no `parser/srx.rs` and this module does not read
+//! `tests/acceptance/competitive/segmentation/external/loomchild-simple.srx`.
+//! That is a decision, recorded here so nobody has to rediscover it.
+//!
+//! A partial SRX is **worse than none**: a translator who imports their
+//! client's `.srx` believes their client's rules were applied, and an
+//! implementation that silently ignores the rules it cannot express has told
+//! them so falsely. The fixture makes that trap concrete — its documented
+//! oracle is `Mr. Smith arrived.` / `He left.`, and this engine already
+//! produces exactly that, because `Mr` happens to be in
+//! [`default_abbreviations`]. Agreement by coincidence would read as a working
+//! SRX importer.
+//!
+//! SRX's model is an **ordered list of `(beforebreak, afterbreak, break
+//! yes/no)` regex rules evaluated at every position, first match wins**,
+//! cascaded across the language rules a `<maprules>` pattern selects. This
+//! engine is a character scanner with a fixed terminal set, a closer set and a
+//! whole-word abbreviation list. Three constructs in the fixture's own
+//! `Default` language rule defeat it, and each needs a different engine, not a
+//! different configuration:
+//!
+//! 1. **`<rule break="yes"><beforebreak>[\.\?!]+</beforebreak>
+//!    <afterbreak>\s+\p{Lu}</afterbreak></rule>` — an `afterbreak` predicate on
+//!    a *breaking* rule.** The engine's break condition is "terminal, then
+//!    whitespace or end of text"; it has no way to require an uppercase letter
+//!    after the space. `He left. and then he returned.` must stay one segment
+//!    under this rule and becomes two here.
+//! 2. **`<rule break="yes"><afterbreak>\n</afterbreak></rule>` — a break with
+//!    no `beforebreak` at all.** SRX breaks at every newline; the engine
+//!    breaks only on a *blank* line (`paragraph_separator`). `line one\nline
+//!    two` is two segments under this rule and one here.
+//! 3. **`<rule break="no"><beforebreak>\bp\.</beforebreak></rule>` — a
+//!    no-break rule as an arbitrary anchored regex.** The abbreviation list is
+//!    one special case of this shape (`\b<word>\.`) and cannot express the
+//!    general one.
+//!
+//! `<header segmentsubflows="yes">` is a fourth: there is no subflow or
+//! inline-code model anywhere in the parser layer to apply rules inside.
+//!
+//! Expressing any of these means replacing the boundary algorithm, which this
+//! packet's own scope forbids ("do not change existing boundary behaviour")
+//! and which would put the bilingual oracle corpus at risk. So item 4 stops
+//! here. `srx_rule_constructs_this_engine_cannot_express` in the tests reads
+//! the fixture and pins both the constructs and the divergence, so the day
+//! someone builds the rule engine they inherit the evidence rather than the
+//! conclusion.
 
 use std::collections::HashMap;
 use std::path::Path;

@@ -411,3 +411,67 @@ fn paragraph_mode_returns_one_unit_per_paragraph() {
     assert_eq!(previewed.boundaries.len(), 1);
     assert!(!previewed.segment_at_sentences);
 }
+
+// ------------------------------------------------------------------
+// Item 4: SRX, refused with the constructs named
+// ------------------------------------------------------------------
+
+/// The evidence behind the SRX refusal in this module's docs.
+///
+/// It reads the checked-in loomchild fixture, pins the three constructs that
+/// defeat this engine, and demonstrates the resulting divergence on the
+/// fixture's own `Default` rules. It is deliberately an *observation*, not a
+/// wish: nothing here asserts what a future SRX implementation should do.
+///
+/// It also pins the trap. The fixture's documented oracle is
+/// `Mr. Smith arrived.` / `He left.`, and this engine already produces that —
+/// by coincidence, because `Mr` is in the built-in abbreviation list. An SRX
+/// importer that ignored the rules it could not express would pass the
+/// fixture's headline case and be wrong about everything else.
+#[test]
+fn srx_rule_constructs_this_engine_cannot_express() {
+    const FIXTURE: &str = include_str!(
+        "../../../../tests/acceptance/competitive/segmentation/external/loomchild-simple.srx"
+    );
+    // 1. A *breaking* rule with an afterbreak predicate.
+    assert!(FIXTURE.contains(r"<afterbreak>\s+\p{Lu}</afterbreak>"));
+    // 2. A breaking rule with no beforebreak at all.
+    assert!(FIXTURE.contains(r"<afterbreak>\n</afterbreak>"));
+    // 3. A no-break rule as an arbitrary anchored regex.
+    assert!(FIXTURE.contains(r"<beforebreak>\bp\.</beforebreak>"));
+    // 4. Subflows, for which no inline-code model exists.
+    assert!(FIXTURE.contains(r#"segmentsubflows="yes""#));
+
+    let engine = |text: &str| -> Vec<String> {
+        preview(&config_for(&SegmentationSettings::default(), "en"), text)
+            .unwrap()
+            .boundaries
+            .into_iter()
+            .map(|b| b.text)
+            .collect()
+    };
+
+    // The coincidence: the fixture's own oracle already matches, because `Mr`
+    // is a built-in abbreviation and nothing about the SRX document was read.
+    assert_eq!(
+        engine("Mr. Smith arrived. He left."),
+        ["Mr. Smith arrived.", "He left."]
+    );
+
+    // Construct 1. `[\.\?!]+` followed by `\s+\p{Lu}` is the only break the
+    // Default rule allows, so a stop before a lowercase word is not one.
+    assert_eq!(
+        engine("He left. and then he returned."),
+        ["He left.", "and then he returned."],
+        "the engine breaks on terminal+whitespace regardless of what follows; \
+         the fixture's rule requires an uppercase letter"
+    );
+
+    // Construct 2. The Default rule breaks at every newline; this engine
+    // breaks only on a blank line.
+    assert_eq!(
+        engine("line one\nline two"),
+        ["line one\nline two"],
+        "the engine's paragraph separator is a blank line, not a newline"
+    );
+}
