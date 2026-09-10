@@ -138,6 +138,13 @@ mod tests {
                 "chat".to_owned(),
             ))
             .expect("glossary entry");
+        // The selected glossary is the *linked* one now; adoption is what
+        // turns this fixture's settings mirror into links, exactly as the next
+        // open of a pre-L05-04 database does.
+        housecat_core::db::migrations::adopt_settings_glossary_links(
+            &db.get().expect("connection"),
+        )
+        .expect("adopt glossary links");
 
         let result = check_segment(&db, &segment.id, None).expect("adapter QA");
         assert_eq!(result.issues.len(), 1);

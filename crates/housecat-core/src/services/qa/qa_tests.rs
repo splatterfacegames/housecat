@@ -144,6 +144,25 @@ fn create_glossary(db: &Database, id: Uuid, source_locale: &str, target_locale: 
         .expect("create glossary");
 }
 
+/// Turn the `settings.glossary_ids` these fixtures write into
+/// `project_glossary_links` rows, by running the real one-shot adoption step —
+/// the same one every database open runs.
+///
+/// `project_glossary_links` is the authority now. A fixture that writes only
+/// the settings mirror is exactly a project created before L05-04, so adopting
+/// it here is what a real database does on its next open, not a shortcut.
+fn adopt_glossary_links(db: &Database) {
+    let conn = db.get().expect("connection");
+    crate::db::migrations::adopt_settings_glossary_links(&conn).expect("adopt glossary links");
+}
+
+/// Link a glossary at an explicit priority, through the one service that
+/// writes links.
+fn link_glossary_at(db: &Database, project_id: Uuid, glossary_id: Uuid, priority: i32) {
+    crate::services::project_resources::link_glossary(db, &project_id, &glossary_id, Some(priority))
+        .expect("link glossary");
+}
+
 fn create_entry(
     db: &Database,
     id: Uuid,
@@ -166,6 +185,7 @@ fn basic_fixture(qa_profile: QaProfile) -> Database {
     create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "chat");
     create_glossary(&db, GLOSSARY_ID, "en", "fr");
     create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+    adopt_glossary_links(&db);
     db
 }
 
@@ -253,6 +273,7 @@ fn adversarial_stored_content_never_panics_through_either_entry_point() {
     GlossaryRepository::new(&db)
         .update_entry(&entry)
         .expect("update adversarial entry");
+    adopt_glossary_links(&db);
 
     let hostile = [
         ("cat", "\u{202E}قطة\u{202C}"),
@@ -450,6 +471,7 @@ fn two_selected_glossaries_and_more_than_a_thousand_entries_are_loaded() {
     create_glossary(&db, GLOSSARY_ID, "en", "fr");
     create_glossary(&db, second_glossary, "en", "fr");
     create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+    adopt_glossary_links(&db);
 
     let mut conn = db.get().expect("connection");
     let tx = conn.transaction().expect("transaction");
@@ -696,6 +718,23 @@ fn missing_and_incompatible_selected_glossaries_are_errors() {
         vec![missing_id],
     );
     create_file(&db, FILE_ID, PROJECT_ID);
+    // The links are the authority, and the foreign key means a link to a
+    // glossary that does not exist cannot normally be written. This one is
+    // seeded with the key off, because the error it triggers is exactly the
+    // defence against a database where the key was not enforced.
+    {
+        let conn = db.get().expect("connection");
+        conn.execute_batch("PRAGMA foreign_keys = OFF")
+            .expect("relax foreign keys");
+        conn.execute(
+            "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+             VALUES (?1, ?2, 0)",
+            params![PROJECT_ID.to_string(), missing_id.to_string()],
+        )
+        .expect("seed dangling link");
+        conn.execute_batch("PRAGMA foreign_keys = ON")
+            .expect("restore foreign keys");
+    }
     let error = run_project_qa(&db, &PROJECT_ID, None).expect_err("missing glossary must fail");
     assert!(matches!(
         error,
@@ -714,6 +753,7 @@ fn missing_and_incompatible_selected_glossaries_are_errors() {
         );
         create_file(&db, FILE_ID, PROJECT_ID);
         create_glossary(&db, GLOSSARY_ID, source, target);
+        adopt_glossary_links(&db);
         let error =
             run_project_qa(&db, &PROJECT_ID, None).expect_err("incompatible glossary must fail");
         assert!(matches!(
@@ -739,6 +779,7 @@ fn mixed_case_equivalent_full_locales_are_accepted() {
     create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "chat");
     create_glossary(&db, GLOSSARY_ID, "EN-us", "FR-fr");
     create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+    adopt_glossary_links(&db);
 
     let result = run_segment_qa(&db, &SEGMENT_ID, None).expect("canonical locales match");
     assert!(result.issues.is_empty());
@@ -935,6 +976,7 @@ fn identity_database(reverse_entries: bool) -> Database {
     for (id, source, target) in entries {
         create_entry(&db, id, GLOSSARY_ID, source, target);
     }
+    adopt_glossary_links(&db);
     db
 }
 
@@ -971,40 +1013,24 @@ fn snapshot_identity_is_deterministic_and_tracks_scope_and_recognition_content()
         prepare_project_qa(&first_db, &PROJECT_ID, None, || {}).expect("changed content");
     assert_ne!(snapshot_id(&first), snapshot_id(&changed_content));
 
+    // Scope is changed by linking, because the links are the authority.
     let second_glossary = Uuid::from_u128(0x401);
     create_glossary(&first_db, second_glossary, "en-US", "fr-FR");
-    let mut settings: serde_json::Value = first_db
-        .get()
-        .expect("connection")
-        .query_row(
-            "SELECT settings FROM projects WHERE id = ?1",
-            [PROJECT_ID.to_string()],
-            |row| row.get::<_, String>(0),
-        )
-        .map(|raw| serde_json::from_str(&raw).expect("settings JSON"))
-        .expect("settings");
-    settings["glossary_ids"] = serde_json::json!([GLOSSARY_ID, second_glossary]);
-    first_db
-        .get()
-        .expect("connection")
-        .execute(
-            "UPDATE projects SET settings = ?1 WHERE id = ?2",
-            params![settings.to_string(), PROJECT_ID.to_string()],
-        )
-        .expect("change selection");
+    link_glossary_at(&first_db, PROJECT_ID, second_glossary, 1);
     let changed_scope =
         prepare_project_qa(&first_db, &PROJECT_ID, None, || {}).expect("changed scope");
     assert_ne!(snapshot_id(&changed_content), snapshot_id(&changed_scope));
 
-    settings["glossary_ids"] = serde_json::json!([second_glossary, GLOSSARY_ID]);
-    first_db
-        .get()
-        .expect("connection")
-        .execute(
-            "UPDATE projects SET settings = ?1 WHERE id = ?2",
-            params![settings.to_string(), PROJECT_ID.to_string()],
-        )
-        .expect("permute selection");
+    // Reordering the links is not a change of scope. Priority decides which
+    // glossary is presented first when two define the same term; it does not
+    // change which terms QA checks, so it must not invalidate the snapshot.
+    crate::services::project_resources::set_glossary_link_priority(
+        &first_db,
+        &PROJECT_ID,
+        &second_glossary,
+        -1,
+    )
+    .expect("permute selection");
     let permuted_scope =
         prepare_project_qa(&first_db, &PROJECT_ID, None, || {}).expect("permuted scope");
     assert_eq!(snapshot_id(&changed_scope), snapshot_id(&permuted_scope));
@@ -1071,6 +1097,7 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         "placeholder",
         "placeholder-target",
     );
+    adopt_glossary_links(&db);
 
     let (first_read_sender, first_read_receiver) = mpsc::channel();
     let (continue_sender, continue_receiver) = mpsc::channel();
@@ -1091,19 +1118,18 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .expect("configure writer");
     let writer_tx = writer.transaction().expect("writer transaction");
-    let mut settings: serde_json::Value = writer_tx
-        .query_row(
-            "SELECT settings FROM projects WHERE id = ?1",
-            [PROJECT_ID.to_string()],
-            |row| row.get::<_, String>(0),
-        )
-        .map(|raw| serde_json::from_str(&raw).expect("settings JSON"))
-        .expect("settings");
-    settings["glossary_ids"] = serde_json::json!([second_glossary]);
+    // The selection is the links, so the concurrent writer changes those.
     writer_tx
         .execute(
-            "UPDATE projects SET settings = ?1 WHERE id = ?2",
-            params![settings.to_string(), PROJECT_ID.to_string()],
+            "DELETE FROM project_glossary_links WHERE project_id = ?1",
+            [PROJECT_ID.to_string()],
+        )
+        .expect("clear project selection");
+    writer_tx
+        .execute(
+            "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+             VALUES (?1, ?2, 0)",
+            params![PROJECT_ID.to_string(), second_glossary.to_string()],
         )
         .expect("update project selection");
     writer_tx
@@ -1147,4 +1173,100 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         new_result.results[0].issues[0].suggestion.as_deref(),
         Some("nouveau")
     );
+}
+
+// ====================================================================
+// L05-04 item 3: adoption is faithful
+// ====================================================================
+
+/// A pre-existing project — glossaries named only in `settings.glossary_ids`,
+/// no link rows — produces, once adopted, **exactly** the findings a project
+/// whose glossaries were linked outright produces. Asserted on the findings
+/// themselves, not on a count: a rule id, a severity, a span and a suggestion
+/// each have to survive the change of authority.
+#[test]
+fn qa_on_an_adopted_pre_existing_project_finds_exactly_what_a_linked_one_finds() {
+    /// Rule id, severity, source span, target span and suggestion — everything
+    /// a caller renders.
+    type Finding = (
+        String,
+        QaSeverity,
+        Option<(usize, usize)>,
+        Option<(usize, usize)>,
+        Option<String>,
+    );
+
+    fn findings(db: &Database) -> Vec<Finding> {
+        run_project_qa(db, &PROJECT_ID, None)
+            .expect("QA succeeds")
+            .results
+            .into_iter()
+            .flat_map(|result| result.issues)
+            .map(|issue| {
+                (
+                    issue.rule_id,
+                    issue.severity,
+                    issue.source_span.map(|span| (span.start, span.end)),
+                    issue.target_span.map(|span| (span.start, span.end)),
+                    issue.suggestion,
+                )
+            })
+            .collect()
+    }
+
+    /// The same corpus twice: `linked` is a project of the kind this slice
+    /// creates, `adopted` is one of the kind that already exists.
+    fn corpus(link_outright: bool) -> Database {
+        let db = Database::in_memory().expect("database");
+        let second_glossary = Uuid::from_u128(0x402);
+        create_project(
+            &db,
+            PROJECT_ID,
+            "en",
+            "fr",
+            terminology_profile(),
+            // The mirror is written either way; only the links differ.
+            vec![GLOSSARY_ID, second_glossary],
+        );
+        create_file(&db, FILE_ID, PROJECT_ID);
+        create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "chien");
+        create_segment(
+            &db,
+            Uuid::from_u128(0x301),
+            FILE_ID,
+            PROJECT_ID,
+            1,
+            "the dog barks",
+            "le chien aboie",
+        );
+        create_glossary(&db, GLOSSARY_ID, "en", "fr");
+        create_glossary(&db, second_glossary, "en", "fr");
+        create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+        let mut forbidden = create_entry(&db, Uuid::from_u128(0x502), second_glossary, "dog", "chien");
+        forbidden.forbidden_terms = vec!["clebs".to_owned()];
+        GlossaryRepository::new(&db)
+            .update_entry(&forbidden)
+            .expect("update entry");
+        if link_outright {
+            link_glossary_at(&db, PROJECT_ID, GLOSSARY_ID, 0);
+            link_glossary_at(&db, PROJECT_ID, second_glossary, 1);
+        } else {
+            adopt_glossary_links(&db);
+        }
+        db
+    }
+
+    let linked = corpus(true);
+    let adopted = corpus(false);
+
+    let expected = findings(&linked);
+    assert!(
+        expected.iter().any(|finding| finding.0 == "missing_terminology"),
+        "the fixture must actually produce a terminology finding: {expected:?}"
+    );
+    assert_eq!(findings(&adopted), expected);
+
+    // And the second open changes nothing about them.
+    adopt_glossary_links(&adopted);
+    assert_eq!(findings(&adopted), expected);
 }

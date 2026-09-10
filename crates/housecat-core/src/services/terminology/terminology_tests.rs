@@ -33,6 +33,12 @@ fn create_glossary(db: &Database, source_locale: &str, target_locale: &str) {
     GlossaryRepository::new(db)
         .create_glossary(&glossary)
         .expect("create glossary");
+    // `project_glossary_links` is the authority for a project's glossaries.
+    // These fixtures write the `settings.glossary_ids` mirror the way a
+    // project created before L05-04 does, so the real one-shot adoption step
+    // is what turns it into links — exactly as the next database open would.
+    let conn = db.get().expect("connection");
+    crate::db::migrations::adopt_settings_glossary_links(&conn).expect("adopt glossary links");
 }
 
 fn add_entry(db: &Database, id: Uuid, source: &str, target: &str) -> GlossaryEntry {
@@ -214,4 +220,117 @@ fn a_selected_glossary_with_the_wrong_locale_pair_is_refused() {
         error,
         TerminologyServiceError::IncompatibleSelectedGlossary { .. }
     ));
+}
+
+// ====================================================================
+// L05-04 item 3: the links are the scope, and their order is precedence
+// ====================================================================
+
+/// A project whose two glossaries both define `cat`, linked in the given
+/// order. Returns the two glossary ids in the order they were linked.
+fn two_glossary_project(first_target: &str, second_target: &str) -> (Database, Uuid, Uuid) {
+    let db = Database::in_memory().expect("database");
+    let mut project = Project::new(
+        "Two glossaries".to_owned(),
+        LanguageCode::new_unchecked("en"),
+        LanguageCode::new_unchecked("fr"),
+        PathBuf::from("two-glossaries"),
+    );
+    project.id = PROJECT_ID;
+    ProjectRepository::new(&db)
+        .create_project(&project)
+        .expect("create project");
+
+    let mut ids = Vec::new();
+    for (index, target) in [first_target, second_target].into_iter().enumerate() {
+        let mut glossary = Glossary::new(
+            format!("Glossary {index}"),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("fr"),
+        );
+        glossary.id = Uuid::from_u128(0x400 + index as u128);
+        GlossaryRepository::new(&db)
+            .create_glossary(&glossary)
+            .expect("create glossary");
+        let mut entry = GlossaryEntry::new(glossary.id, "cat".to_owned(), target.to_owned());
+        entry.id = Uuid::from_u128(0x500 + index as u128);
+        GlossaryRepository::new(&db)
+            .add_entry(&entry)
+            .expect("add entry");
+        crate::services::project_resources::link_glossary(&db, &PROJECT_ID, &glossary.id, None)
+            .expect("link glossary");
+        ids.push(glossary.id);
+    }
+    (db, ids[0], ids[1])
+}
+
+/// The rule stated in `project_recognition`: both entries are recognized, and
+/// the one from the lower-priority link is presented first — so it is the term
+/// the editor proposes and the hint MT is given.
+#[test]
+fn two_glossaries_defining_the_same_term_resolve_by_link_priority() {
+    let (db, house, client) = two_glossary_project("chat", "matou");
+
+    let recognized =
+        recognize_project_text(&db, &PROJECT_ID, "the cat sleeps", None).expect("recognition");
+    assert_eq!(
+        recognized.entries.len(),
+        2,
+        "priority is precedence, not membership: neither entry is dropped"
+    );
+    assert_eq!(recognized.entries[0].glossary_id, house);
+    assert_eq!(recognized.entries[0].target_term, "chat");
+    assert_eq!(
+        glossary_hints_for_source(&db, &PROJECT_ID, "the cat sleeps").expect("hints")[0].target,
+        "chat"
+    );
+
+    // The client's glossary is moved in front of the house one.
+    crate::services::project_resources::set_glossary_link_priority(&db, &PROJECT_ID, &client, -1)
+        .expect("reprioritise");
+
+    let reordered =
+        recognize_project_text(&db, &PROJECT_ID, "the cat sleeps", None).expect("recognition");
+    assert_eq!(reordered.entries.len(), 2);
+    assert_eq!(reordered.entries[0].glossary_id, client);
+    assert_eq!(reordered.entries[0].target_term, "matou");
+    assert_eq!(
+        glossary_hints_for_source(&db, &PROJECT_ID, "the cat sleeps").expect("hints")[0].target,
+        "matou"
+    );
+}
+
+/// Reordering the links does not change *what* is recognized, so it must not
+/// change the snapshot's identity.
+#[test]
+fn link_priority_is_precedence_and_does_not_change_the_snapshot_identity() {
+    let (db, _house, client) = two_glossary_project("chat", "matou");
+    let before = load_project_terminology(&db, &PROJECT_ID).expect("terminology");
+
+    crate::services::project_resources::set_glossary_link_priority(&db, &PROJECT_ID, &client, -1)
+        .expect("reprioritise");
+
+    let after = load_project_terminology(&db, &PROJECT_ID).expect("terminology");
+    assert_eq!(before.snapshot.id(), after.snapshot.id());
+    assert_ne!(before.glossary_priority, after.glossary_priority);
+}
+
+/// The settings mirror is no longer the scope. A blob that names a glossary
+/// the links do not is ignored; the links win.
+#[test]
+fn the_settings_mirror_is_not_the_scope_when_it_disagrees_with_the_links() {
+    let (db, house, _client) = two_glossary_project("chat", "matou");
+    {
+        let conn = db.get().expect("connection");
+        conn.execute(
+            "DELETE FROM project_glossary_links WHERE project_id = ?1 AND glossary_id <> ?2",
+            rusqlite::params![PROJECT_ID.to_string(), house.to_string()],
+        )
+        .expect("unlink the second glossary behind the service's back");
+    }
+
+    let recognized =
+        recognize_project_text(&db, &PROJECT_ID, "the cat sleeps", None).expect("recognition");
+    assert_eq!(recognized.entries.len(), 1, "the links decide the scope");
+    assert_eq!(recognized.entries[0].glossary_id, house);
 }

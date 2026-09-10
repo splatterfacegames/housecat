@@ -1,6 +1,8 @@
 //! Glossary commands
 
+use housecat_core::db::glossary_repo::ProjectGlossaryLink;
 use housecat_core::db::Database;
+use housecat_core::services::project_resources;
 use housecat_core::services::terminology::{self, SegmentTerminology};
 use tauri::State;
 use uuid::Uuid;
@@ -130,6 +132,101 @@ pub async fn find_matching_terms(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+// =========================================================
+// Which glossaries a project has (L05-04)
+// =========================================================
+
+/// List the glossaries linked to a project, in priority order.
+///
+/// `project_glossary_links` is the authority; `ProjectSettings.glossary_ids`
+/// is a mirror the same service rewrites in the same transaction. The CLI
+/// `glossary links` subcommand and the MCP `project_glossary_links` tool call
+/// exactly this.
+#[tauri::command]
+pub async fn list_project_glossary_links(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    list_project_glossary_links_inner(&state.db, &project_id)
+}
+
+/// Link a glossary to a project. Returns the project's links afterwards.
+#[tauri::command]
+pub async fn link_project_glossary(
+    state: State<'_, AppState>,
+    project_id: String,
+    glossary_id: String,
+    priority: Option<i32>,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    link_project_glossary_inner(&state.db, &project_id, &glossary_id, priority)
+}
+
+/// Unlink a glossary from a project. Returns the project's links afterwards.
+#[tauri::command]
+pub async fn unlink_project_glossary(
+    state: State<'_, AppState>,
+    project_id: String,
+    glossary_id: String,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    unlink_project_glossary_inner(&state.db, &project_id, &glossary_id)
+}
+
+/// Change a link's priority, which is the whole of what a glossary link says.
+#[tauri::command]
+pub async fn reprioritise_project_glossary(
+    state: State<'_, AppState>,
+    project_id: String,
+    glossary_id: String,
+    priority: i32,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    reprioritise_project_glossary_inner(&state.db, &project_id, &glossary_id, priority)
+}
+
+// The command bodies, testable without a Tauri `State`. Each is a wire
+// translation and nothing more: the operation itself lives in
+// `services::project_resources`, which the CLI and MCP call identically.
+
+pub(crate) fn list_project_glossary_links_inner(
+    db: &Database,
+    project_id: &str,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    project_resources::list_glossary_links(db, &project).map_err(|e| e.to_string())
+}
+
+pub(crate) fn link_project_glossary_inner(
+    db: &Database,
+    project_id: &str,
+    glossary_id: &str,
+    priority: Option<i32>,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let glossary = Uuid::parse_str(glossary_id).map_err(|e| e.to_string())?;
+    project_resources::link_glossary(db, &project, &glossary, priority).map_err(|e| e.to_string())
+}
+
+pub(crate) fn unlink_project_glossary_inner(
+    db: &Database,
+    project_id: &str,
+    glossary_id: &str,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let glossary = Uuid::parse_str(glossary_id).map_err(|e| e.to_string())?;
+    project_resources::unlink_glossary(db, &project, &glossary).map_err(|e| e.to_string())
+}
+
+pub(crate) fn reprioritise_project_glossary_inner(
+    db: &Database,
+    project_id: &str,
+    glossary_id: &str,
+    priority: i32,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let glossary = Uuid::parse_str(glossary_id).map_err(|e| e.to_string())?;
+    project_resources::set_glossary_link_priority(db, &project, &glossary, priority)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

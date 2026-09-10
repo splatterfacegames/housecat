@@ -133,6 +133,9 @@ struct StoredProjectQa {
     id: Uuid,
     source_locale: String,
     target_locale: String,
+    /// The project's glossaries, from `project_glossary_links` in priority
+    /// order. The links are the authority; `settings.glossary_ids` is a
+    /// mirror.
     glossary_ids: Vec<Uuid>,
     stored_profile: QaProfile,
     /// `ProjectSettings.voice.enabled`. While it is false, no scope is
@@ -273,6 +276,7 @@ fn prepare_owned(loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
         source_locale,
         target_locale,
         snapshot,
+        glossary_priority: _,
     } = terminology::build_terminology(&selection, loaded.entries)?;
 
     Ok(PreparedQa {
@@ -400,7 +404,13 @@ fn load_project(
     let source_locale = stored_column(row, "source_lang", "project")?;
     let target_locale = stored_column(row, "target_lang", "project")?;
     let settings = stored_column::<String>(row, "settings", "project settings")?;
-    let (glossary_ids, stored_profile, voice_enabled) = parse_settings(&settings)?;
+    let (stored_profile, voice_enabled) = parse_settings(&settings)?;
+    // `project_glossary_links` is the authority for which glossaries a project
+    // has. QA used to read `settings.glossary_ids`, which nothing but the
+    // glossary UI wrote; it is now a mirror the link service maintains, and
+    // the scope of every terminology rule comes from the links, in priority
+    // order, exactly as the editor's recognition does.
+    let glossary_ids = terminology::linked_glossary_ids(conn, &id)?;
     Ok(Some(StoredProjectQa {
         id,
         source_locale,
@@ -411,10 +421,11 @@ fn load_project(
     }))
 }
 
-fn parse_settings(raw: &str) -> Result<(Vec<Uuid>, QaProfile, bool), QaServiceError> {
-    // Glossary selection is parsed by the terminology service, so QA and every
-    // other recognition caller read the same field with the same rules.
-    let glossary_ids = terminology::selected_glossary_ids(raw)?;
+fn parse_settings(raw: &str) -> Result<(QaProfile, bool), QaServiceError> {
+    // The `glossary_ids` mirror is validated by the terminology service, so QA
+    // and every other recognition caller judge a corrupt settings blob by the
+    // same rules. Its *value* is not used: the selection comes from the links.
+    let _mirror = terminology::selected_glossary_ids(raw)?;
     let value: serde_json::Value = serde_json::from_str(raw)
         .map_err(|error| corrupt("project settings", error.to_string()))?;
     let object = value
@@ -436,7 +447,7 @@ fn parse_settings(raw: &str) -> Result<(Vec<Uuid>, QaProfile, bool), QaServiceEr
         .and_then(|voice| voice.get("enabled"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    Ok((glossary_ids, stored_profile, voice_enabled))
+    Ok((stored_profile, voice_enabled))
 }
 
 fn load_segment_identity(
