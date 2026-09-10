@@ -12,6 +12,7 @@ use super::terminology::{
 };
 use crate::models::{
     BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
+    VoiceScope,
 };
 
 /// Immutable glossary and language context for terminology-aware QA checks.
@@ -77,6 +78,10 @@ pub struct QaEngine {
     /// decided without a locale refuse rather than guess while these are `None`.
     source_locale: Option<String>,
     target_locale: Option<String>,
+    /// Voice scope per segment id, when the project has voice enabled.
+    /// `None` means voice is off and batch rules behave exactly as they did
+    /// before the voice model existed.
+    voice_scopes: Option<std::collections::HashMap<Uuid, VoiceScope>>,
 }
 
 impl QaEngine {
@@ -85,7 +90,21 @@ impl QaEngine {
             profile,
             source_locale: None,
             target_locale: None,
+            voice_scopes: None,
         }
+    }
+
+    /// Supply the voice scope of each segment in the batch.
+    ///
+    /// Only call this when `ProjectSettings.voice.enabled` is set. While it is
+    /// not called the batch rules are byte-identical to their pre-voice
+    /// behaviour, which `voice_disabled_groups_exactly_as_before` pins.
+    pub fn with_voice_scopes(
+        mut self,
+        scopes: std::collections::HashMap<Uuid, VoiceScope>,
+    ) -> Self {
+        self.voice_scopes = Some(scopes);
+        self
     }
 
     /// Supply the project's resolved source and target locales.
@@ -380,83 +399,128 @@ impl QaEngine {
                 continue;
             }
 
-            // Presence audit: **presence-gated, and deliberately still
-            // text-filtered**. Only a present target can be a translation
-            // variant at all. A present-empty target is a decision that this
-            // source renders as nothing, and comparing "nothing" against a
-            // rendering as if the two were rival wordings would report a
-            // consistency defect that does not exist — so it stays out of the
-            // variant set, exactly as it did before, but now because it has no
-            // content rather than because emptiness was read as absence.
-            let translations: Vec<&str> = group
-                .iter()
-                .filter(|s| s.target_present && !s.target.trim().is_empty())
-                .map(|s| s.target.trim())
-                .collect();
-
-            if translations.len() < 2 {
-                continue;
-            }
-
-            // Check if translations are inconsistent
-            let first = translations[0];
-            let has_inconsistency = translations.iter().skip(1).any(|t| *t != first);
-
-            if has_inconsistency {
-                // Get unique translation variants for the message
-                let mut unique_translations: Vec<&str> = translations.clone();
-                unique_translations.sort();
-                unique_translations.dedup();
-
-                let variants_preview: Vec<String> = unique_translations
+            // Two characters who legitimately render the same source line
+            // differently are not an inconsistency, so the group is first split
+            // into voices. The rule for "same voice" is not restated here:
+            // `VoiceScope::compare` is the single place in the codebase allowed
+            // to make that judgement, and only its `OutOfScope` verdict — a
+            // different character, or a different named phase of one — parts
+            // two segments. With voice disabled there is one part, containing
+            // everything, and the loop below runs exactly as it always did.
+            for group in self.partition_by_voice(group) {
+                // Presence audit: **presence-gated, and deliberately still
+                // text-filtered**. Only a present target can be a translation
+                // variant at all. A present-empty target is a decision that this
+                // source renders as nothing, and comparing "nothing" against a
+                // rendering as if the two were rival wordings would report a
+                // consistency defect that does not exist — so it stays out of the
+                // variant set, exactly as it did before, but now because it has no
+                // content rather than because emptiness was read as absence.
+                let translations: Vec<&str> = group
                     .iter()
-                    .take(3)
-                    .map(|t| {
-                        let mut chars = t.chars();
-                        let preview: String = chars.by_ref().take(30).collect();
-                        let suffix = if chars.next().is_some() { "..." } else { "" };
-                        format!("\"{preview}{suffix}\"")
-                    })
+                    .filter(|s| s.target_present && !s.target.trim().is_empty())
+                    .map(|s| s.target.trim())
                     .collect();
 
-                let message = format!(
-                    "Inconsistent translation ({} variants): {}{}",
-                    unique_translations.len(),
-                    variants_preview.join(", "),
-                    if unique_translations.len() > 3 {
-                        ", ..."
-                    } else {
-                        ""
-                    }
-                );
+                if translations.len() < 2 {
+                    continue;
+                }
 
-                // Mark all segments in this group with the issue
-                // Presence audit: the same gate as the variant set above, so a
-                // segment is only ever accused of an inconsistency it is part of.
-                for segment in &group {
-                    if segment.target_present && !segment.target.trim().is_empty() {
-                        issues.insert(
-                            segment.id,
-                            QaIssue {
-                                rule_id: rule.id.clone(),
-                                rule_name: rule.name.clone(),
-                                category: rule.category,
-                                severity: rule.severity,
-                                message: message.clone(),
-                                source_span: None,
-                                target_span: None,
-                                suggestion: Some(
-                                    "Review and align translations for consistency".to_string(),
-                                ),
-                                auto_fixable: false,
-                            },
-                        );
+                // Check if translations are inconsistent
+                let first = translations[0];
+                let has_inconsistency = translations.iter().skip(1).any(|t| *t != first);
+
+                if has_inconsistency {
+                    // Get unique translation variants for the message
+                    let mut unique_translations: Vec<&str> = translations.clone();
+                    unique_translations.sort();
+                    unique_translations.dedup();
+
+                    let variants_preview: Vec<String> = unique_translations
+                        .iter()
+                        .take(3)
+                        .map(|t| {
+                            let mut chars = t.chars();
+                            let preview: String = chars.by_ref().take(30).collect();
+                            let suffix = if chars.next().is_some() { "..." } else { "" };
+                            format!("\"{preview}{suffix}\"")
+                        })
+                        .collect();
+
+                    let message = format!(
+                        "Inconsistent translation ({} variants): {}{}",
+                        unique_translations.len(),
+                        variants_preview.join(", "),
+                        if unique_translations.len() > 3 {
+                            ", ..."
+                        } else {
+                            ""
+                        }
+                    );
+
+                    // Mark all segments in this group with the issue
+                    // Presence audit: the same gate as the variant set above, so a
+                    // segment is only ever accused of an inconsistency it is part of.
+                    for segment in &group {
+                        if segment.target_present && !segment.target.trim().is_empty() {
+                            issues.insert(
+                                segment.id,
+                                QaIssue {
+                                    rule_id: rule.id.clone(),
+                                    rule_name: rule.name.clone(),
+                                    category: rule.category,
+                                    severity: rule.severity,
+                                    message: message.clone(),
+                                    source_span: None,
+                                    target_span: None,
+                                    suggestion: Some(
+                                        "Review and align translations for consistency".to_string(),
+                                    ),
+                                    auto_fixable: false,
+                                },
+                            );
+                        }
                     }
                 }
             }
         }
 
         issues
+    }
+
+    /// Split one same-source group into voices.
+    ///
+    /// Two segments stay together unless [`VoiceScope::compare`] calls them
+    /// out of scope in either direction. Bucketing is greedy over the group's
+    /// existing order, which is the batch's segment order, so the result is
+    /// deterministic. A segment whose scope is unknown compares as
+    /// [`VoiceScope::none`], which `compare` reads as "no voice to violate",
+    /// so it never splits anything.
+    fn partition_by_voice<'a>(&self, group: Vec<&'a Segment>) -> Vec<Vec<&'a Segment>> {
+        let Some(scopes) = self.voice_scopes.as_ref() else {
+            return vec![group];
+        };
+
+        let scope_of = |segment: &Segment| -> VoiceScope {
+            scopes.get(&segment.id).cloned().unwrap_or_else(VoiceScope::none)
+        };
+
+        let mut buckets: Vec<Vec<&'a Segment>> = Vec::new();
+        for segment in group {
+            let scope = scope_of(segment);
+            let existing = buckets.iter_mut().find(|bucket| {
+                bucket.first().is_some_and(|first| {
+                    let other = scope_of(first);
+                    !VoiceScope::compare(&scope, &other).demotes_exact()
+                        && !VoiceScope::compare(&other, &scope).demotes_exact()
+                })
+            });
+            match existing {
+                Some(bucket) => bucket.push(segment),
+                None => buckets.push(vec![segment]),
+            }
+        }
+        buckets
     }
 
     /// Check a single rule
@@ -2022,6 +2086,102 @@ mod tests {
         let segment = make_segment_with_target("Hello {name}", "こんにちは");
         let result = engine.check_segment(&segment);
         assert!(result.has_errors());
+    }
+
+    fn voiced(source: &str, target: &str, scope: VoiceScope) -> (Segment, VoiceScope) {
+        (make_segment_with_target(source, target), scope)
+    }
+
+    fn batch_with_voice(cast: Vec<(Segment, VoiceScope)>) -> BatchQaResult {
+        let scopes = cast
+            .iter()
+            .map(|(segment, scope)| (segment.id, scope.clone()))
+            .collect();
+        let segments: Vec<Segment> = cast.into_iter().map(|(segment, _)| segment).collect();
+        QaEngine::new(inconsistency_profile(true))
+            .with_voice_scopes(scopes)
+            .check_batch(&segments)
+    }
+
+    #[test]
+    fn two_voices_saying_the_same_line_differently_are_not_inconsistent() {
+        let batch = batch_with_voice(vec![
+            voiced("I hate it.", "嫌い。", VoiceScope::new("miyako", "p3")),
+            voiced("I hate it.", "きらいです……", VoiceScope::new("kaoru", "p1")),
+        ]);
+        assert!(
+            batch.results.iter().all(|result| result.issues.is_empty()),
+            "{:?}",
+            batch.results
+        );
+
+        // Two named phases of the same character are two voices too.
+        let phases = batch_with_voice(vec![
+            voiced("I hate it.", "嫌い。", VoiceScope::new("miyako", "p1-shy")),
+            voiced(
+                "I hate it.",
+                "だいっきらい！",
+                VoiceScope::new("miyako", "p3-yandere"),
+            ),
+        ]);
+        assert!(phases.results.iter().all(|result| result.issues.is_empty()));
+    }
+
+    #[test]
+    fn one_voice_saying_the_same_line_two_ways_is_still_inconsistent() {
+        let batch = batch_with_voice(vec![
+            voiced("I hate it.", "嫌い。", VoiceScope::new("miyako", "p3")),
+            voiced("I hate it.", "だいっきらい！", VoiceScope::new("miyako", "p3")),
+        ]);
+        assert!(
+            batch.results.iter().all(|result| {
+                result
+                    .issues
+                    .iter()
+                    .any(|issue| issue.rule_id == "inconsistent_translation")
+            }),
+            "{:?}",
+            batch.results
+        );
+
+        // An unattributed segment has no voice to violate, so it never splits a
+        // group — the backward-compatibility guarantee `VoiceScope::compare`
+        // makes for every legacy row.
+        let unattributed = batch_with_voice(vec![
+            voiced("I hate it.", "嫌い。", VoiceScope::none()),
+            voiced("I hate it.", "だいっきらい！", VoiceScope::new("miyako", "p3")),
+        ]);
+        assert!(unattributed.results.iter().all(|result| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "inconsistent_translation")
+        }));
+    }
+
+    /// The `tm_engine.rs:557` guarantee, for QA: with voice off, the same input
+    /// produces the same issues it produced before the voice model existed.
+    #[test]
+    fn voice_disabled_groups_exactly_as_before() {
+        let engine = QaEngine::new(inconsistency_profile(true));
+        let segments = vec![
+            make_segment_with_target("I hate it.", "嫌い。"),
+            make_segment_with_target("I hate it.", "だいっきらい！"),
+        ];
+
+        let batch = engine.check_batch(&segments);
+        assert!(batch.results.iter().all(|result| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "inconsistent_translation")
+        }));
+
+        // And the message is unchanged, not merely present.
+        assert_eq!(
+            inconsistency_issue(&batch.results[0]).message,
+            "Inconsistent translation (2 variants): \"だいっきらい！\", \"嫌い。\""
+        );
     }
 
     #[test]

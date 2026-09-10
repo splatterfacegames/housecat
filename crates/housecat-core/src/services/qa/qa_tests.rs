@@ -342,6 +342,74 @@ fn project_locales_reach_the_number_rule() {
     }
 }
 
+/// Item 6 through the service, where the scope actually has to be resolved
+/// from `speaker_id`/`phase_id` against the cast.
+#[test]
+fn voice_splits_a_consistency_group_only_while_voice_is_enabled() {
+    for voice_enabled in [false, true] {
+        let db = Database::in_memory().expect("database");
+        let mut project = Project::new(
+            "Voice QA".to_owned(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            PathBuf::from("voice-qa"),
+        );
+        project.id = PROJECT_ID;
+        project.settings.qa_profile =
+            profile(vec![rule("inconsistent_translation", QaSeverity::Warning, true)]);
+        project.settings.glossary_ids = Vec::new();
+        project.settings.voice.enabled = voice_enabled;
+        ProjectRepository::new(&db)
+            .create_project(&project)
+            .expect("create project");
+        create_file(&db, FILE_ID, PROJECT_ID);
+
+        let repo = crate::db::CharacterRepository::new(&db);
+        let mut cast = Vec::new();
+        for (key, name) in [("miyako", "Miyako"), ("kaoru", "Kaoru")] {
+            let mut character = crate::models::Character::new(key.to_owned(), name.to_owned());
+            character.id = Uuid::new_v4();
+            repo.create_character(&character).expect("create character");
+            let phase = crate::models::CharacterPhase::new(
+                character.id,
+                format!("{key}-p1"),
+                "Act 1".to_owned(),
+                0,
+            );
+            repo.create_phase(&phase).expect("create phase");
+            cast.push((character.id, phase.id));
+        }
+
+        for (index, (target, (speaker_id, phase_id))) in
+            ["嫌い。", "だいっきらい！"].iter().zip(cast).enumerate()
+        {
+            let mut segment =
+                Segment::new(FILE_ID, PROJECT_ID, index as u32, "I hate it.".to_owned());
+            segment.id = Uuid::from_u128(0x300 + index as u128);
+            segment.target = (*target).to_owned();
+            segment.target_present = true;
+            segment.speaker_id = Some(speaker_id);
+            segment.phase_id = Some(phase_id);
+            SegmentRepository::new(&db)
+                .create_segment(&segment)
+                .expect("create segment");
+        }
+
+        let batch = run_project_qa(&db, &PROJECT_ID, None).expect("project QA succeeds");
+        let reported = batch.results.iter().any(|result| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "inconsistent_translation")
+        });
+        assert_eq!(
+            reported, !voice_enabled,
+            "voice_enabled={voice_enabled}: {:?}",
+            batch.results
+        );
+    }
+}
+
 #[test]
 fn selected_scope_ignores_unselected_contradictory_glossary() {
     let db = basic_fixture(terminology_profile());
@@ -1065,7 +1133,7 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         .expect("checkpoint after preparation");
     assert_eq!(checkpoint.0, 0, "read transaction remained open");
 
-    let old_result = run_prepared_project(old_prepared).expect("run old snapshot");
+    let old_result = run_prepared_project(old_prepared, None).expect("run old snapshot");
     assert_eq!(
         old_result.results[0].issues[0].suggestion.as_deref(),
         Some("ancien")
@@ -1074,7 +1142,7 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
     let new_prepared = prepare_project_qa(&db, &PROJECT_ID, None, || {}).expect("new snapshot");
     assert_eq!(new_prepared.segments[0].source, "new");
     assert_ne!(old_identity, snapshot_id(&new_prepared));
-    let new_result = run_prepared_project(new_prepared).expect("run new snapshot");
+    let new_result = run_prepared_project(new_prepared, None).expect("run new snapshot");
     assert_eq!(
         new_result.results[0].issues[0].suggestion.as_deref(),
         Some("nouveau")
