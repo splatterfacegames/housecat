@@ -37,6 +37,12 @@ const EXPECTED_TOOLS: &[&str] = &[
     "tm_export_tmx",
     "tm_find_matches",
     "tm_concordance",
+    // L04-06: `project_tm_links` is the authority for which memories a
+    // project has, so linking one is an operation every adapter can reach.
+    "project_tm_links",
+    "project_tm_link",
+    "project_tm_unlink",
+    "project_tm_relink",
     "glossary_list",
     "glossary_entries",
     "glossary_match",
