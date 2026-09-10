@@ -101,6 +101,27 @@ pub(crate) fn update_segment_target_inner(
         .map_err(|e| e.to_string())
 }
 
+/// What a desktop confirm did, on the wire.
+///
+/// A stale revision is a *conflict*, not a failure: the editor keeps the
+/// translator's draft and says the row moved, exactly as it does for an edit
+/// (`apply_segment_edit_v2` returns `ApplyOutcome::Conflict`). Reporting it as
+/// an opaque error string would make the frontend parse prose to tell a
+/// conflict from a broken database.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmOutcome {
+    /// The confirm happened; the receipt says what it learned.
+    Confirmed(ConfirmReceipt),
+    /// The row is not at the revision the caller read. Nothing was written.
+    Conflict {
+        /// What the caller presented.
+        expected: i64,
+        /// What the row actually holds.
+        actual: i64,
+    },
+}
+
 /// Confirm a segment: mark it reviewed **and** file what it says in the
 /// project memory, in one transaction.
 ///
@@ -113,16 +134,50 @@ pub(crate) fn update_segment_target_inner(
 /// The receipt tells the caller whether a unit was learned, and when none was,
 /// why — so the UI can say "filed to <memory>" or "confirmed; no project
 /// memory to file it in" rather than guessing.
+///
+/// This is what the editor's Ctrl+Enter reaches now. `api.ts` used to route it
+/// to `apply_segment_edit_v2` whenever it had a revision — which under Tauri
+/// is always — so the one place a translator actually confirms was the one
+/// place confirm-to-TM could not be reached from.
 #[tauri::command]
 pub async fn confirm_segment(
     state: State<'_, AppState>,
     id: String,
     expected_revision: Option<i64>,
-) -> Result<ConfirmReceipt, String> {
-    confirm_segment_inner(&state.db, &id, expected_revision)
+) -> Result<ConfirmOutcome, String> {
+    confirm_segment_outcome(&state.db, &id, expected_revision)
 }
 
-/// The body of `confirm_segment`, testable without a Tauri `State`.
+/// The command body, testable without a Tauri `State`.
+pub(crate) fn confirm_segment_outcome(
+    db: &housecat_core::Database,
+    id: &str,
+    expected_revision: Option<i64>,
+) -> Result<ConfirmOutcome, String> {
+    let uuid = Uuid::parse_str(id).map_err(|e| e.to_string())?;
+    match confirm_segment_service(
+        db,
+        &ConfirmRequest {
+            segment_id: uuid,
+            actor_id: ActorId(DESKTOP_ACTOR_ID.to_string()),
+            operation_id: OperationId(Uuid::new_v4()),
+            expected_revision: expected_revision.map(RevisionToken),
+            policy: None,
+        },
+    ) {
+        Ok(receipt) => Ok(ConfirmOutcome::Confirmed(receipt)),
+        Err(housecat_core::services::confirm::ConfirmError::RevisionConflict {
+            expected,
+            actual,
+            ..
+        }) => Ok(ConfirmOutcome::Conflict { expected, actual }),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The receipt form of the same call, for tests that want the confirm to
+/// fail loudly rather than come back as a `Conflict` variant.
+#[cfg(test)]
 pub(crate) fn confirm_segment_inner(
     db: &housecat_core::Database,
     id: &str,
@@ -597,6 +652,80 @@ mod tests {
         .unwrap()
     }
 
+    /// The same project as `seed_confirmable`, but recorded the way every
+    /// project in the wild actually is: memories named only in
+    /// `settings.tm_ids`, `project_tm_links` empty. Opening the database
+    /// adopts them. Returns `(segment_id, tm_id)`.
+    fn seed_legacy_confirmable(db: &housecat_core::Database) -> (Uuid, Uuid) {
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let tm = Uuid::new_v4();
+        let segment = Uuid::new_v4();
+        {
+            let conn = db.get().unwrap();
+            conn.execute(
+                "INSERT INTO translation_memories (id,name,tm_type,source_lang,target_lang,created_at,modified_at,entry_count)
+                 VALUES (?,'Project TM','project','ja-JP','en-US','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0)",
+                [tm.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?,'JA','ja-JP','en-US','.',?)",
+                params![
+                    project.to_string(),
+                    serde_json::json!({ "tm_ids": [tm.to_string()] }).to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?,?,'f.txt','txt','f.txt')",
+                params![file.to_string(), project.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+                 VALUES (?,?,?,0,'きらい','I hate you.',1,'translated','[]','{}',0)",
+                params![segment.to_string(), file.to_string(), project.to_string()],
+            )
+            .unwrap();
+            let links: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM project_tm_links WHERE project_id = ?",
+                    [project.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(links, 0, "before: no link rows at all");
+        }
+        housecat_core::db::run_migrations(db).unwrap();
+        (segment, tm)
+    }
+
+    /// The end-to-end assertion L04-05 could not make, through the desktop
+    /// adapter: a project that has only ever recorded its memories in the
+    /// settings blob adopts them on open, and the desktop confirm then
+    /// actually learns a unit in it.
+    #[test]
+    fn the_desktop_confirm_learns_in_an_adopted_pre_existing_project() {
+        let db = housecat_core::Database::in_memory().unwrap();
+        let (segment, tm) = seed_legacy_confirmable(&db);
+
+        let outcome = confirm_segment_outcome(&db, &segment.to_string(), Some(0)).unwrap();
+
+        match outcome {
+            ConfirmOutcome::Confirmed(receipt) => {
+                assert!(receipt.learned, "{receipt:?}");
+                assert_eq!(receipt.tm.as_ref().unwrap().tm_id, tm);
+            }
+            other => panic!("{other:?}"),
+        }
+        let units = unit_rows(&db);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0]["tm_id"], tm.to_string());
+        assert_eq!(units[0]["target"], "I hate you.");
+        assert_eq!(units[0]["created_by"], "desktop:local");
+    }
+
     #[test]
     fn the_desktop_confirm_learns_one_unit_in_the_project_tm() {
         let db = housecat_core::Database::in_memory().unwrap();
@@ -647,6 +776,20 @@ mod tests {
 
         let error = confirm_segment_inner(&db, &segment.to_string(), Some(9)).unwrap_err();
         assert!(error.contains("revision"), "{error}");
+
+        // The command body reports the same thing as a structured conflict,
+        // so the editor can keep the draft instead of parsing prose.
+        let outcome = confirm_segment_outcome(&db, &segment.to_string(), Some(9)).unwrap();
+        assert!(
+            matches!(
+                outcome,
+                ConfirmOutcome::Conflict {
+                    expected: 9,
+                    actual: 0
+                }
+            ),
+            "{outcome:?}"
+        );
 
         assert!(unit_rows(&db).is_empty());
         let conn = db.get().unwrap();

@@ -539,3 +539,232 @@ fn a_revised_target_confirmed_again_is_a_second_unit() {
     assert!(targets.contains(&"I hate you."));
     assert!(targets.contains(&"I can't stand you."));
 }
+
+// =========================================================
+// L04-06: the end-to-end assertion L04-05 could not make
+// =========================================================
+
+/// A project exactly as it exists in the wild before this slice: its memories
+/// named only in `settings.tm_ids`, no `project_tm_links` row anywhere.
+/// Returns `(memory id, segment)` after adoption has run.
+pub(crate) fn adopted_legacy_project(fx: &Fixture) -> (Uuid, Segment) {
+    let mut tm = TranslationMemory::new_master(
+        "Legacy project memory".to_string(),
+        LanguageCode::new_unchecked("ja-JP"),
+        LanguageCode::new_unchecked("en-US"),
+    );
+    tm.tm_type = TmType::Project;
+    TmRepository::new(&fx.db).create_tm(&tm).unwrap();
+    {
+        let conn = fx.db.get().unwrap();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                fx.project_id.to_string(),
+                serde_json::json!({ "tm_ids": [tm.id.to_string()] }).to_string()
+            ],
+        )
+        .unwrap();
+        let links: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM project_tm_links WHERE project_id = ?",
+                [fx.project_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(links, 0, "before: the table nothing ever wrote");
+    }
+
+    // Opening the database is what adopts it.
+    crate::db::run_migrations(&fx.db).unwrap();
+
+    let seg = segment(fx, 0, "きらい", "I hate you.", true);
+    (tm.id, seg)
+}
+
+/// The whole point of the slice. A project that has only ever recorded its
+/// memories in the settings blob — which is every project in the wild —
+/// adopts them on open, and a confirm in it then actually learns. Before this,
+/// `resolve_policy` honestly answered `NoEligibleProjectTm` in every real
+/// project, because nothing outside tests had ever written a link row.
+#[test]
+fn a_confirm_in_an_adopted_pre_existing_project_learns_a_unit() {
+    let fx = fixture();
+    let (tm_id, seg) = adopted_legacy_project(&fx);
+
+    let links = ProjectRepository::new(&fx.db)
+        .get_project_tm_links(&fx.project_id)
+        .unwrap();
+    assert_eq!(links.len(), 1, "after: adopted");
+    assert_eq!(links[0].tm_id, tm_id);
+    assert_eq!(links[0].priority, 0);
+    assert!(!links[0].read_only);
+
+    let receipt = confirm_segment(&fx.db, &request(seg.id)).unwrap();
+
+    assert!(receipt.learned, "{receipt:?}");
+    assert_eq!(receipt.not_learned, None);
+    let rows = units(&fx);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["tm_id"], tm_id.to_string());
+    assert_eq!(rows[0]["source"], "きらい");
+    assert_eq!(rows[0]["target"], "I hate you.");
+    assert_eq!(rows[0]["origin"], "confirm");
+}
+
+/// And the same project, matched afterwards, gives the words back: the loop
+/// closes. `tm_ids: []` resolves the project's own memories.
+#[test]
+fn what_a_confirm_learned_comes_back_as_a_match_in_the_same_project() {
+    let fx = fixture();
+    let (tm_id, seg) = adopted_legacy_project(&fx);
+    confirm_segment(&fx.db, &request(seg.id)).unwrap();
+
+    let matches = crate::services::tm_match::find_matches(
+        &std::sync::Arc::new(fx.db),
+        &crate::services::tm_match::TmMatchQuery {
+            source_text: "きらい".to_string(),
+            source_lang: "ja-JP".to_string(),
+            target_lang: "en-US".to_string(),
+            tm_ids: Vec::new(),
+            project_id: fx.project_id.to_string(),
+            preceding_source: None,
+            following_source: None,
+            fuzzy_threshold: None,
+            segment_id: None,
+            voice_scope: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(matches.len(), 1, "{matches:?}");
+    assert_eq!(matches[0].tu.tm_id, tm_id);
+    assert_eq!(matches[0].tu.target, "I hate you.");
+    assert_eq!(matches[0].score, 100);
+}
+
+// =========================================================
+// L04-06 item 6: a confirm is a journalled operation
+// =========================================================
+
+/// `(operations, operation_changes, segment_revisions)` row counts.
+fn journal_counts(fx: &Fixture) -> (i64, i64, i64) {
+    let conn = fx.db.get().unwrap();
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap()
+    };
+    (
+        count("operations"),
+        count("operation_changes"),
+        count("segment_revisions"),
+    )
+}
+
+/// The confirm the editor performs runs through the edit service, so it
+/// leaves an operation-journal row **and** a learned unit. Neither path could
+/// do both before: the editor took `apply_segment_edit_v2` and learned
+/// nothing, and this service wrote the status itself and journalled nothing.
+#[test]
+fn a_confirm_writes_both_an_operation_row_and_a_learned_unit() {
+    let fx = fixture();
+    let tm = memory(&fx, "project", TmType::Project, Some((0, false)));
+    let seg = segment(&fx, 0, "きらい", "I hate you.", true);
+    assert_eq!(journal_counts(&fx), (0, 0, 0));
+
+    let req = request(seg.id);
+    let receipt = confirm_segment(&fx.db, &req).unwrap();
+
+    assert!(receipt.learned);
+    let rows = units(&fx);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["tm_id"], tm.id.to_string());
+
+    let (operations, changes, _) = journal_counts(&fx);
+    assert_eq!(operations, 1, "the confirm was not journalled");
+    assert_eq!(changes, 1);
+
+    let conn = fx.db.get().unwrap();
+    let (id, kind, schema): (String, String, i64) = conn
+        .query_row(
+            "SELECT id, kind, request_schema FROM operations",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(id, req.operation_id.0.to_string(), "same identity as the unit");
+    assert_eq!(kind, "edit_segment");
+    assert_eq!(schema, 2);
+    assert_eq!(
+        provenance(&rows[0])["confirm.operation_id"],
+        req.operation_id.0.to_string(),
+        "the journal row and the unit name the same operation"
+    );
+}
+
+/// A forced failure in the TM write leaves neither the journal row nor the
+/// unit nor the status change. One transaction, in both directions.
+#[test]
+fn a_failed_confirm_leaves_neither_a_journal_row_nor_a_unit() {
+    let fx = fixture();
+    memory(&fx, "project", TmType::Project, Some((0, false)));
+    let seg = segment(&fx, 0, "きらい", "I hate you.", true);
+
+    let result = confirm_segment_with_failpoint(
+        &fx.db,
+        &request(seg.id),
+        Some(&|| Err(ConfirmError::SegmentNotFound(Uuid::nil()))),
+    );
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(journal_counts(&fx), (0, 0, 0), "the journal row went back too");
+    assert!(units(&fx).is_empty());
+    assert_eq!(segment_state(&fx, &seg.id), ("translated".to_string(), 0));
+}
+
+/// Replaying the *same* confirm — same operation id, same revision — returns
+/// the stored outcome and writes nothing new: neither a second journal row
+/// nor a second unit.
+///
+/// "Same" means the same canonical request. A retry that reuses an operation
+/// id but presents a different revision is a different request under a bound
+/// id, and the edit service refuses it by name rather than guessing which one
+/// the caller meant; `a_retry_under_a_bound_id_at_a_new_revision_is_refused`
+/// pins that.
+#[test]
+fn replaying_a_confirm_writes_nothing_new() {
+    let fx = fixture();
+    memory(&fx, "project", TmType::Project, Some((0, false)));
+    let seg = segment(&fx, 0, "きらい", "I hate you.", true);
+    let req = ConfirmRequest {
+        expected_revision: Some(RevisionToken(0)),
+        ..request(seg.id)
+    };
+
+    confirm_segment(&fx.db, &req).unwrap();
+    let after_first = (journal_counts(&fx), units(&fx));
+
+    confirm_segment(&fx.db, &req).unwrap();
+
+    assert_eq!((journal_counts(&fx), units(&fx)), after_first);
+}
+
+#[test]
+fn a_retry_under_a_bound_id_at_a_new_revision_is_refused() {
+    let fx = fixture();
+    memory(&fx, "project", TmType::Project, Some((0, false)));
+    let seg = segment(&fx, 0, "きらい", "I hate you.", true);
+    let req = request(seg.id);
+
+    confirm_segment(&fx.db, &req).unwrap();
+    let after_first = (journal_counts(&fx), units(&fx));
+
+    // `expected_revision: None` reads the row again, which has moved.
+    let result = confirm_segment(&fx.db, &req);
+
+    assert!(
+        matches!(&result, Err(ConfirmError::Rejected { code, .. }) if code == "operation_id_reused"),
+        "{result:?}"
+    );
+    assert_eq!((journal_counts(&fx), units(&fx)), after_first);
+}

@@ -577,7 +577,7 @@ pub fn find_tm_link(
 /// discarding `priority` and `read_only`, so no caller outside
 /// `confirm_to_tm_in_tx` could see the read-only flag at all. This is the
 /// adjacent read that can.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectTmLink {
     /// The linked memory.
     pub tm_id: Uuid,
@@ -621,6 +621,30 @@ pub fn list_project_tm_links(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(links)
+}
+
+/// Record that a unit was used, on the given connection.
+///
+/// [`TmRepository::record_tu_usage`] is this on a pooled connection. A caller
+/// that already holds a transaction must use this one: taking a second
+/// connection from the pool to bump a counter would deadlock against its own
+/// write lock, and would also commit the usage separately from the edit that
+/// caused it.
+///
+/// `usage_count` is in the `ORDER BY` of both retrieval queries, so until
+/// something incremented it the ordering term was dead: every unit sorted as
+/// though it had never been used.
+pub fn record_tu_usage(conn: &Connection, id: &Uuid) -> DbResult<()> {
+    conn.execute(
+        r#"
+        UPDATE translation_units
+        SET usage_count = usage_count + 1,
+            last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+        WHERE id = ?
+        "#,
+        [id.to_string()],
+    )?;
+    Ok(())
 }
 
 /// Insert one unit and bump its memory's entry count, on the given

@@ -749,6 +749,65 @@ mod tests {
         )
     }
 
+    /// The same project as `seed`, but recorded the way every project in the
+    /// wild actually is: memories named only in `settings.tm_ids`, no link
+    /// rows. Opening the database adopts them.
+    fn seed_legacy(db: &Database) -> (Uuid, Uuid) {
+        let (segment, tm) = seed(db);
+        {
+            let conn = db.get().unwrap();
+            let project: String = conn
+                .query_row(
+                    "SELECT project_id FROM segments WHERE id = ?",
+                    [segment.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            // Undo the link and record the memory the old way instead.
+            conn.execute(
+                "DELETE FROM project_tm_links WHERE project_id = ?",
+                [project.as_str()],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE projects SET settings = ?2 WHERE id = ?1",
+                [
+                    project,
+                    serde_json::json!({ "tm_ids": [tm.to_string()] }).to_string(),
+                ],
+            )
+            .unwrap();
+        }
+        housecat_core::db::run_migrations(db).unwrap();
+        (segment, tm)
+    }
+
+    /// The end-to-end assertion L04-05 could not make, through the CLI
+    /// adapter: adoption on open, then a confirm that actually learns.
+    #[tokio::test]
+    async fn cli_confirm_learns_in_an_adopted_pre_existing_project() {
+        let rt = Runtime::in_memory();
+        let (segment, tm) = seed_legacy(&rt.db);
+
+        SegmentArgs {
+            cmd: SegmentCommand::Confirm {
+                id: segment.to_string(),
+                expected_revision: 0,
+                operation_id: None,
+                tm_id: None,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap();
+
+        let units = stored_units(&rt.db, &tm);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0].target, "I hate you.");
+        assert_eq!(units[0].created_by.as_deref(), Some("cli:local"));
+        assert_eq!(status_of(&rt.db, &segment), "Reviewed");
+    }
+
     #[tokio::test]
     async fn cli_confirm_learns_one_unit_in_the_project_tm() {
         let rt = Runtime::in_memory();

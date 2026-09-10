@@ -39,6 +39,11 @@ pub enum EditServiceError {
     Serialization(#[from] serde_json::Error),
     #[error("revision token overflow for segment {0}")]
     RevisionOverflow(Uuid),
+    /// A transaction participant refused the edit. The participant owns the
+    /// real error; this carries its message so the edit service can fail the
+    /// transaction without knowing what the participant is.
+    #[error("a transaction participant refused the edit: {0}")]
+    Participant(String),
 }
 
 #[derive(Serialize)]
@@ -330,6 +335,7 @@ pub fn apply_edit(
             legacy_source_for_patch(&request.patch),
         )?;
     }
+    record_applied_match_usage(&tx, &request.patch.match_info)?;
     acknowledge_applied_draft(&repo, request, &request_json, &after)?;
     tx.commit()?;
     Ok(outcome)
@@ -648,6 +654,29 @@ pub(crate) fn sha256(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
+/// An edit that names a TM match is a use of that unit; record it.
+///
+/// `usage_count` is in the `ORDER BY` of both retrieval queries
+/// (`tm_repo.rs`) and nothing had ever incremented it, so the ordering term
+/// was dead — a unit inserted from the editor a hundred times still sorted as
+/// though it had never been used. Recorded on the edit's own transaction with
+/// [`crate::db::tm_repo::record_tu_usage`], not by taking a second pooled
+/// connection: the usage and the edit that caused it commit together, and a
+/// second connection would deadlock against this transaction's own lock.
+///
+/// It runs only on the applied-and-changed path. An edit that changes nothing
+/// returns before this, so re-sending the same match does not count twice; so
+/// does a replayed `operation_id`, which returns the stored outcome.
+fn record_applied_match_usage(
+    tx: &Connection,
+    match_info: &FieldChange<Option<crate::models::MatchInfo>>,
+) -> Result<(), EditServiceError> {
+    if let FieldChange::Set(Some(info)) = match_info {
+        crate::db::tm_repo::record_tu_usage(tx, &info.tu_id)?;
+    }
+    Ok(())
+}
+
 fn legacy_source_for_patch(patch: &SegmentPatch) -> RevisionSourceType {
     match &patch.match_info {
         FieldChange::Set(Some(info)) => match info.match_type {
@@ -860,11 +889,40 @@ struct CanonicalEditRequestV2<'a> {
 /// test can prove the IMMEDIATE transaction never commits a half-written edit.
 type FailPoint<'a> = &'a dyn Fn() -> Result<(), EditServiceError>;
 
+/// A caller-supplied write that belongs to the *same* transaction as the edit.
+///
+/// It runs on an applied edit — changed or not — after every journal write and
+/// before the commit, and it is handed the segment state the edit settled on.
+/// Returning an error takes the whole transaction with it, so the participant's
+/// write and the edit's journal row are atomic in both directions: neither can
+/// survive without the other.
+///
+/// This exists because two operations needed to be one. `services::confirm`
+/// could set a status and teach the project memory in one transaction, but only
+/// by writing the status itself, which meant no operation-journal row; the edit
+/// service journalled everything but had no way to let a caller write beside
+/// it. A confirm from the editor now produces both.
+pub type EditParticipant<'a> =
+    &'a dyn Fn(&rusqlite::Transaction<'_>, &SegmentSnapshotV2) -> Result<(), EditServiceError>;
+
 pub fn apply_edit_v2(
     db: &Database,
     request: &EditSegmentRequestV2,
 ) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
-    apply_edit_v2_with_failpoint(db, request, None)
+    apply_edit_v2_with_participant(db, request, None)
+}
+
+/// [`apply_edit_v2`] with a transaction participant.
+///
+/// `apply_edit_v2` **is** this function with `None`, so every existing caller
+/// runs exactly the code it ran before: there is no second edit path to drift.
+/// `apply_edit_v2_with_no_participant_is_the_same_edit` pins that on the rows.
+pub fn apply_edit_v2_with_participant(
+    db: &Database,
+    request: &EditSegmentRequestV2,
+    participant: Option<EditParticipant<'_>>,
+) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
+    apply_edit_v2_inner(db, request, None, participant)
 }
 
 pub fn canonical_edit_request_json_v2(
@@ -882,10 +940,20 @@ pub fn canonical_edit_request_json_v2(
     Ok(serde_json::to_string(&canonical)?)
 }
 
+#[cfg(test)]
 fn apply_edit_v2_with_failpoint(
     db: &Database,
     request: &EditSegmentRequestV2,
     after_cas: Option<FailPoint<'_>>,
+) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
+    apply_edit_v2_inner(db, request, after_cas, None)
+}
+
+fn apply_edit_v2_inner(
+    db: &Database,
+    request: &EditSegmentRequestV2,
+    after_cas: Option<FailPoint<'_>>,
+    participant: Option<EditParticipant<'_>>,
 ) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
     let request_json = canonical_edit_request_json_v2(request)?;
     let request_sha256 = sha256(&request_json);
@@ -994,6 +1062,13 @@ fn apply_edit_v2_with_failpoint(
         };
         record(&outcome)?;
         acknowledge_applied_draft_v2(&repo, request, &request_json, &before)?;
+        // An edit that changed nothing is still an applied edit, and a
+        // participant that has something to write about this segment must get
+        // its turn: a confirm of an already-reviewed segment still files what
+        // the segment says.
+        if let Some(participant) = participant {
+            participant(&tx, &before)?;
+        }
         tx.commit()?;
         return Ok(outcome);
     }
@@ -1051,7 +1126,14 @@ fn apply_edit_v2_with_failpoint(
             legacy_source_for_patch_v2(&request.patch),
         )?;
     }
+    record_applied_match_usage(&tx, &request.patch.match_info)?;
     acknowledge_applied_draft_v2(&repo, request, &request_json, &after)?;
+    // Last, on the same transaction: everything the edit itself owes the
+    // journal is already written, so a participant failure here rolls back
+    // both its write and the edit's.
+    if let Some(participant) = participant {
+        participant(&tx, &after)?;
+    }
     tx.commit()?;
     Ok(outcome)
 }
@@ -1234,3 +1316,11 @@ mod edit_v2_tests;
 #[cfg(test)]
 #[path = "provenance_tests.rs"]
 mod provenance_tests;
+
+#[cfg(test)]
+#[path = "edit_usage_tests.rs"]
+mod edit_usage_tests;
+
+#[cfg(test)]
+#[path = "edit_participant_tests.rs"]
+mod edit_participant_tests;

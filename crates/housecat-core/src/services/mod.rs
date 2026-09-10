@@ -14,6 +14,7 @@ pub mod edit;
 pub mod find_replace;
 pub mod git_diff;
 pub mod pretranslate;
+pub mod project_resources;
 pub mod qa;
 pub mod terminology;
 pub mod tm_match;

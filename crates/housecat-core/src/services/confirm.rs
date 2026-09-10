@@ -41,13 +41,19 @@
 //! Presence is never derived from text emptiness: `target_present` is read
 //! from the row and carried through.
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use std::cell::RefCell;
+
+use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::tm_repo::{self, ProjectTmLink};
 use crate::db::{Database, DbError, SegmentRepository};
-use crate::models::{ActorId, OperationId, RevisionToken, SegmentStatus, TmType, VoiceScope};
+use crate::models::{
+    ActorId, ApplyOutcome, EditSegmentRequestV2, FieldChange, OperationId, RevisionToken,
+    SegmentPatchV2, SegmentSnapshotV2, SegmentStatus, TargetChangeV2, TmType, VoiceScope,
+};
+use crate::services::edit::{self, EditServiceError};
 use crate::services::tm_write::{
     self, ConfirmTmPolicy, ConfirmedSegment, TmWriteError, TmWriteReceipt,
 };
@@ -144,6 +150,20 @@ pub enum ConfirmError {
     /// The revision counter cannot be incremented any further.
     #[error("Revision token overflow for segment {0}")]
     RevisionOverflow(Uuid),
+
+    /// The edit service refused the confirm for a reason this service has no
+    /// name of its own for. The journal row records it.
+    #[error("Confirm rejected ({code}): {message}")]
+    Rejected {
+        /// The edit service's rejection code.
+        code: String,
+        /// Its message.
+        message: String,
+    },
+
+    /// The edit service itself failed.
+    #[error(transparent)]
+    Edit(#[from] EditServiceError),
 }
 
 /// A request to confirm one segment.
@@ -192,17 +212,17 @@ pub struct ConfirmReceipt {
     pub not_learned: Option<NotLearned>,
 }
 
-/// What the segment row holds, as this service needs it.
+/// What the segment row holds that the participant cannot get from the edit's
+/// own snapshot: where the segment lives, and what it says in the source.
+///
+/// The target and its presence are deliberately **not** here. They come from
+/// the `SegmentSnapshotV2` the edit settled on, so the unit records what was
+/// actually confirmed rather than a second read of the same row.
 struct SegmentFacts {
     project_id: Uuid,
     file_id: Uuid,
     index: i64,
     source: String,
-    target: String,
-    target_present: bool,
-    status: SegmentStatus,
-    locked: bool,
-    revision: i64,
 }
 
 /// Read the columns a confirm needs, on the caller's connection.
@@ -212,9 +232,7 @@ fn read_segment(
 ) -> Result<Option<SegmentFacts>, rusqlite::Error> {
     conn.query_row(
         r#"
-        SELECT project_id, file_id, idx, source, target, target_present,
-               status, locked, edit_revision
-        FROM segments WHERE id = ?
+        SELECT project_id, file_id, idx, source FROM segments WHERE id = ?
         "#,
         [segment_id.to_string()],
         |row| {
@@ -225,12 +243,6 @@ fn read_segment(
                     .unwrap_or_else(|_| Uuid::nil()),
                 index: row.get(2)?,
                 source: row.get(3)?,
-                target: row.get(4)?,
-                // Presence is a column, never an inference from the text.
-                target_present: row.get::<_, i64>(5)? != 0,
-                status: status_from_str(&row.get::<_, String>(6)?),
-                locked: row.get::<_, i64>(7)? != 0,
-                revision: row.get(8)?,
             })
         },
     )
@@ -254,31 +266,20 @@ fn neighbour_source(
     .optional()
 }
 
-fn status_from_str(s: &str) -> SegmentStatus {
-    match s {
-        "translated" => SegmentStatus::Translated,
-        "reviewed" => SegmentStatus::Reviewed,
-        "approved" => SegmentStatus::Approved,
-        "rejected" => SegmentStatus::Rejected,
-        _ => SegmentStatus::Draft,
-    }
-}
-
-fn status_to_str(status: SegmentStatus) -> &'static str {
-    match status {
-        SegmentStatus::Draft => "draft",
-        SegmentStatus::Translated => "translated",
-        SegmentStatus::Reviewed => "reviewed",
-        SegmentStatus::Approved => "approved",
-        SegmentStatus::Rejected => "rejected",
-    }
-}
-
 /// The status a confirm moves a segment to.
 pub const CONFIRMED_STATUS: SegmentStatus = SegmentStatus::Reviewed;
 
 /// Confirm a segment: mark it reviewed and teach the project memory what it
 /// says, in one transaction.
+///
+/// The status change goes through [`edit::apply_edit_v2_with_participant`],
+/// which is what makes a confirm a *journalled* operation: it writes an
+/// `operations` row, an `operation_changes` row and its provenance decision,
+/// and this service's TM write rides along as its participant, on the same
+/// transaction. Before this the two were mutually exclusive — the desktop
+/// editor's Ctrl+Enter took the journalled path and learned nothing, while
+/// this service learned but journalled nothing. Both happen now, or neither
+/// does.
 pub fn confirm_segment(
     db: &Database,
     request: &ConfirmRequest,
@@ -290,6 +291,9 @@ pub fn confirm_segment(
 /// write, before the commit. A failure here must take both writes with it.
 type FailPoint<'a> = &'a dyn Fn() -> Result<(), ConfirmError>;
 
+/// What the participant learned, handed back out of the transaction.
+type Learned = (Option<TmWriteReceipt>, Option<NotLearned>);
+
 pub(crate) fn confirm_segment_with_failpoint(
     db: &Database,
     request: &ConfirmRequest,
@@ -299,87 +303,131 @@ pub(crate) fn confirm_segment_with_failpoint(
     // `voice::scope_for_segment` takes a fresh pooled connection, which a
     // caller holding the pool's only connection cannot let it do
     // (`tm_write.rs` documents exactly this). It wants a full `Segment` row,
-    // so this is the one read performed off the transaction.
+    // so this is the one read performed off the transaction — and it also
+    // tells us which revision a caller that named none is confirming against.
     let segment_row = SegmentRepository::new(db)
         .get_segment(&request.segment_id)?
         .ok_or(ConfirmError::SegmentNotFound(request.segment_id))?;
     let scope = voice::scope_for_segment(db, &segment_row)?;
+    let expected = request
+        .expected_revision
+        .unwrap_or(RevisionToken(segment_row.revision));
 
-    let mut conn = db.get()?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // The participant's result and its error both have to cross the closure
+    // boundary: `EditServiceError::Participant` carries only a message, and
+    // this service's callers match on `ConfirmError` variants.
+    let learned: RefCell<Option<Learned>> = RefCell::new(None);
+    let refusal: RefCell<Option<ConfirmError>> = RefCell::new(None);
+    let participant = |tx: &Transaction<'_>,
+                       snapshot: &SegmentSnapshotV2|
+     -> Result<(), EditServiceError> {
+        match learn_from_confirmed_segment(tx, request, scope.clone(), snapshot, before_commit) {
+            Ok(outcome) => {
+                *learned.borrow_mut() = Some(outcome);
+                Ok(())
+            }
+            Err(error) => {
+                let message = error.to_string();
+                *refusal.borrow_mut() = Some(error);
+                Err(EditServiceError::Participant(message))
+            }
+        }
+    };
 
-    let receipt = confirm_in_tx(&tx, request, scope, before_commit)?;
-    tx.commit()?;
-    Ok(receipt)
+    let edit = EditSegmentRequestV2 {
+        operation_id: request.operation_id,
+        actor_id: request.actor_id.clone(),
+        segment_id: request.segment_id,
+        expected_revision: expected,
+        patch: SegmentPatchV2 {
+            // A confirmation is a status change. The target is the row's and
+            // is kept — never restated, so its presence cannot be lost on the
+            // way through.
+            target: TargetChangeV2::Keep,
+            status: FieldChange::Set(CONFIRMED_STATUS),
+            ..SegmentPatchV2::default()
+        },
+        draft_key: None,
+    };
+
+    let outcome = match edit::apply_edit_v2_with_participant(db, &edit, Some(&participant)) {
+        Ok(outcome) => outcome,
+        Err(EditServiceError::Participant(message)) => {
+            // The transaction is already rolled back; hand back the real error.
+            return Err(refusal.into_inner().unwrap_or(ConfirmError::Rejected {
+                code: "participant".to_string(),
+                message,
+            }));
+        }
+        Err(error) => return Err(ConfirmError::Edit(error)),
+    };
+
+    match outcome {
+        ApplyOutcome::Applied { value, .. } => {
+            let (tm, not_learned) = learned.into_inner().unwrap_or((None, None));
+            let learned_unit = tm.as_ref().is_some_and(|receipt| receipt.created);
+            Ok(ConfirmReceipt {
+                operation_id: request.operation_id,
+                segment_id: request.segment_id,
+                revision: value.segment.revision,
+                status: CONFIRMED_STATUS,
+                // A confirm of an already-reviewed segment is not an error; it
+                // just changes nothing, and keeps its revision.
+                status_changed: value.changed,
+                tm,
+                learned: learned_unit,
+                not_learned,
+            })
+        }
+        ApplyOutcome::Conflict { .. } => Err(ConfirmError::RevisionConflict {
+            segment_id: request.segment_id,
+            expected: expected.0,
+            actual: current_revision(db, &request.segment_id)?,
+        }),
+        ApplyOutcome::Rejected { code, message } => Err(match code.as_str() {
+            "not_found" => ConfirmError::SegmentNotFound(request.segment_id),
+            "segment_locked" => ConfirmError::SegmentLocked(request.segment_id),
+            "revision_overflow" => ConfirmError::RevisionOverflow(request.segment_id),
+            _ => ConfirmError::Rejected { code, message },
+        }),
+    }
 }
 
-/// The whole confirm, on one transaction. Every `?` here drops `tx` without
-/// committing, which is what makes the status change and the unit atomic.
-fn confirm_in_tx(
+/// The revision the row holds now, for reporting a conflict against.
+fn current_revision(db: &Database, segment_id: &Uuid) -> Result<i64, ConfirmError> {
+    let conn = db.get()?;
+    Ok(conn
+        .query_row(
+            "SELECT edit_revision FROM segments WHERE id = ?",
+            [segment_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// The participant: everything a confirm teaches, on the edit's transaction.
+///
+/// The target and its presence come from the snapshot the edit settled on,
+/// never from a second read and never from the text alone. Everything else the
+/// unit needs — the project, the file, the neighbours' source — is read from
+/// the same transaction.
+fn learn_from_confirmed_segment(
     tx: &Transaction<'_>,
     request: &ConfirmRequest,
     scope: VoiceScope,
+    snapshot: &SegmentSnapshotV2,
     before_commit: Option<FailPoint<'_>>,
-) -> Result<ConfirmReceipt, ConfirmError> {
+) -> Result<Learned, ConfirmError> {
     let segment = read_segment(tx, &request.segment_id)?
         .ok_or(ConfirmError::SegmentNotFound(request.segment_id))?;
 
-    if let Some(expected) = request.expected_revision {
-        if expected.0 != segment.revision {
-            return Err(ConfirmError::RevisionConflict {
-                segment_id: request.segment_id,
-                expected: expected.0,
-                actual: segment.revision,
-            });
-        }
-    }
-    if segment.locked {
-        return Err(ConfirmError::SegmentLocked(request.segment_id));
-    }
-
-    // 1. The status change. A segment already at the confirmed status keeps
-    //    its revision: nothing moved, so nothing is a new fact.
-    let status_changed = segment.status != CONFIRMED_STATUS;
-    let revision = if status_changed {
-        let next = segment
-            .revision
-            .checked_add(1)
-            .ok_or(ConfirmError::RevisionOverflow(request.segment_id))?;
-        let changed = tx.execute(
-            r#"
-            UPDATE segments
-            SET status = ?, edit_revision = ?, modified_by = ?,
-                modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE id = ? AND edit_revision = ?
-            "#,
-            rusqlite::params![
-                status_to_str(CONFIRMED_STATUS),
-                next,
-                request.actor_id.0,
-                request.segment_id.to_string(),
-                segment.revision,
-            ],
-        )?;
-        if changed != 1 {
-            // The IMMEDIATE lock excludes any concurrent writer, so this is
-            // corruption rather than contention; fail closed.
-            return Err(ConfirmError::RevisionConflict {
-                segment_id: request.segment_id,
-                expected: segment.revision,
-                actual: segment.revision,
-            });
-        }
-        next
-    } else {
-        segment.revision
-    };
-
-    // 2. What may be learned, and where. Both questions are answered before
-    //    the participant is called, because the participant's refusals are
-    //    errors and two of the answers here are not.
+    // What may be learned, and where. Both questions are answered before the
+    // TM write is called, because its refusals are errors and two of the
+    // answers here are not.
     let mut not_learned = None;
     let policy = match &request.policy {
-        // An explicit destination is checked by the participant, not chosen
+        // An explicit destination is checked by the TM write, not chosen
         // here: naming a Master or a read-only memory must fail the confirm.
         Some(explicit) => explicit.clone(),
         None => {
@@ -392,7 +440,7 @@ fn confirm_in_tx(
 
     // Presence is a pair: `("", true)` is a deliberate empty translation, and
     // it is as unlearnable as an absent one — but the confirm itself stands.
-    let nothing_to_learn = if !segment.target_present || segment.target.trim().is_empty() {
+    let nothing_to_learn = if !snapshot.target_present || snapshot.target.trim().is_empty() {
         Some(NotLearned::EmptyTarget)
     } else if segment.source.trim().is_empty() {
         Some(NotLearned::EmptySource)
@@ -404,13 +452,13 @@ fn confirm_in_tx(
             not_learned = Some(reason);
             ConfirmTmPolicy::None
         }
-        // A caller that named a destination outright asked for the
-        // participant's answer, and gets it — including its refusal.
+        // A caller that named a destination outright asked for the TM write's
+        // answer, and gets it — including its refusal.
         _ => policy,
     };
 
-    // 3. The participant, on this transaction. The neighbours' source is what
-    //    makes the unit eligible for a later 101%/102% context match.
+    // The neighbours' source is what makes the unit eligible for a later
+    // 101%/102% context match.
     let context_prev = neighbour_source(tx, &segment.file_id, segment.index - 1)?;
     let context_next = neighbour_source(tx, &segment.file_id, segment.index + 1)?;
     let tm = tm_write::confirm_to_tm_in_tx(
@@ -419,10 +467,10 @@ fn confirm_in_tx(
             segment_id: request.segment_id,
             project_id: segment.project_id,
             file_id: segment.file_id,
-            revision: RevisionToken(revision),
+            revision: snapshot.revision,
             source: &segment.source,
-            target: &segment.target,
-            target_present: segment.target_present,
+            target: &snapshot.target,
+            target_present: snapshot.target_present,
             context_prev: context_prev.as_deref(),
             context_next: context_next.as_deref(),
             voice: scope,
@@ -436,17 +484,7 @@ fn confirm_in_tx(
         failpoint()?;
     }
 
-    let learned = tm.as_ref().is_some_and(|r| r.created);
-    Ok(ConfirmReceipt {
-        operation_id: request.operation_id,
-        segment_id: request.segment_id,
-        revision: RevisionToken(revision),
-        status: CONFIRMED_STATUS,
-        status_changed,
-        tm,
-        learned,
-        not_learned,
-    })
+    Ok((tm, not_learned))
 }
 
 #[cfg(test)]

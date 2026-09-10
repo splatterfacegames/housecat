@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{TmContext, TmEngine, TmEngineConfig, VoiceLookup};
-use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
+use crate::db::{Database, DbError, ProjectRepository, SegmentRepository, TmRepository};
 use crate::models::translation_unit::TmMatchType;
 use crate::models::{MatchInfo, MatchType, SegmentStatus};
 use crate::services::tm_match::VoiceScopeResolver;
@@ -177,6 +177,18 @@ pub fn pretranslate_project(
         .get_project(&project_id)?
         .ok_or(PretranslateError::ProjectNotFound)?;
 
+    // The memories to pre-translate from: those the caller named, or — when
+    // it named none — the project's own, from `project_tm_links` in priority
+    // order. `settings.tm_ids` is a mirror and is never read here.
+    let resolved;
+    let tm_ids = if tm_ids.is_empty() {
+        let conn = db.get()?;
+        resolved = crate::services::project_resources::project_tm_ids(&conn, &project_id)?;
+        resolved.as_slice()
+    } else {
+        tm_ids
+    };
+
     let segment_repo = SegmentRepository::new(db);
     let segments = segment_repo.list_segments_by_project(&project_id)?;
 
@@ -296,6 +308,17 @@ pub fn pretranslate_project(
                     // Counted as neither processed nor skipped, as before.
                     result.errors.push(format!("Segment {}: {}", segment.index, e));
                     continue;
+                }
+
+                // The unit was used. `usage_count` is in the `ORDER BY` of
+                // both retrieval queries and had never been incremented by
+                // anything, so the ordering term was dead. A failure to
+                // record it must not fail a pre-translation that already
+                // wrote the segment, so it is recorded like the lock below.
+                if let Err(e) = TmRepository::new(db).record_tu_usage(&best_match.tu.id) {
+                    result
+                        .errors
+                        .push(format!("Segment {}: recording TM usage: {}", segment.index, e));
                 }
 
                 result.processed_segments += 1;
@@ -647,5 +670,138 @@ mod tests {
                 "errors": ["Segment 1: boom"],
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod link_and_usage_tests {
+    //! L04-06 items 3 and 5: pre-translation resolves the project's memories
+    //! from `project_tm_links`, and applying a match records the use.
+
+    use super::*;
+
+    use crate::db::test_support::{insert_test_file, insert_test_project};
+    use crate::db::{SegmentRepository, TmRepository};
+    use crate::models::{LanguageCode, Segment, TmType, TranslationMemory, TranslationUnit};
+
+    /// A project with one absent-target segment, and a linked project memory
+    /// holding an exact match for it. Returns `(db, project, tm, tu, segment)`.
+    fn fixture() -> (Arc<Database>, Uuid, Uuid, Uuid, Uuid) {
+        let db = Arc::new(Database::in_memory().unwrap());
+        let project_id = insert_test_project(&db);
+        let file_id = insert_test_file(&db, &project_id);
+
+        let mut tm = TranslationMemory::new_master(
+            "Project".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        tm.tm_type = TmType::Project;
+        let tm_repo = TmRepository::new(&db);
+        tm_repo.create_tm(&tm).unwrap();
+        let tu = TranslationUnit::new(
+            tm.id,
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            "きらい".to_string(),
+            "I hate you.".to_string(),
+        );
+        tm_repo.add_tu(&tu).unwrap();
+
+        let segment = Segment::new(file_id, project_id, 0, "きらい".to_string());
+        SegmentRepository::new(&db)
+            .bulk_insert_segments(std::slice::from_ref(&segment))
+            .unwrap();
+
+        (db, project_id, tm.id, tu.id, segment.id)
+    }
+
+    fn usage_count(db: &Database, tu_id: &Uuid) -> i64 {
+        db.get()
+            .unwrap()
+            .query_row(
+                "SELECT usage_count FROM translation_units WHERE id = ?",
+                [tu_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn target_of(db: &Database, segment_id: &Uuid) -> (String, bool) {
+        db.get()
+            .unwrap()
+            .query_row(
+                "SELECT target, target_present FROM segments WHERE id = ?",
+                [segment_id.to_string()],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+            )
+            .unwrap()
+    }
+
+    /// Item 3: the caller names no memory, and pre-translation uses the
+    /// project's links rather than nothing.
+    #[test]
+    fn pretranslation_with_no_named_memories_uses_the_projects_links() {
+        let (db, project, tm, _, segment) = fixture();
+        crate::services::project_resources::link_tm(&db, &project, &tm, None, false).unwrap();
+
+        let result = pretranslate_project(&db, project, &[], &PreTranslationSettings::default())
+            .unwrap();
+
+        assert_eq!(result.processed_segments, 1, "{result:?}");
+        assert_eq!(result.exact_matches, 1);
+        assert_eq!(target_of(&db, &segment), ("I hate you.".to_string(), true));
+    }
+
+    #[test]
+    fn pretranslation_with_no_links_and_no_named_memories_applies_nothing() {
+        let (db, project, _, _, segment) = fixture();
+
+        let result = pretranslate_project(&db, project, &[], &PreTranslationSettings::default())
+            .unwrap();
+
+        assert_eq!(result.processed_segments, 0, "{result:?}");
+        assert_eq!(result.skipped_segments, 1);
+        assert_eq!(target_of(&db, &segment), (String::new(), false));
+    }
+
+    /// Item 5: `usage_count` is in the `ORDER BY` of both retrieval queries
+    /// and had never been incremented by anything. Applying a match through
+    /// pre-translation records the use exactly once.
+    #[test]
+    fn applying_a_match_records_the_use_exactly_once() {
+        let (db, project, tm, tu, _) = fixture();
+        crate::services::project_resources::link_tm(&db, &project, &tm, None, false).unwrap();
+        assert_eq!(usage_count(&db, &tu), 0, "nothing has used it yet");
+
+        pretranslate_project(&db, project, &[], &PreTranslationSettings::default()).unwrap();
+        assert_eq!(usage_count(&db, &tu), 1);
+
+        // A second run finds the target present and skips it, so nothing is
+        // applied and nothing is counted.
+        let second =
+            pretranslate_project(&db, project, &[], &PreTranslationSettings::default()).unwrap();
+        assert_eq!(second.processed_segments, 0);
+        assert_eq!(usage_count(&db, &tu), 1, "a skipped segment is not a use");
+    }
+
+    /// A match the settings refuse is not a use.
+    #[test]
+    fn a_match_that_is_not_applied_is_not_a_use() {
+        let (db, project, tm, tu, _) = fixture();
+        crate::services::project_resources::link_tm(&db, &project, &tm, None, false).unwrap();
+
+        pretranslate_project(
+            &db,
+            project,
+            &[],
+            &PreTranslationSettings {
+                apply_exact_matches: false,
+                ..PreTranslationSettings::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(usage_count(&db, &tu), 0);
     }
 }

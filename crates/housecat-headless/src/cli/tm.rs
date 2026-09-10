@@ -3,6 +3,7 @@ use uuid::Uuid;
 use housecat_core::db::TmRepository;
 use housecat_core::models::{LanguageCode, TmType, TranslationMemory, TranslationUnit, VoiceScope};
 use housecat_core::services::bilingual_import;
+use housecat_core::services::project_resources;
 use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
 use housecat_core::services::tm_write;
 
@@ -115,6 +116,37 @@ enum TmCommand {
         tm_ids: String,
         #[arg(long, default_value = "50")]
         limit: usize,
+    },
+    /// List the memories linked to a project, in priority order
+    Links {
+        /// Project whose memories to list.
+        project_id: String,
+    },
+    /// Link a memory to a project
+    ///
+    /// `project_tm_links` is the authority for which memories a project has;
+    /// `settings.tm_ids` is a mirror this rewrites in the same transaction.
+    Link {
+        project_id: String,
+        tm_id: String,
+        /// Search priority, lower first. Defaults to one past the highest
+        /// priority already linked, i.e. appended.
+        #[arg(long)]
+        priority: Option<i32>,
+        /// The project may search this memory but must never write to it.
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Unlink a memory from a project (the memory itself is untouched)
+    Unlink { project_id: String, tm_id: String },
+    /// Change a link's priority or its read-only flag
+    Relink {
+        project_id: String,
+        tm_id: String,
+        #[arg(long)]
+        priority: Option<i32>,
+        #[arg(long)]
+        read_only: Option<bool>,
     },
 }
 
@@ -231,7 +263,206 @@ impl TmArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&results)?);
             }
+            TmCommand::Links { project_id } => {
+                let links = project_resources::list_tm_links(&rt.db, &Uuid::parse_str(project_id)?)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
+            TmCommand::Link { project_id, tm_id, priority, read_only } => {
+                let links = project_resources::link_tm(
+                    &rt.db,
+                    &Uuid::parse_str(project_id)?,
+                    &Uuid::parse_str(tm_id)?,
+                    *priority,
+                    *read_only,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
+            TmCommand::Unlink { project_id, tm_id } => {
+                let links = project_resources::unlink_tm(
+                    &rt.db,
+                    &Uuid::parse_str(project_id)?,
+                    &Uuid::parse_str(tm_id)?,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
+            TmCommand::Relink { project_id, tm_id, priority, read_only } => {
+                let links = project_resources::set_tm_link(
+                    &rt.db,
+                    &Uuid::parse_str(project_id)?,
+                    &Uuid::parse_str(tm_id)?,
+                    *priority,
+                    *read_only,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! L04-06 item 2: link, unlink and reflag are reachable from the CLI, and
+    //! produce the same rows the desktop command and the MCP tool produce.
+    //!
+    //! The shared script — link A appended, link B read-only at priority 0,
+    //! move A to priority 5, unlink B — is run identically in
+    //! `src-tauri/src/commands/tm.rs` and in `mcp/server.rs`, and all three
+    //! assert the same final rows and the same mirror.
+
+    use super::*;
+    use crate::cli::Runtime;
+    use housecat_core::db::{Database, ProjectRepository};
+    use housecat_core::models::Project;
+
+    fn insert_test_project(db: &Database) -> Uuid {
+        let project = Project::new(
+            "Links".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            ".".into(),
+        );
+        ProjectRepository::new(db).create_project(&project).unwrap();
+        project.id
+    }
+
+    fn memory(db: &Database, name: &str) -> Uuid {
+        let mut tm = TranslationMemory::new_master(
+            name.to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        tm.tm_type = TmType::Project;
+        TmRepository::new(db).create_tm(&tm).unwrap();
+        tm.id
+    }
+
+    fn rows(db: &Database, project: &Uuid) -> Vec<(String, i32, i64)> {
+        let conn = db.get().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT tm_id, priority, read_only FROM project_tm_links
+                 WHERE project_id = ? ORDER BY priority, tm_id",
+            )
+            .unwrap();
+        let out = stmt
+            .query_map([project.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        out
+    }
+
+    fn mirror(db: &Database, project: &Uuid) -> Vec<String> {
+        let conn = db.get().unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT settings FROM projects WHERE id = ?",
+                [project.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap()["tm_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    async fn run(rt: &Runtime, cmd: TmCommand) {
+        TmArgs { cmd }.run(rt).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cli_link_unlink_and_relink_write_the_links_and_the_mirror() {
+        let rt = Runtime::in_memory();
+        let project = insert_test_project(&rt.db);
+        let a = memory(&rt.db, "A");
+        let b = memory(&rt.db, "B");
+
+        run(&rt, TmCommand::Link {
+            project_id: project.to_string(),
+            tm_id: a.to_string(),
+            priority: None,
+            read_only: false,
+        })
+        .await;
+        run(&rt, TmCommand::Link {
+            project_id: project.to_string(),
+            tm_id: b.to_string(),
+            priority: Some(0),
+            read_only: true,
+        })
+        .await;
+        run(&rt, TmCommand::Relink {
+            project_id: project.to_string(),
+            tm_id: a.to_string(),
+            priority: Some(5),
+            read_only: None,
+        })
+        .await;
+        run(&rt, TmCommand::Unlink {
+            project_id: project.to_string(),
+            tm_id: b.to_string(),
+        })
+        .await;
+
+        assert_eq!(rows(&rt.db, &project), vec![(a.to_string(), 5, 0)]);
+        assert_eq!(mirror(&rt.db, &project), vec![a.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cli_double_linking_fails_by_name() {
+        let rt = Runtime::in_memory();
+        let project = insert_test_project(&rt.db);
+        let a = memory(&rt.db, "A");
+        run(&rt, TmCommand::Link {
+            project_id: project.to_string(),
+            tm_id: a.to_string(),
+            priority: None,
+            read_only: false,
+        })
+        .await;
+
+        let error = TmArgs {
+            cmd: TmCommand::Link {
+                project_id: project.to_string(),
+                tm_id: a.to_string(),
+                priority: None,
+                read_only: false,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("already linked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn cli_linking_a_memory_that_does_not_exist_fails_by_name() {
+        let rt = Runtime::in_memory();
+        let project = insert_test_project(&rt.db);
+
+        let error = TmArgs {
+            cmd: TmCommand::Link {
+                project_id: project.to_string(),
+                tm_id: Uuid::new_v4().to_string(),
+                priority: None,
+                read_only: false,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("not found"), "{error}");
     }
 }

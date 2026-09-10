@@ -129,6 +129,26 @@ export interface EditResponseV2 {
   outcome: EditOutcomeV2;
 }
 
+/** What a confirm learned, or why it learned nothing. */
+export interface ConfirmReceipt {
+  operation_id: string;
+  segment_id: string;
+  revision: number;
+  status: string;
+  status_changed: boolean;
+  tm: { tu_id: string; tm_id: string; created: boolean } | null;
+  learned: boolean;
+  not_learned: 'no_eligible_project_tm' | 'empty_target' | 'empty_source' | null;
+}
+
+/**
+ * `confirm_segment` on the wire. A stale revision is a conflict, not an
+ * error string: the editor keeps the draft and says the row moved.
+ */
+export type ConfirmOutcome =
+  | { confirmed: ConfirmReceipt }
+  | { conflict: { expected: number; actual: number } };
+
 // ---- batch / grid / undo -----------------------------------------------------
 
 export interface BatchSegmentPatchV2 {

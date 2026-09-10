@@ -1,0 +1,296 @@
+//! The memories a project has, as operations rather than as a settings blob.
+//!
+//! # One authority
+//!
+//! Two mechanisms used to describe the same relationship. `project_tm_links`
+//! is a real relation with an index that already travels in the archive;
+//! `ProjectSettings.tm_ids` is a JSON array inside `projects.settings` that
+//! the whole frontend reads. Neither was authoritative: the table had no
+//! writer outside tests, and the array cannot express `priority` or
+//! `read_only`. A read-only memory is a policy the product must be able to
+//! state, and a JSON array of ids has nowhere to put it.
+//!
+//! **`project_tm_links` wins.** `settings.tm_ids` is retained as a *derived
+//! mirror* for wire compatibility with a frontend that reads it
+//! (`EditorView`, `TMPanel`, `ProjectSettingsView`, `PreTranslationDialog`),
+//! written only by this module, in the same transaction as the links it
+//! mirrors, and never read as a source of truth in Rust. If the two ever
+//! disagree, the links win: the next operation rewrites the mirror from them.
+//!
+//! # The operations
+//!
+//! [`link_tm`], [`unlink_tm`], [`set_tm_link`] and [`list_tm_links`] are the
+//! whole surface, and the desktop command, the CLI subcommand and the MCP tool
+//! are three thin front ends over them. Linking a memory that does not exist,
+//! or linking one twice, fails by name rather than silently replacing a row —
+//! `INSERT OR REPLACE` would quietly discard a `read_only` flag somebody set.
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use uuid::Uuid;
+
+use crate::db::tm_repo::{self, ProjectTmLink};
+use crate::db::{Database, DbError};
+
+/// Errors from changing which memories a project has.
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectResourceError {
+    /// A pooled-connection failure.
+    #[error(transparent)]
+    Database(#[from] DbError),
+
+    /// A raw SQLite failure on this module's own transaction.
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// The settings blob could not be read or written as JSON.
+    #[error("project settings are not valid JSON: {0}")]
+    Settings(#[from] serde_json::Error),
+
+    /// No such project.
+    #[error("Project {0} not found")]
+    ProjectNotFound(Uuid),
+
+    /// No such translation memory.
+    #[error("Translation memory {0} not found")]
+    TmNotFound(Uuid),
+
+    /// The memory is already linked to this project.
+    #[error("Translation memory {tm_id} is already linked to project {project_id}")]
+    AlreadyLinked {
+        /// The project.
+        project_id: Uuid,
+        /// The memory.
+        tm_id: Uuid,
+    },
+
+    /// The memory is not linked to this project, so there is nothing to
+    /// unlink or reflag.
+    #[error("Translation memory {tm_id} is not linked to project {project_id}")]
+    NotLinked {
+        /// The project.
+        project_id: Uuid,
+        /// The memory.
+        tm_id: Uuid,
+    },
+}
+
+type Result<T> = std::result::Result<T, ProjectResourceError>;
+
+// ============================================================
+// Reads
+// ============================================================
+
+/// Every memory linked to a project, in priority order, with its type and its
+/// `read_only` flag.
+pub fn list_tm_links(db: &Database, project_id: &Uuid) -> Result<Vec<ProjectTmLink>> {
+    let conn = db.get()?;
+    require_project(&conn, project_id)?;
+    Ok(tm_repo::list_project_tm_links(&conn, project_id)?)
+}
+
+/// The ids of a project's memories, in priority order.
+///
+/// **This is the one resolver.** Every reader — the match service, the
+/// pre-translation path, the desktop command, the CLI and the MCP server —
+/// asks this rather than reading a settings blob, so a memory linked through
+/// any adapter is searched by all of them.
+pub fn project_tm_ids(conn: &Connection, project_id: &Uuid) -> std::result::Result<Vec<Uuid>, DbError> {
+    Ok(tm_repo::list_project_tm_links(conn, project_id)?
+        .into_iter()
+        .map(|link| link.tm_id)
+        .collect())
+}
+
+// ============================================================
+// Writes
+// ============================================================
+
+/// Link a memory to a project.
+///
+/// `priority` defaults to one past the highest priority already linked, so
+/// linking without saying anything appends. `read_only` states that the
+/// project may search the memory but must never write to it — which is what
+/// `settings.tm_ids` could not say at all.
+///
+/// Fails with [`ProjectResourceError::AlreadyLinked`] rather than replacing an
+/// existing row: replacing would silently discard a `read_only` flag.
+pub fn link_tm(
+    db: &Database,
+    project_id: &Uuid,
+    tm_id: &Uuid,
+    priority: Option<i32>,
+    read_only: bool,
+) -> Result<Vec<ProjectTmLink>> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, project_id)?;
+    require_tm(&tx, tm_id)?;
+    if tm_repo::find_tm_link(&tx, project_id, tm_id)?.is_some() {
+        return Err(ProjectResourceError::AlreadyLinked {
+            project_id: *project_id,
+            tm_id: *tm_id,
+        });
+    }
+    let priority = match priority {
+        Some(explicit) => explicit,
+        None => next_priority(&tx, project_id)?,
+    };
+    tx.execute(
+        "INSERT INTO project_tm_links (project_id, tm_id, priority, read_only)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            project_id.to_string(),
+            tm_id.to_string(),
+            priority,
+            read_only as i64
+        ],
+    )?;
+    let links = sync_mirror(&tx, project_id)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+/// Unlink a memory from a project. The memory itself is untouched: unlinking
+/// is a statement about this project, not about the translator's corpus.
+pub fn unlink_tm(db: &Database, project_id: &Uuid, tm_id: &Uuid) -> Result<Vec<ProjectTmLink>> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, project_id)?;
+    let removed = tx.execute(
+        "DELETE FROM project_tm_links WHERE project_id = ?1 AND tm_id = ?2",
+        rusqlite::params![project_id.to_string(), tm_id.to_string()],
+    )?;
+    if removed == 0 {
+        return Err(ProjectResourceError::NotLinked {
+            project_id: *project_id,
+            tm_id: *tm_id,
+        });
+    }
+    let links = sync_mirror(&tx, project_id)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+/// Change a link's flags. `None` for either field leaves it as it is, so
+/// "make this memory read-only" does not have to restate its priority.
+pub fn set_tm_link(
+    db: &Database,
+    project_id: &Uuid,
+    tm_id: &Uuid,
+    priority: Option<i32>,
+    read_only: Option<bool>,
+) -> Result<Vec<ProjectTmLink>> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, project_id)?;
+    let Some(current) = tm_repo::find_tm_link(&tx, project_id, tm_id)? else {
+        return Err(ProjectResourceError::NotLinked {
+            project_id: *project_id,
+            tm_id: *tm_id,
+        });
+    };
+    tx.execute(
+        "UPDATE project_tm_links SET priority = ?3, read_only = ?4
+         WHERE project_id = ?1 AND tm_id = ?2",
+        rusqlite::params![
+            project_id.to_string(),
+            tm_id.to_string(),
+            priority.unwrap_or(current.priority),
+            read_only.unwrap_or(current.read_only) as i64
+        ],
+    )?;
+    let links = sync_mirror(&tx, project_id)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+// ============================================================
+// The mirror
+// ============================================================
+
+/// Rewrite `settings.tm_ids` from the links, on the caller's transaction.
+///
+/// Called by every write above, in the same transaction as the link change,
+/// so the frontend that reads the blob can never observe the two disagreeing.
+/// Every other key of the settings object is preserved untouched: this writes
+/// one field of somebody else's JSON, it does not round-trip the whole thing
+/// through a Rust struct that would drop what it does not know about.
+pub(crate) fn sync_mirror(conn: &Connection, project_id: &Uuid) -> Result<Vec<ProjectTmLink>> {
+    let links = tm_repo::list_project_tm_links(conn, project_id)?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT settings FROM projects WHERE id = ?",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Err(ProjectResourceError::ProjectNotFound(*project_id));
+    };
+    let mut settings: serde_json::Value = if raw.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&raw)?
+    };
+    if !settings.is_object() {
+        settings = serde_json::json!({});
+    }
+    let mirror = serde_json::Value::from(
+        links
+            .iter()
+            .map(|link| serde_json::Value::from(link.tm_id.to_string()))
+            .collect::<Vec<_>>(),
+    );
+    settings
+        .as_object_mut()
+        .expect("settings was just forced to an object")
+        .insert("tm_ids".to_string(), mirror);
+    conn.execute(
+        "UPDATE projects SET settings = ?2 WHERE id = ?1",
+        rusqlite::params![project_id.to_string(), settings.to_string()],
+    )?;
+    Ok(links)
+}
+
+// ============================================================
+// Small shared reads
+// ============================================================
+
+fn require_project(conn: &Connection, project_id: &Uuid) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(ProjectResourceError::ProjectNotFound(*project_id))
+    }
+}
+
+fn require_tm(conn: &Connection, tm_id: &Uuid) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM translation_memories WHERE id = ?)",
+        [tm_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(ProjectResourceError::TmNotFound(*tm_id))
+    }
+}
+
+fn next_priority(conn: &Connection, project_id: &Uuid) -> Result<i32> {
+    let highest: Option<i32> = conn.query_row(
+        "SELECT MAX(priority) FROM project_tm_links WHERE project_id = ?",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(highest.map_or(0, |value| value.saturating_add(1)))
+}
+
+#[cfg(test)]
+#[path = "project_resources_tests.rs"]
+mod tests;

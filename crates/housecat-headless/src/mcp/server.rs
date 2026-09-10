@@ -658,6 +658,55 @@ fn tools() -> Vec<Tool> {
                 &["query", "source_lang", "target_lang", "tm_ids"],
             ),
         ),
+        Tool::new(
+            "project_tm_links",
+            "List the memories linked to a project, in priority order, with read_only",
+            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
+        ),
+        Tool::new(
+            "project_tm_link",
+            "Link a translation memory to a project. `project_tm_links` is the authority \
+             for which memories a project has; ProjectSettings.tm_ids is a mirror the same \
+             service rewrites in the same transaction. Linking a memory that does not exist, \
+             or one that is already linked, is an error.",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "tm_id": p_str("TM UUID to link"),
+                    "priority": p_int("Search priority, lower first; defaults to appended"),
+                    "read_only": p_bool(
+                        "The project may search this memory but must never write to it. \
+                         A read-only link is never a confirm destination.",
+                    ),
+                }),
+                &["tm_id"],
+            ),
+        ),
+        Tool::new(
+            "project_tm_unlink",
+            "Unlink a translation memory from a project. The memory itself is untouched.",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "tm_id": p_str("TM UUID to unlink"),
+                }),
+                &["tm_id"],
+            ),
+        ),
+        Tool::new(
+            "project_tm_relink",
+            "Change a project TM link's priority or its read-only flag; an omitted field \
+             is left as it is",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "tm_id": p_str("TM UUID whose link to change"),
+                    "priority": p_int("New search priority"),
+                    "read_only": p_bool("New read-only flag"),
+                }),
+                &["tm_id"],
+            ),
+        ),
         Tool::new("glossary_list", "List all glossaries", no_args()),
         Tool::new(
             "glossary_entries",
@@ -1084,6 +1133,10 @@ impl HousecatMcp {
             "tm_export_tmx" => self.tm_export_tmx(params).await,
             "tm_find_matches" => self.tm_find_matches(params).await,
             "tm_concordance" => self.tm_concordance(params).await,
+            "project_tm_links" => self.project_tm_links(params).await,
+            "project_tm_link" => self.project_tm_link(params).await,
+            "project_tm_unlink" => self.project_tm_unlink(params).await,
+            "project_tm_relink" => self.project_tm_relink(params).await,
             "glossary_list" => self.glossary_list().await,
             "glossary_entries" => self.glossary_entries(params).await,
             "glossary_match" => self.glossary_match(params).await,
@@ -1635,6 +1688,54 @@ impl HousecatMcp {
 
         let results = tm_match::concordance_search(&self.rt.db, &query).map_err(internal)?;
         Self::ok(results)
+    }
+
+    // -- which memories a project has (L04-06) -----------------------------
+
+    async fn project_tm_links(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let links = project_resources::list_tm_links(&self.rt.db, &project_id).map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    async fn project_tm_link(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let tm_id = req_uuid(params, "tm_id")?;
+        let links = project_resources::link_tm(
+            &self.rt.db,
+            &project_id,
+            &tm_id,
+            opt_i64(params, "priority").map(|value| value as i32),
+            opt_bool(params, "read_only").unwrap_or(false),
+        )
+        .map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    async fn project_tm_unlink(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let tm_id = req_uuid(params, "tm_id")?;
+        let links =
+            project_resources::unlink_tm(&self.rt.db, &project_id, &tm_id).map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    async fn project_tm_relink(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let tm_id = req_uuid(params, "tm_id")?;
+        let links = project_resources::set_tm_link(
+            &self.rt.db,
+            &project_id,
+            &tm_id,
+            opt_i64(params, "priority").map(|value| value as i32),
+            opt_bool(params, "read_only"),
+        )
+        .map_err(internal)?;
+        Self::ok(json!({ "links": links }))
     }
 
     // -- glossary ----------------------------------------------------------
@@ -2595,17 +2696,24 @@ mod tests {
         "segment_grid_v2",
         "segment_undo_v2",
         "segment_resume_v2",
+        // L04-06: `project_tm_links` is the authority for a project's
+        // memories, so linking one is an operation every adapter can reach.
+        "project_tm_links",
+        "project_tm_link",
+        "project_tm_unlink",
+        "project_tm_relink",
     ];
 
     /// The catalogue count is recorded here on purpose so a tool added or
     /// dropped by accident is a visible change. L02-08 raised it from 39 to
     /// 44; L07-03 added `file_export_preserved`: 45; L00-02 item 10 added the
     /// four archive tools: 49; L04-05 added `segment_confirm` and
-    /// `tm_import_bilingual`: 51.
+    /// `tm_import_bilingual`: 51; L04-06 added the four project-TM link
+    /// operations: 55.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 51);
-        assert_eq!(EXPECTED.len(), 51);
+        assert_eq!(tools().len(), 55);
+        assert_eq!(EXPECTED.len(), 55);
     }
 
     #[test]
@@ -3442,6 +3550,62 @@ mod tests {
         serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 
+    /// A project TM recorded the way every project in the wild records one:
+    /// named in `settings.tm_ids`, with no `project_tm_links` row. Opening
+    /// the database is what adopts it.
+    fn legacy_project_tm(mcp: &HousecatMcp, project_id: &Uuid) -> Uuid {
+        use housecat_core::models::{LanguageCode, TmType, TranslationMemory};
+
+        let mut tm = TranslationMemory::new_master(
+            "Project TM".into(),
+            LanguageCode::new_unchecked("ja"),
+            LanguageCode::new_unchecked("en"),
+        );
+        tm.tm_type = TmType::Project;
+        housecat_core::db::TmRepository::new(&mcp.rt.db)
+            .create_tm(&tm)
+            .unwrap();
+        {
+            let conn = mcp.rt.db.get().unwrap();
+            conn.execute(
+                "UPDATE projects SET settings = ?2 WHERE id = ?1",
+                [
+                    project_id.to_string(),
+                    json!({ "tm_ids": [tm.id.to_string()] }).to_string(),
+                ],
+            )
+            .unwrap();
+            let links: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM project_tm_links WHERE project_id = ?",
+                    [project_id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(links, 0, "before: no link rows at all");
+        }
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        tm.id
+    }
+
+    /// The end-to-end assertion L04-05 could not make, through the MCP
+    /// adapter: adoption on open, then a confirm that actually learns.
+    #[tokio::test]
+    async fn mcp_segment_confirm_learns_in_an_adopted_pre_existing_project() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let tm = legacy_project_tm(&mcp, &project_id);
+        set_target(&mcp, &segment_id, 0, "I hate you.").await;
+
+        let receipt = confirm(&mcp, &segment_id, 1).await;
+
+        assert_eq!(receipt["learned"], json!(true), "{receipt}");
+        assert_eq!(receipt["tm"]["tm_id"], json!(tm.to_string()));
+        let units = stored_units(&mcp, &tm);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0].target, "I hate you.");
+        assert_eq!(units[0].created_by.as_deref(), Some("mcp:local"));
+    }
+
     /// The MCP tool reaches the same confirm service, writes into the same
     /// resolved destination and leaves the same unit the desktop command and
     /// the CLI leave.
@@ -4028,6 +4192,138 @@ mod tests {
 
     fn object(value: Value) -> JsonObject {
         value.as_object().unwrap().clone()
+    }
+
+    // ====================================================================
+    // L04-06 item 2: a project's memories, through the MCP adapter
+    // ====================================================================
+
+    /// `Self::ok` returns text content only, so a link tool's body is read
+    /// out of the text block rather than through `structured_result`.
+    async fn text_body(mcp: &HousecatMcp, name: &str, params: &JsonObject) -> Value {
+        let response = mcp
+            .dispatch(name, params)
+            .await
+            .unwrap_or_else(|error| panic!("{name} returned a protocol error: {error:?}"));
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        let wire = serde_json::to_value(&result).unwrap();
+        serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// The shared script — link A appended, link B read-only at priority 0,
+    /// move A to priority 5, unlink B — run identically in
+    /// `src-tauri/src/commands/tm.rs` and `crates/housecat-headless/src/cli/tm.rs`.
+    /// All three assert these same rows and this same mirror.
+    #[tokio::test]
+    async fn mcp_link_unlink_and_relink_write_the_links_and_the_mirror() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TmType, TranslationMemory};
+
+        let dir = TempDir::new("project-tm-links");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+
+        let memory = |name: &str| {
+            let mut tm = TranslationMemory::new_master(
+                name.to_owned(),
+                LanguageCode::new_unchecked("ja-JP"),
+                LanguageCode::new_unchecked("en-US"),
+            );
+            tm.tm_type = TmType::Project;
+            TmRepository::new(&mcp.rt.db).create_tm(&tm).unwrap();
+            tm.id
+        };
+        let a = memory("A");
+        let b = memory("B");
+
+        text_body(&mcp, "project_tm_link", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": a.to_string(),
+        }))).await;
+        text_body(&mcp, "project_tm_link", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": b.to_string(),
+            "priority": 0, "read_only": true,
+        }))).await;
+        text_body(&mcp, "project_tm_relink", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": a.to_string(), "priority": 5,
+        }))).await;
+        text_body(&mcp, "project_tm_unlink", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": b.to_string(),
+        }))).await;
+
+        let conn = mcp.rt.db.get().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT tm_id, priority, read_only FROM project_tm_links
+                 WHERE project_id = ? ORDER BY priority, tm_id",
+            )
+            .unwrap();
+        let rows: Vec<(String, i32, i64)> = stmt
+            .query_map([project_id.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(a.to_string(), 5, 0)]);
+
+        let raw: String = conn
+            .query_row(
+                "SELECT settings FROM projects WHERE id = ?",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap()["tm_ids"],
+            json!([a.to_string()]),
+            "the mirror follows the links"
+        );
+        drop(stmt);
+        drop(conn);
+
+        let listed = text_body(&mcp, "project_tm_links", &object(json!({
+            "project_id": project_id.to_string(),
+        }))).await;
+        assert_eq!(listed["links"][0]["tm_id"], a.to_string());
+        assert_eq!(listed["links"][0]["priority"], 5);
+        assert_eq!(listed["links"][0]["read_only"], false);
+    }
+
+    #[tokio::test]
+    async fn mcp_double_linking_and_unknown_memories_fail_by_name() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TmType, TranslationMemory};
+
+        let dir = TempDir::new("project-tm-links-errors");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        let mut tm = TranslationMemory::new_master(
+            "A".to_owned(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        tm.tm_type = TmType::Project;
+        TmRepository::new(&mcp.rt.db).create_tm(&tm).unwrap();
+
+        text_body(&mcp, "project_tm_link", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
+        }))).await;
+
+        let repeat = mcp
+            .dispatch("project_tm_link", &object(json!({
+                "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
+            })))
+            .await;
+        assert!(format!("{repeat:?}").contains("already linked"), "{repeat:?}");
+
+        let ghost = mcp
+            .dispatch("project_tm_link", &object(json!({
+                "project_id": project_id.to_string(), "tm_id": Uuid::new_v4().to_string(),
+            })))
+            .await;
+        assert!(format!("{ghost:?}").contains("not found"), "{ghost:?}");
     }
 
     /// A project with one file and three segments sharing a source, all absent.
