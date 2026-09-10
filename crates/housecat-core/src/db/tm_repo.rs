@@ -419,7 +419,12 @@ impl<'a> TmRepository<'a> {
         Ok(())
     }
 
-    /// Bulk insert TUs (for import)
+    /// Bulk insert TUs (for import), in one transaction.
+    ///
+    /// The statement loop lives in [`insert_tus`]; this is that function on a
+    /// pooled connection with a transaction of its own. A service that
+    /// already holds a transaction calls [`insert_tus`] directly so the
+    /// import commits with whatever else that transaction is doing.
     pub fn bulk_insert_tus(&self, tus: &[TranslationUnit]) -> DbResult<usize> {
         if tus.is_empty() {
             return Ok(0);
@@ -427,56 +432,9 @@ impl<'a> TmRepository<'a> {
 
         let mut conn = self.db.get()?;
         let tx = conn.transaction()?;
-        
-        {
-            let mut stmt = tx.prepare(
-                r#"
-                INSERT INTO translation_units 
-                (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
-                 context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
-                 usage_count, created_by, origin, quality, metadata,
-                 voice_character_key, voice_phase_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                "#,
-            )?;
-
-            for tu in tus {
-                let metadata_json = serde_json::to_string(&tu.metadata).unwrap_or_default();
-                stmt.execute(params![
-                    tu.id.to_string(),
-                    tu.tm_id.to_string(),
-                    tu.source_lang.as_str(),
-                    tu.target_lang.as_str(),
-                    tu.source,
-                    tu.target,
-                    tu.source_normalized,
-                    tu.source_hash as i64,
-                    tu.context_prev,
-                    tu.context_next,
-                    tu.context_prev_hash.map(|h| h as i64),
-                    tu.created_at.to_rfc3339(),
-                    tu.modified_at.to_rfc3339(),
-                    tu.last_used_at.map(|dt| dt.to_rfc3339()),
-                    tu.usage_count,
-                    tu.created_by,
-                    tu.origin,
-                    tu.quality,
-                    metadata_json,
-                    tu.voice_character_key,
-                    tu.voice_phase_key,
-                ])?;
-            }
-        }
-
-        // Update TM entry counts
-        let tm_id = tus[0].tm_id.to_string();
-        tx.execute(
-            "UPDATE translation_memories SET entry_count = entry_count + ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
-            params![tus.len() as i64, tm_id],
-        )?;
-
+        let inserted = insert_tus(&tx, tus)?;
         tx.commit()?;
-        Ok(tus.len())
+        Ok(inserted)
     }
 
     // =========================================================
@@ -611,6 +569,60 @@ pub fn find_tm_link(
     Ok(link)
 }
 
+/// One `project_tm_links` row together with the type of the memory it points
+/// at — everything a caller needs to decide whether the project may *write*
+/// to that memory.
+///
+/// [`super::ProjectRepository::get_linked_tm_ids`] returns only the ids,
+/// discarding `priority` and `read_only`, so no caller outside
+/// `confirm_to_tm_in_tx` could see the read-only flag at all. This is the
+/// adjacent read that can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTmLink {
+    /// The linked memory.
+    pub tm_id: Uuid,
+    /// Search priority; lower sorts first.
+    pub priority: i32,
+    /// The project may read this memory but must not write to it.
+    pub read_only: bool,
+    /// What kind of memory it is. A Master or Reference memory is never a
+    /// write destination however the link is flagged.
+    pub tm_type: TmType,
+}
+
+/// Every memory linked to `project_id`, in priority order, with its type and
+/// its read-only flag, on the given connection.
+///
+/// Ordered by `(priority, tm_id)` so the choice a caller makes from this list
+/// is deterministic when two links share a priority.
+pub fn list_project_tm_links(
+    conn: &Connection,
+    project_id: &Uuid,
+) -> DbResult<Vec<ProjectTmLink>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT l.tm_id, l.priority, l.read_only, m.tm_type
+        FROM project_tm_links l
+        JOIN translation_memories m ON m.id = l.tm_id
+        WHERE l.project_id = ?
+        ORDER BY l.priority, l.tm_id
+        "#,
+    )?;
+    let links = stmt
+        .query_map([project_id.to_string()], |row| {
+            let tm_id: String = row.get(0)?;
+            let tm_type: String = row.get(3)?;
+            Ok(ProjectTmLink {
+                tm_id: Uuid::parse_str(&tm_id).unwrap_or_else(|_| Uuid::nil()),
+                priority: row.get(1)?,
+                read_only: row.get::<_, i64>(2)? != 0,
+                tm_type: str_to_tm_type(&tm_type),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links)
+}
+
 /// Insert one unit and bump its memory's entry count, on the given
 /// connection. [`TmRepository::add_tu`] is this on a pooled connection.
 pub fn insert_tu(conn: &Connection, tu: &TranslationUnit) -> DbResult<()> {
@@ -657,6 +669,72 @@ pub fn insert_tu(conn: &Connection, tu: &TranslationUnit) -> DbResult<()> {
     )?;
 
     Ok(())
+}
+
+/// Insert many units and bump their memories' entry counts, on the given
+/// connection.
+///
+/// One prepared statement for the whole batch. It takes the caller's
+/// connection so a service that owns a transaction gets the whole import on
+/// that transaction: a failure anywhere leaves *no* units, rather than the
+/// prefix a chunked loop would leave behind.
+/// [`TmRepository::bulk_insert_tus`] is this wrapped in a transaction of its
+/// own.
+pub fn insert_tus(conn: &Connection, tus: &[TranslationUnit]) -> DbResult<usize> {
+    if tus.is_empty() {
+        return Ok(0);
+    }
+
+    let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    {
+        let mut stmt = conn.prepare(
+            r#"
+            INSERT INTO translation_units
+            (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
+             context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
+             usage_count, created_by, origin, quality, metadata,
+             voice_character_key, voice_phase_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "#,
+        )?;
+
+        for tu in tus {
+            let metadata_json = serde_json::to_string(&tu.metadata).unwrap_or_default();
+            stmt.execute(params![
+                tu.id.to_string(),
+                tu.tm_id.to_string(),
+                tu.source_lang.as_str(),
+                tu.target_lang.as_str(),
+                tu.source,
+                tu.target,
+                tu.source_normalized,
+                tu.source_hash as i64,
+                tu.context_prev,
+                tu.context_next,
+                tu.context_prev_hash.map(|h| h as i64),
+                tu.created_at.to_rfc3339(),
+                tu.modified_at.to_rfc3339(),
+                tu.last_used_at.map(|dt| dt.to_rfc3339()),
+                tu.usage_count,
+                tu.created_by,
+                tu.origin,
+                tu.quality,
+                metadata_json,
+                tu.voice_character_key,
+                tu.voice_phase_key,
+            ])?;
+            *counts.entry(tu.tm_id.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    for (tm_id, added) in counts {
+        conn.execute(
+            "UPDATE translation_memories SET entry_count = entry_count + ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+            params![added, tm_id],
+        )?;
+    }
+
+    Ok(tus.len())
 }
 
 /// The unit a confirm of `segment_id` at `revision` already wrote into

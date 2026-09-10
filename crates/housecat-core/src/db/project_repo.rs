@@ -522,6 +522,24 @@ impl<'a> ProjectRepository<'a> {
         Ok(ids)
     }
 
+    /// Every TM linked to a project, in priority order, **with** the
+    /// `read_only` flag and the memory's type.
+    ///
+    /// [`Self::get_linked_tm_ids`] projects the same rows down to ids, which
+    /// is right for "which memories do we search" and useless for "which
+    /// memory may a confirm teach": it discards the one column that answers
+    /// that. Rather than change `get_linked_tm_ids` — every caller of it
+    /// genuinely wants only the search list, and widening its return type
+    /// would churn them for nothing — this is an adjacent read that keeps the
+    /// columns. `services::confirm` decides eligibility from it.
+    pub fn get_project_tm_links(
+        &self,
+        project_id: &Uuid,
+    ) -> DbResult<Vec<crate::db::tm_repo::ProjectTmLink>> {
+        let conn = self.db.get()?;
+        crate::db::tm_repo::list_project_tm_links(&conn, project_id)
+    }
+
     // =========================================================
     // Project-Glossary Links
     // =========================================================

@@ -280,11 +280,16 @@ fn generated_ids_are_printed_and_all_single_edit_paths_use_revisioned_receipts()
         "1",
     ]);
     assert!(confirmed.status.success(), "{}", confirmed.stderr);
+    // L04-05: `segment confirm` prints a confirm receipt, not an edit
+    // outcome — it moves the status and files the translation in the
+    // project's writable project TM on one transaction. It still prints the
+    // retry identity it generated.
     let confirmed_json = parsed(&confirmed);
     let confirm_id = confirmed_json["operation_id"].as_str().unwrap();
-    let receipt = applied(&confirmed_json, confirm_id);
-    assert_eq!(receipt["segment"]["revision"], 2);
-    assert_eq!(receipt["segment"]["status"], "reviewed");
+    Uuid::parse_str(confirm_id).expect("CLI must print its generated retry ID");
+    assert_eq!(confirmed_json["revision"], 2);
+    assert_eq!(confirmed_json["status"], "reviewed");
+    assert_eq!(confirmed_json["status_changed"], true);
 
     let note = fixture.cli.run([
         "segment",

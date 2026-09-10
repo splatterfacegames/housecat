@@ -15,7 +15,9 @@ use housecat_core::services::batch_edit::{
     apply_grid_propagation_v2, apply_segment_batch_v2, resume_batch_operation_v2,
     undo_segment_batch_v2,
 };
+use housecat_core::services::confirm::{confirm_segment, ConfirmRequest};
 use housecat_core::services::edit::{apply_edit, apply_edit_v2};
+use housecat_core::services::tm_write::ConfirmTmPolicy;
 use housecat_core::services::find_replace::{
     build_pattern, replace_in_project, ReplaceOptions, ReplaceReport,
 };
@@ -56,15 +58,20 @@ enum SegmentCommand {
         #[arg(long)]
         operation_id: Option<Uuid>,
     },
-    /// Confirm a segment (mark reviewed)
+    /// Confirm a segment: mark it reviewed and file it in the project TM
     Confirm {
         id: String,
-        /// Revision returned by the read this edit is based on
+        /// Revision returned by the read this confirm is based on
         #[arg(long)]
         expected_revision: i64,
         /// Stable retry identity (generated and printed when omitted)
         #[arg(long)]
         operation_id: Option<Uuid>,
+        /// File the unit in this project TM instead of the one the project's
+        /// links resolve to. A Master, Reference, unlinked or read-only
+        /// memory is refused and the confirm does not happen.
+        #[arg(long)]
+        tm_id: Option<Uuid>,
     },
     /// Lock/unlock a segment
     Lock {
@@ -435,12 +442,21 @@ impl SegmentArgs {
                     ..SegmentPatch::default()
                 })?;
             }
-            SegmentCommand::Confirm { id, expected_revision, operation_id } => {
+            SegmentCommand::Confirm { id, expected_revision, operation_id, tm_id } => {
+                // Confirming is not an ordinary edit: it also teaches the
+                // project memory, on the same transaction. `services::confirm`
+                // is that operation, and the desktop command and the MCP
+                // `segment_confirm` tool call exactly this.
                 let uuid = Uuid::parse_str(id)?;
-                apply_cli_edit(rt, *operation_id, uuid, *expected_revision, SegmentPatch {
-                    status: FieldChange::Set(SegmentStatus::Reviewed),
-                    ..SegmentPatch::default()
-                })?;
+                let receipt = confirm_segment(&rt.db, &ConfirmRequest {
+                    segment_id: uuid,
+                    actor_id: ActorId(CLI_ACTOR_ID.to_string()),
+                    operation_id: OperationId(operation_id.unwrap_or_else(Uuid::new_v4)),
+                    expected_revision: Some(RevisionToken(*expected_revision)),
+                    policy: tm_id.map(|tm_id| ConfirmTmPolicy::ProjectResource { tm_id }),
+                })
+                .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
             }
             SegmentCommand::Lock { id, lock, expected_revision, operation_id } => {
                 let uuid = Uuid::parse_str(id)?;
@@ -647,5 +663,153 @@ mod find_replace_tests {
             )
             .unwrap();
         assert_eq!((count, actor.as_str(), schema), (1, CLI_ACTOR_ID, 2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! L04-05 item 3: the CLI `segment confirm` reaches
+    //! `services::confirm::confirm_segment`, and the stored units say what it
+    //! wrote. Assertions read the memory back rather than trusting a return
+    //! value.
+
+    use super::*;
+
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use housecat_core::db::{Database, ProjectRepository, TmRepository};
+    use housecat_core::models::{
+        FileFormat, FileStats, LanguageCode, Project, ProjectFile, Segment, TmType,
+        TranslationMemory, TranslationUnit,
+    };
+
+    /// A project, a file, a linked writable project TM and one translated
+    /// segment; returns `(segment_id, tm_id)`.
+    fn seed(db: &Database) -> (Uuid, Uuid) {
+        let project = Project::new(
+            "JA".into(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            PathBuf::from("."),
+        );
+        let project_repo = ProjectRepository::new(db);
+        project_repo.create_project(&project).unwrap();
+
+        let now = chrono::Utc::now();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            filename: "f.txt".into(),
+            format: FileFormat::Txt,
+            relative_path: PathBuf::from("f.txt"),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats::default(),
+            metadata: HashMap::new(),
+        };
+        project_repo.add_file(&file).unwrap();
+
+        let mut tm = TranslationMemory::new_master(
+            "Project TM".into(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        tm.tm_type = TmType::Project;
+        TmRepository::new(db).create_tm(&tm).unwrap();
+        project_repo.link_tm(&project.id, &tm.id, 0, false).unwrap();
+
+        let mut segment = Segment::new(file.id, project.id, 0, "きらい".into());
+        segment.set_target("I hate you.".into());
+        SegmentRepository::new(db)
+            .bulk_insert_segments(std::slice::from_ref(&segment))
+            .unwrap();
+
+        (segment.id, tm.id)
+    }
+
+    /// The units actually stored in `tm_id`, read straight back out of the
+    /// memory through the export snapshot (one read, no search filters).
+    fn stored_units(db: &Database, tm_id: &Uuid) -> Vec<TranslationUnit> {
+        TmRepository::new(db)
+            .export_snapshot(tm_id)
+            .unwrap()
+            .map(|(_, units)| units)
+            .unwrap_or_default()
+    }
+
+    fn status_of(db: &Database, segment_id: &Uuid) -> String {
+        format!(
+            "{:?}",
+            SegmentRepository::new(db)
+                .get_segment(segment_id)
+                .unwrap()
+                .unwrap()
+                .status
+        )
+    }
+
+    #[tokio::test]
+    async fn cli_confirm_learns_one_unit_in_the_project_tm() {
+        let rt = Runtime::in_memory();
+        let (segment, tm) = seed(&rt.db);
+
+        SegmentArgs {
+            cmd: SegmentCommand::Confirm {
+                id: segment.to_string(),
+                expected_revision: 0,
+                operation_id: None,
+                tm_id: None,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap();
+
+        let units = stored_units(&rt.db, &tm);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0].tm_id, tm);
+        assert_eq!(units[0].source, "きらい");
+        assert_eq!(units[0].target, "I hate you.");
+        assert_eq!(units[0].origin.as_deref(), Some("confirm"));
+        assert_eq!(units[0].created_by.as_deref(), Some("cli:local"));
+        let props = &units[0].metadata.properties;
+        assert_eq!(props["confirm.segment_id"], segment.to_string());
+        assert_eq!(props["confirm.revision"], "1");
+        assert!(props.contains_key("confirm.operation_id"));
+        assert!(props.contains_key("confirm.file_id"));
+
+        assert_eq!(status_of(&rt.db, &segment), "Reviewed");
+    }
+
+    /// A named destination is checked, not chosen: a Master memory fails the
+    /// confirm and the status change goes back with it.
+    #[tokio::test]
+    async fn cli_confirm_into_a_master_tm_is_refused_and_rolls_back() {
+        let rt = Runtime::in_memory();
+        let (segment, tm) = seed(&rt.db);
+        let master = TranslationMemory::new_master(
+            "Master".into(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        TmRepository::new(&rt.db).create_tm(&master).unwrap();
+
+        let error = SegmentArgs {
+            cmd: SegmentCommand::Confirm {
+                id: segment.to_string(),
+                expected_revision: 0,
+                operation_id: None,
+                tm_id: Some(master.id),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("Master"), "{error}");
+
+        assert!(stored_units(&rt.db, &tm).is_empty());
+        assert!(stored_units(&rt.db, &master.id).is_empty());
+        assert_eq!(status_of(&rt.db, &segment), "Translated");
     }
 }

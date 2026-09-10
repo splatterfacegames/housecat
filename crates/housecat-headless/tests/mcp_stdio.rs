@@ -33,6 +33,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_find",
     "tm_list",
     "tm_import_tmx",
+    "tm_import_bilingual",
     "tm_export_tmx",
     "tm_find_matches",
     "tm_concordance",
@@ -68,6 +69,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "voice_few_shot",
     // L02-08: version-fixed V2 surface (explicit target presence).
     "segment_edit_v2",
+    "segment_confirm",
     "segment_batch_v2",
     "segment_grid_v2",
     "segment_undo_v2",

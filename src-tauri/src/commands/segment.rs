@@ -5,7 +5,12 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::db::SegmentRepository;
-use crate::models::{ActorId, Segment, SegmentNote, SegmentStatus, NoteType, TargetState};
+use crate::models::{
+    ActorId, OperationId, RevisionToken, Segment, SegmentNote, SegmentStatus, NoteType, TargetState,
+};
+use housecat_core::services::confirm::{
+    confirm_segment as confirm_segment_service, ConfirmReceipt, ConfirmRequest,
+};
 use housecat_core::services::find_replace::{
     build_pattern, replace_in_project as replace_in_project_service, ReplaceOptions,
     SkippedReplacement,
@@ -96,15 +101,45 @@ pub(crate) fn update_segment_target_inner(
         .map_err(|e| e.to_string())
 }
 
+/// Confirm a segment: mark it reviewed **and** file what it says in the
+/// project memory, in one transaction.
+///
+/// This used to set a status and stop, which is why the central loop of a CAT
+/// tool did not close: nothing a translator confirmed ever became reusable.
+/// The whole operation lives in `services::confirm`; the CLI's
+/// `segment confirm` and the MCP `segment_confirm` tool call the same
+/// function with the same arguments, so the three cannot drift.
+///
+/// The receipt tells the caller whether a unit was learned, and when none was,
+/// why — so the UI can say "filed to <memory>" or "confirmed; no project
+/// memory to file it in" rather than guessing.
 #[tauri::command]
 pub async fn confirm_segment(
     state: State<'_, AppState>,
     id: String,
-) -> Result<(), String> {
-    let uuid = Uuid::parse_str(&id).map_err(|e| e.to_string())?;
-    let repo = SegmentRepository::new(&state.db);
-    repo.update_segment_status(&uuid, SegmentStatus::Reviewed)
-        .map_err(|e| e.to_string())
+    expected_revision: Option<i64>,
+) -> Result<ConfirmReceipt, String> {
+    confirm_segment_inner(&state.db, &id, expected_revision)
+}
+
+/// The body of `confirm_segment`, testable without a Tauri `State`.
+pub(crate) fn confirm_segment_inner(
+    db: &housecat_core::Database,
+    id: &str,
+    expected_revision: Option<i64>,
+) -> Result<ConfirmReceipt, String> {
+    let uuid = Uuid::parse_str(id).map_err(|e| e.to_string())?;
+    confirm_segment_service(
+        db,
+        &ConfirmRequest {
+            segment_id: uuid,
+            actor_id: ActorId(DESKTOP_ACTOR_ID.to_string()),
+            operation_id: OperationId(Uuid::new_v4()),
+            expected_revision: expected_revision.map(RevisionToken),
+            policy: None,
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -489,5 +524,139 @@ mod tests {
                 (2, String::new(), 1, 0),
             ]
         );
+    }
+
+    // ---------------------------------------------------------
+    // L04-05 item 3: the desktop confirm reaches the confirm
+    // service, and the rows say what it wrote.
+    // ---------------------------------------------------------
+
+    /// A project, a file, a linked writable project TM, and one translated
+    /// segment. Returns `(segment_id, tm_id)`.
+    fn seed_confirmable(db: &housecat_core::Database) -> (Uuid, Uuid) {
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let tm = Uuid::new_v4();
+        let segment = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?,'JA','ja-JP','en-US','.','{}')",
+            [project.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?,?,'f.txt','txt','f.txt')",
+            params![file.to_string(), project.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO translation_memories (id,name,tm_type,source_lang,target_lang,created_at,modified_at,entry_count)
+             VALUES (?,'Project TM','project','ja-JP','en-US','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0)",
+            [tm.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_tm_links (project_id,tm_id,priority,read_only) VALUES (?,?,0,0)",
+            params![project.to_string(), tm.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,0,'きらい','I hate you.',1,'translated','[]','{}',0)",
+            params![segment.to_string(), file.to_string(), project.to_string()],
+        )
+        .unwrap();
+        (segment, tm)
+    }
+
+    /// Every column of every unit, stringified — the row dump the packet asks
+    /// for, so an assertion is about what is stored rather than what was
+    /// returned.
+    fn unit_rows(db: &housecat_core::Database) -> Vec<std::collections::HashMap<String, String>> {
+        let conn = db.get().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT * FROM translation_units ORDER BY created_at, id")
+            .unwrap();
+        let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        stmt.query_map([], |row| {
+            let mut out = std::collections::HashMap::new();
+            for (i, name) in names.iter().enumerate() {
+                let value = match row.get_ref(i)? {
+                    rusqlite::types::ValueRef::Null => "NULL".to_string(),
+                    rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+                    rusqlite::types::ValueRef::Real(v) => v.to_string(),
+                    rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                    rusqlite::types::ValueRef::Blob(b) => format!("<blob {}>", b.len()),
+                };
+                out.insert(name.clone(), value);
+            }
+            Ok(out)
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn the_desktop_confirm_learns_one_unit_in_the_project_tm() {
+        let db = housecat_core::Database::in_memory().unwrap();
+        let (segment, tm) = seed_confirmable(&db);
+
+        let receipt = confirm_segment_inner(&db, &segment.to_string(), Some(0)).unwrap();
+
+        assert!(receipt.status_changed);
+        assert!(receipt.learned);
+        assert_eq!(receipt.tm.as_ref().unwrap().tm_id, tm);
+
+        let units = unit_rows(&db);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0]["tm_id"], tm.to_string());
+        assert_eq!(units[0]["source"], "きらい");
+        assert_eq!(units[0]["target"], "I hate you.");
+        assert_eq!(units[0]["origin"], "confirm");
+        assert_eq!(units[0]["created_by"], "desktop:local");
+        let props: std::collections::HashMap<String, String> =
+            serde_json::from_value(
+                serde_json::from_str::<serde_json::Value>(&units[0]["metadata"]).unwrap()
+                    ["properties"]
+                    .clone(),
+            )
+            .unwrap();
+        assert_eq!(props["confirm.segment_id"], segment.to_string());
+        assert_eq!(props["confirm.revision"], "1");
+        assert!(props.contains_key("confirm.operation_id"));
+        assert!(props.contains_key("confirm.file_id"));
+
+        let conn = db.get().unwrap();
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM segments WHERE id = ?",
+                [segment.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "reviewed");
+    }
+
+    /// A stale revision is a conflict, and nothing is written — neither the
+    /// status nor a unit.
+    #[test]
+    fn a_desktop_confirm_at_a_stale_revision_writes_nothing() {
+        let db = housecat_core::Database::in_memory().unwrap();
+        let (segment, _) = seed_confirmable(&db);
+
+        let error = confirm_segment_inner(&db, &segment.to_string(), Some(9)).unwrap_err();
+        assert!(error.contains("revision"), "{error}");
+
+        assert!(unit_rows(&db).is_empty());
+        let conn = db.get().unwrap();
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM segments WHERE id = ?",
+                [segment.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "translated");
     }
 }

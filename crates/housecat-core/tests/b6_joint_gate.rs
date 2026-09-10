@@ -405,6 +405,68 @@ fn every_adapter_reaches_the_shared_archive_services() {
     }
 }
 
+/// Gate 7b — every adapter reaches the one confirm service (L04-05).
+///
+/// Confirming is the moment the product's central loop closes, and it is now
+/// one function: a front end that cannot name it has a copy of it, which is
+/// exactly how the desktop and the CLI came to confirm two different ways
+/// before this slice.
+#[test]
+fn every_adapter_reaches_the_shared_confirm_service() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let adapters = [
+        "src-tauri/src/commands/segment.rs",
+        "crates/housecat-headless/src/cli/segment.rs",
+        "crates/housecat-headless/src/mcp/server.rs",
+    ];
+    for adapter in adapters {
+        let source = std::fs::read_to_string(repo.join(adapter))
+            .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        assert!(
+            source.contains("services::confirm"),
+            "{adapter} does not reach services::confirm; an adapter that cannot name the \
+             service has a copy of it",
+        );
+        assert!(
+            source.contains("ConfirmRequest"),
+            "{adapter} does not build a ConfirmRequest",
+        );
+    }
+}
+
+/// Gate 7c — every adapter reaches the one bilingual import (L04-05).
+///
+/// Bilingual import was desktop-only and reimplemented inline, chunked so a
+/// mid-import failure left a partially populated memory. There is one service
+/// now, and all three front ends must reach it.
+#[test]
+fn every_adapter_reaches_the_shared_bilingual_import() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let adapters = [
+        "src-tauri/src/commands/file.rs",
+        "crates/housecat-headless/src/cli/tm.rs",
+        "crates/housecat-headless/src/mcp/server.rs",
+    ];
+    for adapter in adapters {
+        let source = std::fs::read_to_string(repo.join(adapter))
+            .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        assert!(
+            source.contains("bilingual_import"),
+            "{adapter} does not reach services::bilingual_import",
+        );
+    }
+
+    // The desktop shell is where the private copy lived; it must not contain
+    // an insert loop of its own any more. (The MCP crate is excluded because
+    // its *tests* seed memories directly, which is not an adapter path.)
+    let desktop = std::fs::read_to_string(repo.join("src-tauri/src/commands/file.rs"))
+        .expect("the desktop file commands are readable");
+    assert!(
+        !desktop.contains("bulk_insert_tus"),
+        "the desktop shell still inserts units itself; the import loop belongs to the service",
+    );
+}
+
 /// Gate 8 — the presence pair is representable end to end through the model
 /// that every adapter shares. A pair the model refuses cannot reach storage,
 /// and the three legitimate populations all survive it.

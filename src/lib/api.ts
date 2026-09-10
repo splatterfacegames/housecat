@@ -820,12 +820,19 @@ export const tmApi = {
     precedingSource: string | undefined,
     followingSource: string | undefined,
     fuzzyThreshold: number | undefined,
-    options: ApiInvokeOptions
+    options: ApiInvokeOptions,
+    /**
+     * The segment being looked up. The backend resolves its voice scope from
+     * it when the project has voice matching enabled, which is the only way
+     * a voice-aware match can reach the editor. Omitted, or with voice off,
+     * the lookup behaves exactly as it did before.
+     */
+    segmentId?: string
   ): Promise<TmMatch[]> => {
     if (isTauri()) {
       return invoke('find_tm_matches', {
         request: { sourceText, sourceLang, targetLang, tmIds, projectId,
-          precedingSource, followingSource, fuzzyThreshold },
+          precedingSource, followingSource, fuzzyThreshold, segmentId },
       }, options);
     }
     await delay(150);

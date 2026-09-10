@@ -338,9 +338,19 @@ fn cli_drives_a_full_translation_round_trip() {
         "--expected-revision",
         &(first_revision + 1).to_string(),
     ]);
-    let confirmed = &confirmed["outcome"]["applied"]["value"];
-    assert_eq!(confirmed["segment"]["segment_id"], first_id);
-    assert_eq!(confirmed["segment"]["revision"], first_revision + 2);
+    // L04-05: `segment confirm` is no longer an ordinary edit. It is
+    // `services::confirm`, which moves the status *and* files the translation
+    // in the project's writable project TM on one transaction, and prints the
+    // confirm receipt rather than an edit outcome. This project has no linked
+    // project TM, so the confirm succeeds and says outright that it learned
+    // nothing — the old behaviour, now stated instead of assumed.
+    assert_eq!(confirmed["segment_id"], first_id);
+    assert_eq!(confirmed["revision"], first_revision + 2);
+    assert_eq!(confirmed["status"], "reviewed");
+    assert_eq!(confirmed["status_changed"], true);
+    assert_eq!(confirmed["learned"], false);
+    assert_eq!(confirmed["not_learned"], "no_eligible_project_tm");
+    assert_eq!(confirmed["tm"], serde_json::Value::Null);
 
     let fetched = cli.json(["segment", "get", &first_id]);
     assert_eq!(fetched["status"], "reviewed", "confirm did not stick");
