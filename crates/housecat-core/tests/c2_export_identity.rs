@@ -71,3 +71,39 @@ fn an_xliff_exported_from_the_database_declares_no_source_language() {
         "target-language is likewise absent today:\n{written}",
     );
 }
+
+/// The canonical writer dispatch has no arm for the office and publishing
+/// formats, which is the recorded blocker for the Wave C2 delivery scenario
+/// ("Produce usable documents, not just extracted text").
+///
+/// Reading and writing are separate dispatch tables (`parser/mod.rs:72` and
+/// `:150`), and they disagree. This test states which formats can be imported
+/// but never exported, so the asymmetry is visible rather than discovered by a
+/// translator at delivery time.
+#[test]
+fn the_writer_dispatch_refuses_every_office_and_publishing_format() {
+    use housecat_core::parser::{write_file_by_format, ParsedFile};
+
+    let directory = tempfile::tempdir().unwrap();
+    // Formats a project can hold that the canonical writer cannot emit. A
+    // *legacy* DOCX — one with no preserved epoch — is included deliberately:
+    // it reaches this dispatch and finds no arm, so it cannot be exported at
+    // all. XLSX has a `write_file` in `xlsx.rs` that nothing dispatches to.
+    for format in [FileFormat::Docx, FileFormat::Xlsx, FileFormat::Pptx] {
+        let file = ParsedFile {
+            segments: Vec::new(),
+            source_lang: None,
+            target_lang: None,
+            format,
+            metadata: Default::default(),
+        };
+        let path = directory.path().join(format!("out-{format:?}"));
+        let error = write_file_by_format(&path, &file)
+            .expect_err("the canonical writer must refuse this format today");
+        assert!(
+            format!("{error}").contains("not supported"),
+            "{format:?} failed for an unexpected reason: {error}",
+        );
+        assert!(!path.exists(), "{format:?} left an artifact behind");
+    }
+}
