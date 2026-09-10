@@ -6,10 +6,14 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::db::archive_store::ProvenanceClassification;
 use crate::db::{
     Database, DbError, NewOperation, NewOperationChange, NewOperationChangeV2, OperationRepoError,
     OperationRepository, RevisionSourceType, StoredOperation,
 };
+use crate::services::assets::{record_operation_provenance_in_tx, OperationIdentity};
 use crate::models::{
     ActorId, ApplyOutcome, BatchEditReceipt, EditReceipt, EditReceiptV2, EditSegmentRequest,
     EditSegmentRequestV2, FieldChange, OperationId, RevisionToken, SegmentChangeReceipt,
@@ -25,6 +29,8 @@ const MAX_ID_BYTES: usize = 255;
 pub enum EditServiceError {
     #[error(transparent)]
     Database(#[from] DbError),
+    #[error("provenance decision failed: {0}")]
+    Provenance(#[from] crate::db::archive_store::ArchiveStoreError),
     #[error("database operation failed: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -57,6 +63,26 @@ pub(crate) struct OperationEnvelope {
     pub(crate) request_json: String,
     pub(crate) request_sha256: String,
     pub(crate) legacy_source_type: RevisionSourceType,
+}
+
+impl OperationEnvelope {
+    /// The project scope of a batch: the canonical request's `project_id`
+    /// (every batch kind carries one), with the segments it addressed.
+    pub(crate) fn provenance_scope(
+        &self,
+        segment_ids: impl IntoIterator<Item = Uuid>,
+    ) -> Result<ProvenanceScope, EditServiceError> {
+        let project_id = serde_json::from_str::<serde_json::Value>(&self.request_json)?
+            .get("project_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or_else(|| {
+                OperationRepoError::InvalidStoredData(
+                    "batch canonical request has no project_id".into(),
+                )
+            })?;
+        Ok(ProvenanceScope::project(project_id, segment_ids.into_iter().collect()))
+    }
 }
 
 /// A fully computed segment state guarded by the revision the planner read.
@@ -96,10 +122,12 @@ pub fn apply_edit(
         tx.commit()?;
         return Ok(outcome);
     }
+    let scope = ProvenanceScope::for_segment(&tx, request.segment_id)?;
 
     if let Some((code, message)) = validate_request(request) {
         let outcome = rejected(code, message);
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -108,6 +136,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         tx.commit()?;
         return Ok(outcome);
@@ -116,6 +145,7 @@ pub fn apply_edit(
     let Some(before) = repo.load_segment_snapshot(request.segment_id)? else {
         let outcome = rejected("not_found", "segment does not exist");
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -124,6 +154,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         tx.commit()?;
         return Ok(outcome);
@@ -134,6 +165,7 @@ pub fn apply_edit(
             entity_ids: vec![request.segment_id],
         };
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -142,6 +174,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         tx.commit()?;
         return Ok(outcome);
@@ -157,6 +190,7 @@ pub fn apply_edit(
             "locked segments reject target, status, and match changes",
         );
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -165,6 +199,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         tx.commit()?;
         return Ok(outcome);
@@ -174,6 +209,7 @@ pub fn apply_edit(
         if let Some(message) = validate_voice_assignment(&tx, voice)? {
             let outcome = rejected("invalid_voice_assignment", message);
             insert_outcome(
+                &tx,
                 &repo,
                 request.operation_id,
                 &request.actor_id,
@@ -182,6 +218,7 @@ pub fn apply_edit(
                 &request_sha256,
                 &request_json,
                 &outcome,
+                &scope,
             )?;
             tx.commit()?;
             return Ok(outcome);
@@ -199,6 +236,7 @@ pub fn apply_edit(
             },
         };
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -207,6 +245,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         acknowledge_applied_draft(&repo, request, &request_json, &before)?;
         tx.commit()?;
@@ -219,6 +258,7 @@ pub fn apply_edit(
             "segment revision cannot be incremented",
         );
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -227,6 +267,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         tx.commit()?;
         return Ok(outcome);
@@ -239,6 +280,7 @@ pub fn apply_edit(
             entity_ids: vec![request.segment_id],
         };
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -247,6 +289,7 @@ pub fn apply_edit(
             &request_sha256,
             &request_json,
             &outcome,
+            &scope,
         )?;
         tx.commit()?;
         return Ok(outcome);
@@ -260,6 +303,7 @@ pub fn apply_edit(
         },
     };
     insert_outcome(
+        &tx,
         &repo,
         request.operation_id,
         &request.actor_id,
@@ -268,6 +312,7 @@ pub fn apply_edit(
         &request_sha256,
         &request_json,
         &outcome,
+        &scope,
     )?;
     repo.insert_segment_change(&NewOperationChange {
         operation_id: request.operation_id,
@@ -519,7 +564,49 @@ pub(crate) fn rejected<T>(code: impl Into<String>, message: impl Into<String>) -
     }
 }
 
+/// The typed project scope an operation is recorded under, and the segments
+/// it addressed (for its document context). Resolved before the first
+/// durable write; every `operations` row gets exactly one provenance
+/// decision in its own insert transaction (packet L00-02, item 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvenanceScope {
+    pub(crate) classification: ProvenanceClassification,
+    pub(crate) segment_ids: Vec<Uuid>,
+}
+
+impl ProvenanceScope {
+    pub(crate) fn project(project_id: Uuid, segment_ids: Vec<Uuid>) -> Self {
+        Self {
+            classification: ProvenanceClassification::Project { project_id },
+            segment_ids,
+        }
+    }
+
+    /// The scope of a single edit: the live segment's project, or
+    /// `workspace_unscoped` when no such segment exists — the request then
+    /// touches no project and its record must not block any project's
+    /// archive as an unattributed operation.
+    pub(crate) fn for_segment(conn: &Connection, segment_id: Uuid) -> Result<Self, EditServiceError> {
+        let project: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM segments WHERE id = ?",
+                [segment_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(match project.as_deref().and_then(|p| Uuid::parse_str(p).ok()) {
+            Some(project_id) => Self::project(project_id, vec![segment_id]),
+            None => Self {
+                classification: ProvenanceClassification::WorkspaceUnscoped,
+                segment_ids: vec![],
+            },
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_outcome<T: Serialize>(
+    tx: &Connection,
     repo: &OperationRepository<'_>,
     operation_id: OperationId,
     actor_id: &ActorId,
@@ -528,6 +615,7 @@ pub(crate) fn insert_outcome<T: Serialize>(
     request_sha256: &str,
     request_json: &str,
     outcome: &ApplyOutcome<T>,
+    scope: &ProvenanceScope,
 ) -> Result<(), EditServiceError> {
     let outcome_json = serde_json::to_string(outcome)?;
     repo.insert_operation(&NewOperation {
@@ -539,6 +627,20 @@ pub(crate) fn insert_outcome<T: Serialize>(
         request_json,
         outcome_json: &outcome_json,
     })?;
+    // Provenance at first durable record, in this transaction.
+    record_operation_provenance_in_tx(
+        tx,
+        &OperationIdentity {
+            operation_id: operation_id.0,
+            kind: kind.to_owned(),
+            request_schema,
+            actor_id: actor_id.0.clone(),
+            request_sha256: request_sha256.to_owned(),
+        },
+        scope.classification.clone(),
+        &scope.segment_ids,
+        "service:edit",
+    )?;
     Ok(())
 }
 
@@ -599,6 +701,7 @@ pub(crate) fn apply_planned_changes(
     changes: &[PlannedSegmentChange],
 ) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
     let repo = OperationRepository::new(tx);
+    let scope = operation.provenance_scope(changes.iter().map(|change| change.after.segment_id))?;
     if let Some(stored) = repo.find_operation(operation.operation_id)? {
         verify_stored_operation(&stored)?;
         if stored.request_json == operation.request_json {
@@ -622,6 +725,7 @@ pub(crate) fn apply_planned_changes(
         let Some(before) = repo.load_segment_snapshot(change.after.segment_id)? else {
             let outcome = rejected("not_found", "planned segment does not exist");
             insert_outcome(
+                tx,
                 &repo,
                 operation.operation_id,
                 &operation.actor_id,
@@ -630,6 +734,7 @@ pub(crate) fn apply_planned_changes(
                 &operation.request_sha256,
                 &operation.request_json,
                 &outcome,
+                &scope,
             )?;
             return Ok(outcome);
         };
@@ -643,6 +748,7 @@ pub(crate) fn apply_planned_changes(
             entity_ids: conflicts,
         };
         insert_outcome(
+            tx,
             &repo,
             operation.operation_id,
             &operation.actor_id,
@@ -651,6 +757,7 @@ pub(crate) fn apply_planned_changes(
             &operation.request_sha256,
             &operation.request_json,
             &outcome,
+            &scope,
         )?;
         return Ok(outcome);
     }
@@ -698,6 +805,7 @@ pub(crate) fn apply_planned_changes(
         value: BatchEditReceipt { changes: receipts },
     };
     insert_outcome(
+        tx,
         &repo,
         operation.operation_id,
         &operation.actor_id,
@@ -706,6 +814,7 @@ pub(crate) fn apply_planned_changes(
         &operation.request_sha256,
         &operation.request_json,
         &outcome,
+        &scope,
     )?;
     for (ordinal, (before, after)) in applied_changes.iter().enumerate() {
         repo.insert_segment_change(&NewOperationChange {
@@ -808,8 +917,10 @@ fn apply_edit_v2_with_failpoint(
         return Ok(outcome);
     }
 
+    let scope = ProvenanceScope::for_segment(&tx, request.segment_id)?;
     let record = |outcome: &ApplyOutcome<EditReceiptV2>| -> Result<(), EditServiceError> {
         insert_outcome(
+            &tx,
             &repo,
             request.operation_id,
             &request.actor_id,
@@ -818,6 +929,7 @@ fn apply_edit_v2_with_failpoint(
             &request_sha256,
             &request_json,
             outcome,
+            &scope,
         )
     };
 
@@ -1118,3 +1230,7 @@ fn legacy_source_for_patch_v2(patch: &SegmentPatchV2) -> RevisionSourceType {
 #[cfg(test)]
 #[path = "edit_v2_tests.rs"]
 mod edit_v2_tests;
+
+#[cfg(test)]
+#[path = "provenance_tests.rs"]
+mod provenance_tests;

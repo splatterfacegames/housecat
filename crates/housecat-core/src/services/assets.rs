@@ -28,7 +28,7 @@ use crate::db::archive_store::{
     NewOwnerEvent, Phase, PreservedReference,
     NewProvenanceDecision, OperationProvenanceRepository, OwnerTable, PreservedDocumentRepository,
     PreservedDocumentRow, ProjectWitness, ProvenanceClassification, ProvenanceDecisionRow,
-    RetainedManifestVerifier, SharedCardLink, DOCX_PRESERVED_V1,
+    EvidenceKind, RetainedManifestVerifier, SharedCardLink, DOCX_PRESERVED_V1,
 };
 use crate::db::Database;
 use crate::models::operation_v2::TargetState;
@@ -76,7 +76,21 @@ pub struct AssetProducers<'a> {
 }
 
 /// Bytes staged during a transaction, discarded if it does not commit.
-struct StagedPaths(Vec<String>);
+///
+/// Public so a caller composing a producer into its own transaction
+/// (`register_preserved_original_in_tx`) can discard what was staged when
+/// that transaction does not commit; a committed catalog row keeps its path.
+#[derive(Debug, Default)]
+pub struct StagedPaths(Vec<String>);
+
+impl StagedPaths {
+    /// Remove every staged path no committed catalog row references.
+    pub fn discard(self, store: &AssetStore, conn: &Connection) {
+        for path in self.0 {
+            let _ = store.discard_unreferenced(conn, &path);
+        }
+    }
+}
 
 impl<'a> AssetProducers<'a> {
     pub fn new(db: &'a Database, store: &'a AssetStore) -> Self {
@@ -98,9 +112,7 @@ impl<'a> AssetProducers<'a> {
             }
             Err(error) => {
                 drop(tx);
-                for path in staged.0 {
-                    let _ = self.store.discard_unreferenced(&conn, &path);
-                }
+                staged.discard(self.store, &conn);
                 Err(error)
             }
         }
@@ -247,35 +259,10 @@ impl<'a> AssetProducers<'a> {
         edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
     ) -> ArchiveStoreResult<ProducerReceipt> {
         self.transact(|tx, _| {
-            let ctx = OwnerContext::open(tx, self.store, owner)?;
-            ctx.require_chain()?;
             if !hold.is_zero() {
                 std::thread::sleep(hold);
             }
-            edit(tx)?;
-            let events = AssetOwnerEventRepository::new(tx);
-            let after = events.capture_owner_row(owner.table, owner.id)?;
-            let asset = ctx.before_asset();
-            let owner_event = events.append(
-                &ctx.lease,
-                NewOwnerEvent {
-                    project_id: ctx.project_id,
-                    owner_table: owner.table,
-                    owner_row_id: owner.id,
-                    action: EventAction::Update,
-                    before: Some(ctx.before.clone()),
-                    after: Some(after.clone()),
-                    before_asset: asset.clone(),
-                    after_asset: asset.clone(),
-                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
-                    membership_before: None,
-                    retained_draft_keys: vec![],
-                    evidence_origin: EvidenceOrigin::Service,
-                    evidence: vec![],
-                },
-            )?;
-            let linked_events = ctx.fan_out(tx, self.store, EventAction::Update, Some(after), asset)?;
-            Ok(ProducerReceipt { owner_event, linked_events, version: None })
+            update_owner_in_tx(tx, self.store, owner, edit)
         })
     }
 
@@ -287,53 +274,7 @@ impl<'a> AssetProducers<'a> {
     /// its source evidence). A file's current preserved epoch becomes
     /// historical, since a current epoch requires its live file.
     pub fn delete(&self, owner: OwnerRef) -> ArchiveStoreResult<ProducerReceipt> {
-        self.transact(|tx, _| {
-            let ctx = OwnerContext::open(tx, self.store, owner)?;
-            ctx.require_chain()?;
-            let versions = AssetVersionRepository::new(tx);
-            if let Some(current) = &ctx.current {
-                versions.retire(&ctx.lease, &current.key())?;
-            }
-            let retained_draft_keys = match owner.table {
-                OwnerTable::ProjectFiles => {
-                    tx.execute(
-                        "UPDATE preserved_documents SET role = 'historical' WHERE file_id = ? AND project_id = ? AND role = 'current'",
-                        rusqlite::params![owner.id.to_string(), ctx.project_id.to_string()],
-                    )?;
-                    DraftContextRepository::new(tx)
-                        .list_for_file(ctx.project_id, owner.id)?
-                        .into_iter()
-                        .map(|context| context.key)
-                        .collect()
-                }
-                OwnerTable::CharacterCards => vec![],
-            };
-            tx.execute(
-                &format!("DELETE FROM {} WHERE id = ?", owner.table.as_str()),
-                [owner.id.to_string()],
-            )?;
-            let events = AssetOwnerEventRepository::new(tx);
-            let owner_event = events.append(
-                &ctx.lease,
-                NewOwnerEvent {
-                    project_id: ctx.project_id,
-                    owner_table: owner.table,
-                    owner_row_id: owner.id,
-                    action: EventAction::Delete,
-                    before: Some(ctx.before.clone()),
-                    after: None,
-                    before_asset: ctx.before_asset(),
-                    after_asset: None,
-                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
-                    membership_before: None,
-                    retained_draft_keys,
-                    evidence_origin: EvidenceOrigin::Service,
-                    evidence: vec![],
-                },
-            )?;
-            let linked_events = ctx.fan_out(tx, self.store, EventAction::Delete, None, None)?;
-            Ok(ProducerReceipt { owner_event, linked_events, version: None })
-        })
+        self.transact(|tx, _| delete_owner_in_tx(tx, self.store, owner))
     }
 
     // -----------------------------------------------------------------
@@ -366,114 +307,8 @@ impl<'a> AssetProducers<'a> {
         request: PreservedOriginalRequest,
         verifier: &dyn RetainedManifestVerifier,
     ) -> ArchiveStoreResult<PreservedDocumentRow> {
-        require_admitted_profile(&request.format_profile)?;
-        if verifier.format_profile() != request.format_profile {
-            return Err(validation(format!(
-                "verifier for {} cannot verify {}",
-                verifier.format_profile(),
-                request.format_profile
-            )));
-        }
-        if request.format_profile == DOCX_PRESERVED_V1 {
-            // DOCX v1 profile rule: UUID epoch, and generation == epoch.
-            match &request.document_epoch {
-                DocumentEpoch::Uuid(epoch) if *epoch == request.original_generation => {}
-                DocumentEpoch::Uuid(_) => {
-                    return Err(validation("docx_preserved_v1 requires original_generation == document_epoch"))
-                }
-                DocumentEpoch::Revision(_) => {
-                    return Err(validation("docx_preserved_v1 uses a UUID epoch; a revision is never coerced"))
-                }
-            }
-        }
-        if request.source_binding_manifest.trim().is_empty() {
-            return Err(validation("a preserved epoch requires its complete source binding manifest"));
-        }
-        let verified = verifier.verify_retained_manifest(
-            &request.original_bytes,
-            &request.document_epoch,
-            &request.source_binding_manifest,
-        )?;
-        let original_sha256 = sha256_hex(&request.original_bytes);
-        if verified.package_sha256 != original_sha256 {
-            return Err(ArchiveStoreError::Integrity(
-                "verified package digest disagrees with the original bytes".into(),
-            ));
-        }
-        let profile_dir = match request.format_profile.as_str() {
-            DOCX_PRESERVED_V1 => "docx",
-            _ => unreachable!("admitted profiles are enumerated above"),
-        };
-        let artifact_relative_path = format!(
-            ".housecat/preserved/{profile_dir}/{}/{}.{profile_dir}",
-            request.file_id,
-            request.document_epoch.storage_value()
-        );
-
         self.transact(|tx, staged| {
-            let lease = AssetCatalogLease::acquire(tx, self.store, request.project_id)?;
-            let documents = PreservedDocumentRepository::new(tx);
-            if documents.find_epoch(request.file_id, &request.document_epoch)?.is_some() {
-                return Err(validation("this document epoch is already retained for the file"));
-            }
-            match request.role {
-                AssetRole::Current => {
-                    let live: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM project_files WHERE id = ? AND project_id = ?)",
-                        rusqlite::params![request.file_id.to_string(), request.project_id.to_string()],
-                        |row| row.get(0),
-                    )?;
-                    if !live {
-                        return Err(validation("a current epoch requires its live project file"));
-                    }
-                    if documents.current_for_file(request.file_id)?.is_some() {
-                        return Err(validation("the file already has a current epoch"));
-                    }
-                }
-                AssetRole::Historical => {
-                    if !documents.project_owns_file(request.project_id, request.file_id)? {
-                        return Err(validation(
-                            "a historical epoch requires positive retained project ownership of the file",
-                        ));
-                    }
-                }
-            }
-            let stage = self.store.stage(
-                request.project_id,
-                AssetKind::PreservedDocumentOriginal,
-                &request.original_bytes,
-            )?;
-            staged.0.push(stage.relative_path.clone());
-            let record = PreservedDocumentRow {
-                record_id: Uuid::new_v4(),
-                file_id: request.file_id,
-                project_id: request.project_id,
-                role: request.role,
-                format_profile: request.format_profile.clone(),
-                document_epoch: request.document_epoch.clone(),
-                original_generation: request.original_generation,
-                artifact_relative_path: artifact_relative_path.clone(),
-                original_bytes: request.original_bytes.len() as i64,
-                original_sha256: original_sha256.clone(),
-                unit_manifest_sha256: verified.unit_manifest_sha256.clone(),
-                source_binding_manifest: request.source_binding_manifest.clone(),
-            };
-            documents.insert(&lease, &record)?;
-            AssetVersionRepository::new(tx).insert(
-                &lease,
-                &AssetVersionRow {
-                    owner_project_id: request.project_id,
-                    owner_table: "preserved_documents".into(),
-                    owner_row_id: record.record_id,
-                    kind: AssetKind::PreservedDocumentOriginal,
-                    generation: request.original_generation,
-                    role: request.role,
-                    storage_relative_path: stage.relative_path,
-                    bytes: stage.bytes as i64,
-                    sha256: stage.sha256,
-                },
-            )?;
-            Ok(record)
+            register_preserved_original_in_tx(tx, self.store, staged, request, verifier)
         })
     }
 
@@ -487,6 +322,433 @@ impl<'a> AssetProducers<'a> {
     ) -> ArchiveStoreResult<ProvenanceDecisionRow> {
         self.transact(|tx, _| OperationProvenanceRepository::new(tx).append(decision))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Preserved originals: the in-transaction core (L00-02, item 3)
+// ---------------------------------------------------------------------------
+
+/// Register one preserved original inside the caller's IMMEDIATE
+/// transaction, so the file row, its segments and bindings, and the epoch
+/// commit together or not at all. The catalog lease is acquired here for
+/// the owner project; bytes are staged content-addressed and their paths
+/// recorded in `staged` for the caller to discard if it does not commit.
+/// `AssetProducers::register_preserved_original` is this in its own
+/// transaction.
+/// What an adoption pass did, per draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftAdoptionReport {
+    /// Drafts that now have a retained context.
+    pub adopted: Vec<DraftContextKey>,
+    /// Drafts that could not be adopted, each with the reason. These still
+    /// refuse a project backup by name; adoption never invents a witness for
+    /// a draft whose segment or file is gone.
+    pub unadoptable: Vec<(DraftContextKey, String)>,
+}
+
+/// Give pre-cutover drafts the source context the archive requires.
+///
+/// Drafts written before draft contexts existed have no `draft_source_contexts`
+/// row, and a project backup refuses each of them by name rather than dropping
+/// a translator's unsaved text. This pass supplies the one thing that is
+/// missing, from facts the draft row itself already carries.
+///
+/// The evidence is derived, never asserted: the digest witnesses the draft's
+/// own durable key, base revision and target pair, so re-running the pass over
+/// an unchanged row reproduces the same reference. Where the file still has a
+/// preserved epoch or an adopted source generation, the producer binds to that
+/// instead and the evidence is unused — adoption never downgrades a bindable
+/// draft to `legacy_unbound`.
+///
+/// A draft whose segment is gone is reported, not adopted. There is nothing
+/// left to witness, and inventing a binding would be the silent loss this
+/// whole path exists to prevent.
+pub fn adopt_legacy_draft_contexts(
+    db: &Database,
+    store: &AssetStore,
+    project_id: Uuid,
+) -> ArchiveStoreResult<DraftAdoptionReport> {
+    let mut conn = db.get().map_err(|error| validation(error.to_string()))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Held for the whole pass: adoption must not interleave with a producer
+    // retiring the very generation a context is about to reference.
+    let lease = AssetCatalogLease::acquire(&tx, store, project_id)?;
+    let mut report = DraftAdoptionReport { adopted: Vec::new(), unadoptable: Vec::new() };
+    let drafts: Vec<(String, Uuid, i64, i64, String, bool)> = {
+        let mut statement = tx.prepare(
+            "SELECT client_id, segment_id, generation, base_revision, latest_target, latest_target_present
+             FROM edit_drafts WHERE project_id = ? ORDER BY client_id, segment_id",
+        )?;
+        let rows = statement.query_map([project_id.to_string()], |row| {
+            let segment: String = row.get(1)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                segment,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)? != 0,
+            ))
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            let (client_id, segment, generation, base_revision, target, present) = row?;
+            let segment_id = Uuid::parse_str(&segment)
+                .map_err(|_| validation("edit_drafts holds a non-canonical segment id"))?;
+            collected.push((client_id, segment_id, generation, base_revision, target, present));
+        }
+        collected
+    };
+
+    let contexts = DraftContextRepository::new(&tx);
+    for (client_id, segment_id, generation, base_revision, target, present) in drafts {
+        let key = DraftContextKey { client_id: client_id.clone(), project_id, segment_id, generation };
+        if contexts.find(&key)?.is_some() {
+            continue;
+        }
+        // A draft context witnesses a live segment. The producer treats a
+        // missing one as a hard error; for an adoption pass over rows nobody
+        // is editing, it is a fact to report rather than a reason to abort
+        // every other draft in the project.
+        let segment_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM segments WHERE id = ? AND project_id = ?)",
+            rusqlite::params![segment_id.to_string(), project_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !segment_exists {
+            report.unadoptable.push((
+                key,
+                "the draft's segment no longer exists; there is nothing left to witness".to_string(),
+            ));
+            continue;
+        }
+        let latest_target = TargetState::try_new(target.clone(), present)
+            .map_err(|error| validation(format!("draft holds an impossible target pair: {error}")))?;
+        let witness = format!(
+            "housecat.draft-adoption.v1
+client={client_id}
+project={project_id}
+segment={segment_id}
+generation={generation}
+base_revision={base_revision}
+present={present}
+target={target}"
+        );
+        let request = DraftContextRequest {
+            client_id,
+            project_id,
+            segment_id,
+            generation,
+            base_revision,
+            latest_target,
+            legacy_evidence: Some(LegacyAdoptionEvidence {
+                origin: EvidenceOrigin::VerifiedLegacyEvidence,
+                references: vec![EvidenceReference {
+                    evidence_id: Uuid::new_v4(),
+                    artifact_sha256: sha256_hex(witness.as_bytes()),
+                    kind: EvidenceKind::RetainedScopeRecord,
+                }],
+            }),
+        };
+        match capture_draft_context_in_tx(&tx, &request)? {
+            DraftContextOutcome::Captured(row) => report.adopted.push(row.key),
+            DraftContextOutcome::Unbindable { file_id, reason } => {
+                report.unadoptable.push((key, format!("file {file_id}: {reason}")));
+            }
+        }
+    }
+    drop(contexts);
+    drop(lease);
+    tx.commit()?;
+    Ok(report)
+}
+
+/// Delete an owner row inside the caller's transaction.
+///
+/// The in-transaction core of [`AssetProducers::delete`], for repositories
+/// that already own a transaction. Generations and draft contexts are
+/// retained exactly as the producer retains them.
+pub fn delete_owner_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    owner: OwnerRef,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    if tx.is_autocommit() {
+        return Err(validation("an owner is deleted inside the caller's transaction"));
+    }
+        let ctx = OwnerContext::open(tx, store, owner)?;
+        ctx.require_chain()?;
+        let versions = AssetVersionRepository::new(tx);
+        if let Some(current) = &ctx.current {
+            versions.retire(&ctx.lease, &current.key())?;
+        }
+        let retained_draft_keys = match owner.table {
+            OwnerTable::ProjectFiles => {
+                PreservedDocumentRepository::new(tx)
+                    .retire_current(&ctx.lease, owner.id, ctx.project_id)?;
+                DraftContextRepository::new(tx)
+                    .list_for_file(ctx.project_id, owner.id)?
+                    .into_iter()
+                    .map(|context| context.key)
+                    .collect()
+            }
+            OwnerTable::CharacterCards => vec![],
+        };
+        tx.execute(
+            &format!("DELETE FROM {} WHERE id = ?", owner.table.as_str()),
+            [owner.id.to_string()],
+        )?;
+        let events = AssetOwnerEventRepository::new(tx);
+        let owner_event = events.append(
+            &ctx.lease,
+            NewOwnerEvent {
+                project_id: ctx.project_id,
+                owner_table: owner.table,
+                owner_row_id: owner.id,
+                action: EventAction::Delete,
+                before: Some(ctx.before.clone()),
+                after: None,
+                before_asset: ctx.before_asset(),
+                after_asset: None,
+                witness: ProjectWitness::Direct { project_id: ctx.project_id },
+                membership_before: None,
+                retained_draft_keys,
+                evidence_origin: EvidenceOrigin::Service,
+                evidence: vec![],
+            },
+        )?;
+        let linked_events = ctx.fan_out(tx, store, EventAction::Delete, None, None)?;
+        Ok(ProducerReceipt { owner_event, linked_events, version: None })
+
+}
+
+/// Open an owner's chain inside the caller's transaction, if it has none.
+///
+/// Rows that predate the asset catalog have no chain, and every producer
+/// requires one. Adopting at the moment such a row is first edited records
+/// its pre-edit state as the chain's opening fact, which is the same rule
+/// [`transfer_card_in_tx`] applies to a link that predates the catalog.
+/// Returns whether a chain was opened.
+pub fn adopt_owner_if_new_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    owner: OwnerRef,
+) -> ArchiveStoreResult<bool> {
+    if tx.is_autocommit() {
+        return Err(validation("an owner is adopted inside the caller's transaction"));
+    }
+    let ctx = OwnerContext::open(tx, store, owner)?;
+    if ctx.has_chain {
+        return Ok(false);
+    }
+    let events = AssetOwnerEventRepository::new(tx);
+    let after = events.capture_owner_row(owner.table, owner.id)?;
+    let asset = ctx.before_asset();
+    events.append(
+        &ctx.lease,
+        NewOwnerEvent {
+            project_id: ctx.project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action: EventAction::Adopt,
+            before: None,
+            after: Some(after.clone()),
+            before_asset: None,
+            after_asset: asset.clone(),
+            witness: ProjectWitness::Direct { project_id: ctx.project_id },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    ctx.fan_out(tx, store, EventAction::Adopt, Some(after), asset)?;
+    Ok(true)
+}
+
+/// Record an owner-row edit inside the caller's transaction.
+///
+/// The in-transaction core of [`AssetProducers::update`], for repositories
+/// that already own a transaction and must not open a second one. An owner
+/// edited outside the producers leaves a gap in its chain that every later
+/// producer has to reconcile, so the ordinary edit paths record themselves.
+pub fn update_owner_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    owner: OwnerRef,
+    edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    if tx.is_autocommit() {
+        return Err(validation("an owner edit is recorded inside the caller's transaction"));
+    }
+    let ctx = OwnerContext::open(tx, store, owner)?;
+    ctx.require_chain()?;
+    edit(tx)?;
+    let events = AssetOwnerEventRepository::new(tx);
+    let after = events.capture_owner_row(owner.table, owner.id)?;
+    let asset = ctx.before_asset();
+    let owner_event = events.append(
+        &ctx.lease,
+        NewOwnerEvent {
+            project_id: ctx.project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action: EventAction::Update,
+            before: Some(ctx.before.clone()),
+            after: Some(after.clone()),
+            before_asset: asset.clone(),
+            after_asset: asset.clone(),
+            witness: ProjectWitness::Direct { project_id: ctx.project_id },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    let linked_events = ctx.fan_out(tx, store, EventAction::Update, Some(after), asset)?;
+    Ok(ProducerReceipt { owner_event, linked_events, version: None })
+}
+
+/// Retire a file's current preserved epoch inside the caller's transaction.
+///
+/// Registering a replacement epoch requires the previous one to be historical
+/// first — a file may hold only one current. Conversion and reimport go
+/// through here so the transition is recorded once, in one place, under the
+/// catalog lease, instead of each caller flipping `role` for itself.
+pub fn retire_current_epoch_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    file_id: Uuid,
+    project_id: Uuid,
+) -> ArchiveStoreResult<Option<PreservedDocumentRow>> {
+    if tx.is_autocommit() {
+        return Err(validation(
+            "a preserved epoch is retired inside the producer's transaction",
+        ));
+    }
+    let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+    PreservedDocumentRepository::new(tx).retire_current(&lease, file_id, project_id)
+}
+
+pub fn register_preserved_original_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    staged: &mut StagedPaths,
+    request: PreservedOriginalRequest,
+    verifier: &dyn RetainedManifestVerifier,
+) -> ArchiveStoreResult<PreservedDocumentRow> {
+    if tx.is_autocommit() {
+        return Err(validation(
+            "a preserved original is registered inside the producer's transaction",
+        ));
+    }
+    require_admitted_profile(&request.format_profile)?;
+    if verifier.format_profile() != request.format_profile {
+        return Err(validation(format!(
+            "verifier for {} cannot verify {}",
+            verifier.format_profile(),
+            request.format_profile
+        )));
+    }
+    if request.format_profile == DOCX_PRESERVED_V1 {
+        // DOCX v1 profile rule: UUID epoch, and generation == epoch.
+        match &request.document_epoch {
+            DocumentEpoch::Uuid(epoch) if *epoch == request.original_generation => {}
+            DocumentEpoch::Uuid(_) => {
+                return Err(validation("docx_preserved_v1 requires original_generation == document_epoch"))
+            }
+            DocumentEpoch::Revision(_) => {
+                return Err(validation("docx_preserved_v1 uses a UUID epoch; a revision is never coerced"))
+            }
+        }
+    }
+    if request.source_binding_manifest.trim().is_empty() {
+        return Err(validation("a preserved epoch requires its complete source binding manifest"));
+    }
+    let verified = verifier.verify_retained_manifest(
+        &request.original_bytes,
+        &request.document_epoch,
+        &request.source_binding_manifest,
+    )?;
+    let original_sha256 = sha256_hex(&request.original_bytes);
+    if verified.package_sha256 != original_sha256 {
+        return Err(ArchiveStoreError::Integrity(
+            "verified package digest disagrees with the original bytes".into(),
+        ));
+    }
+    let profile_dir = match request.format_profile.as_str() {
+        DOCX_PRESERVED_V1 => "docx",
+        _ => unreachable!("admitted profiles are enumerated above"),
+    };
+    let artifact_relative_path = format!(
+        ".housecat/preserved/{profile_dir}/{}/{}.{profile_dir}",
+        request.file_id,
+        request.document_epoch.storage_value()
+    );
+
+    let lease = AssetCatalogLease::acquire(tx, store, request.project_id)?;
+    let documents = PreservedDocumentRepository::new(tx);
+    if documents.find_epoch(request.file_id, &request.document_epoch)?.is_some() {
+        return Err(validation("this document epoch is already retained for the file"));
+    }
+    match request.role {
+        AssetRole::Current => {
+            let live: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_files WHERE id = ? AND project_id = ?)",
+                rusqlite::params![request.file_id.to_string(), request.project_id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !live {
+                return Err(validation("a current epoch requires its live project file"));
+            }
+            if documents.current_for_file(request.file_id)?.is_some() {
+                return Err(validation("the file already has a current epoch"));
+            }
+        }
+        AssetRole::Historical => {
+            if !documents.project_owns_file(request.project_id, request.file_id)? {
+                return Err(validation(
+                    "a historical epoch requires positive retained project ownership of the file",
+                ));
+            }
+        }
+    }
+    let stage = store.stage(
+        request.project_id,
+        AssetKind::PreservedDocumentOriginal,
+        &request.original_bytes,
+    )?;
+    staged.0.push(stage.relative_path.clone());
+    let record = PreservedDocumentRow {
+        record_id: Uuid::new_v4(),
+        file_id: request.file_id,
+        project_id: request.project_id,
+        role: request.role,
+        format_profile: request.format_profile.clone(),
+        document_epoch: request.document_epoch.clone(),
+        original_generation: request.original_generation,
+        artifact_relative_path,
+        original_bytes: request.original_bytes.len() as i64,
+        original_sha256,
+        unit_manifest_sha256: verified.unit_manifest_sha256.clone(),
+        source_binding_manifest: request.source_binding_manifest.clone(),
+    };
+    documents.insert(&lease, &record)?;
+    AssetVersionRepository::new(tx).insert(
+        &lease,
+        &AssetVersionRow {
+            owner_project_id: request.project_id,
+            owner_table: "preserved_documents".into(),
+            owner_row_id: record.record_id,
+            kind: AssetKind::PreservedDocumentOriginal,
+            generation: request.original_generation,
+            role: request.role,
+            storage_relative_path: stage.relative_path,
+            bytes: stage.bytes as i64,
+            sha256: stage.sha256,
+        },
+    )?;
+    Ok(record)
 }
 
 // ---------------------------------------------------------------------------
@@ -986,6 +1248,114 @@ pub(crate) fn record_project_deletion_provenance_in_tx(
         })?);
     }
     Ok(decisions)
+}
+
+// ---------------------------------------------------------------------------
+// Operation provenance at first durable record (L00-02, item 4)
+// ---------------------------------------------------------------------------
+
+/// The identity columns of an `operations` row, as the edit services hold
+/// them when they insert it. A decision appended in the same transaction
+/// must agree with them exactly (the repository checks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationIdentity {
+    pub operation_id: Uuid,
+    pub kind: String,
+    pub request_schema: i64,
+    pub actor_id: String,
+    pub request_sha256: String,
+}
+
+/// Resolve the document context of an operation from the segments it
+/// addressed, in this transaction: every distinct file with a current
+/// preserved epoch contributes one `PreservedReference` (phase `before`,
+/// the addressed segments of that file); no preserved file means `plain`.
+/// Segments that no longer exist contribute nothing. Nothing is inferred
+/// from text, timestamps or catalog pointers beyond the file's own current
+/// epoch.
+///
+/// The terminal `preserved` variant carries outcome and change-transcript
+/// digests whose byte form the contract marks as proposed until root
+/// freezes it; until then the immutable reference list is recorded as
+/// `preserved_pending`, which is exact and never empty.
+pub(crate) fn resolve_document_context(
+    tx: &Connection,
+    segment_ids: &[Uuid],
+) -> ArchiveStoreResult<DocumentContext> {
+    use std::collections::BTreeMap;
+
+    let mut by_file: BTreeMap<(Uuid, Uuid), Vec<Uuid>> = BTreeMap::new();
+    for segment_id in segment_ids {
+        let live: Option<(String, String)> = tx
+            .query_row(
+                "SELECT file_id, project_id FROM segments WHERE id = ?",
+                [segment_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((file_id, project_id)) = live else {
+            continue;
+        };
+        let file_id = Uuid::parse_str(&file_id)
+            .map_err(|e| validation(format!("segments.file_id is not a UUID: {e}")))?;
+        let project_id = Uuid::parse_str(&project_id)
+            .map_err(|e| validation(format!("segments.project_id is not a UUID: {e}")))?;
+        let segments = by_file.entry((project_id, file_id)).or_default();
+        if !segments.contains(segment_id) {
+            segments.push(*segment_id);
+        }
+    }
+    let documents = PreservedDocumentRepository::new(tx);
+    let mut references = Vec::new();
+    for ((project_id, file_id), segment_ids) in by_file {
+        if let Some(epoch) = documents.current_for_file(file_id)? {
+            references.push(PreservedReference {
+                project_id,
+                file_id,
+                preserved_record_id: epoch.record_id,
+                document_epoch: epoch.document_epoch.clone(),
+                original_generation: epoch.original_generation,
+                original_sha256: epoch.original_sha256.clone(),
+                unit_manifest_sha256: epoch.unit_manifest_sha256.clone(),
+                phase: Phase::Before,
+                segment_ids,
+            });
+        }
+    }
+    Ok(if references.is_empty() {
+        DocumentContext::Plain
+    } else {
+        DocumentContext::PreservedPending { references }
+    })
+}
+
+/// Append the first provenance decision of an operation in the transaction
+/// that inserts its `operations` row (contract "Project history
+/// classification": provenance at first durable record). `evidence_origin`
+/// is `service`; the classification is the caller's typed scope; the
+/// document context is resolved from the addressed segments. A retry of a
+/// known operation never reaches this: it returns the stored outcome
+/// before any insert.
+pub(crate) fn record_operation_provenance_in_tx(
+    tx: &Connection,
+    operation: &OperationIdentity,
+    classification: ProvenanceClassification,
+    segment_ids: &[Uuid],
+    decided_by: &str,
+) -> ArchiveStoreResult<ProvenanceDecisionRow> {
+    let document_context = resolve_document_context(tx, segment_ids)?;
+    OperationProvenanceRepository::new(tx).append(NewProvenanceDecision {
+        operation_id: operation.operation_id,
+        classification,
+        kind: operation.kind.clone(),
+        request_schema: operation.request_schema,
+        actor_id: operation.actor_id.clone(),
+        request_sha256: operation.request_sha256.clone(),
+        document_context,
+        evidence_origin: EvidenceOrigin::Service,
+        evidence_references: vec![],
+        decided_by: decided_by.to_owned(),
+    })
 }
 
 // ---------------------------------------------------------------------------

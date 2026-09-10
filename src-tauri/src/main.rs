@@ -48,6 +48,8 @@ fn main() {
             housecat_lib::commands::backup_project,
             housecat_lib::commands::restore_project,
             housecat_lib::commands::restore_project_portable,
+            housecat_lib::commands::snapshot_workspace,
+            housecat_lib::commands::restore_workspace_snapshot,
             housecat_lib::commands::list_project_files,
             housecat_lib::commands::get_project_stats,
             housecat_lib::commands::calculate_project_stats,

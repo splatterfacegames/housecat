@@ -163,7 +163,10 @@ impl<'a> SegmentRepository<'a> {
         Ok(Some((prev, segment, next)))
     }
 
-    /// Update segment target
+    /// Update segment target through the legacy string bridge: nonempty text
+    /// is present, empty text is absent (`TargetState::from_legacy`). It
+    /// cannot express a present-empty target; adapters that hold the pair
+    /// call [`SegmentRepository::update_segment_target_state`] instead.
     pub fn update_segment_target(
         &self,
         id: &Uuid,
@@ -174,7 +177,12 @@ impl<'a> SegmentRepository<'a> {
         self.update_segment_target_state(id, &state, status)
     }
 
-    fn update_segment_target_state(
+    /// Update a segment's target to an explicit presence pair, writing
+    /// `target` and `target_present` in one statement. This is the
+    /// presence-aware repository update the adapters use when they hold the
+    /// pair and no operation journal applies (packet L00-02, item 1); the
+    /// journaled paths are the V1/V2 edit services.
+    pub fn update_segment_target_state(
         &self,
         id: &Uuid,
         state: &TargetState,

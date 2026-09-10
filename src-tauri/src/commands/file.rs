@@ -35,11 +35,56 @@ pub async fn import_file(
     project_id: String,
     file_path: String,
 ) -> Result<ImportResult, String> {
-    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
-    let path = PathBuf::from(&file_path);
+    import_file_inner(&state.db, &project_id, &file_path)
+}
+
+/// Import a `.docx` as a preserved file through `services::docx_delivery::
+/// import_docx_preserved` (packet L00-02, item 2): the original is
+/// registered as the file's current epoch and every unit is bound. The
+/// legacy string parser is no longer an import route for DOCX; a project
+/// imported before preserved delivery reaches it only through the explicit
+/// `convert_legacy_docx_project` entry. Shared by the three adapters.
+pub(crate) fn import_docx(
+    db: &housecat_core::Database,
+    project_id: Uuid,
+    path: &Path,
+) -> Result<ImportResult, String> {
+    use housecat_core::db::archive_store::AssetStore;
+    use housecat_core::services::docx_delivery::import_docx_preserved;
+
+    let store = AssetStore::for_database(db);
+    let receipt = import_docx_preserved(db, &store, project_id, path)
+        .map_err(|error| format!("{}: {error}", error.code()))?;
+    Ok(ImportResult {
+        file_id: receipt.file_id.to_string(),
+        filename: receipt
+            .relative_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown")
+            .to_string(),
+        segment_count: receipt.unit_count,
+        source_lang: None,
+        target_lang: None,
+    })
+}
+
+/// The body of `import_file`, testable without a Tauri `State`.
+pub(crate) fn import_file_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+    file_path: &str,
+) -> Result<ImportResult, String> {
+    let project_uuid = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(file_path);
 
     // Detect format
     let format = detect_format(&path);
+    if format == FileFormat::Docx {
+        let result = import_docx(db, project_uuid, &path)?;
+        stage_imported_file(db, project_uuid, Path::new(&result.filename));
+        return Ok(result);
+    }
 
     // Parse file
     let parsed = parse_file_by_format(&path, format)?;
@@ -52,7 +97,7 @@ pub async fn import_file(
         .to_string();
 
     // Get project to determine relative path
-    let project_repo = ProjectRepository::new(&state.db);
+    let project_repo = ProjectRepository::new(db);
     let project = project_repo
         .get_project(&project_uuid)
         .map_err(|e| e.to_string())?
@@ -91,7 +136,7 @@ pub async fn import_file(
             translated_segments: parsed
                 .segments
                 .iter()
-                .filter(|s| !s.target.is_empty())
+                .filter(|s| s.target_present)
                 .count() as u32,
             total_words: 0, // Calculate later
             translated_words: 0,
@@ -100,8 +145,8 @@ pub async fn import_file(
     };
 
     // Save project file, replacing any earlier import of the same path
-    let project_repo = ProjectRepository::new(&state.db);
-    let segment_repo = SegmentRepository::new(&state.db);
+    let project_repo = ProjectRepository::new(db);
+    let segment_repo = SegmentRepository::new(db);
     for existing in project_repo
         .list_files(&project_uuid)
         .map_err(|e| e.to_string())?
@@ -133,17 +178,7 @@ pub async fn import_file(
         .map_err(|e| e.to_string())?;
 
     // Stage the file in git so it's no longer shown as untracked
-    // Get project to find its path
-    if let Some(project) = project_repo.get_project(&project_uuid).ok().flatten() {
-        if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
-            // Stage the project's copy of the imported file
-            let staged_path = PathBuf::from(&project.path).join(&project_file.relative_path);
-            if repo.stage_file(&staged_path).is_err() {
-                // Log but don't fail - staging is nice-to-have
-                log::warn!("file_stage_failed");
-            }
-        }
-    }
+    stage_imported_file(db, project_uuid, &project_file.relative_path);
 
     Ok(ImportResult {
         file_id: project_file.id.to_string(),
@@ -152,6 +187,19 @@ pub async fn import_file(
         source_lang: parsed.source_lang,
         target_lang: parsed.target_lang,
     })
+}
+
+/// Stage the project's copy of an imported file so git no longer shows it
+/// as untracked. Best effort: a failure is logged, never fatal.
+fn stage_imported_file(db: &housecat_core::Database, project_id: Uuid, relative_path: &Path) {
+    if let Some(project) = ProjectRepository::new(db).get_project(&project_id).ok().flatten() {
+        if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
+            let staged_path = PathBuf::from(&project.path).join(relative_path);
+            if repo.stage_file(&staged_path).is_err() {
+                log::warn!("file_stage_failed");
+            }
+        }
+    }
 }
 
 /// Parse an import using the core dispatch table.
@@ -163,7 +211,7 @@ pub(crate) fn parse_file_by_format(path: &Path, format: FileFormat) -> Result<Pa
     crate::parser::parse_file_by_format(path, format).map_err(|e| e.to_string())
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct ImportResult {
     pub file_id: String,
     pub filename: String,
@@ -178,13 +226,49 @@ pub async fn reimport_file(
     state: State<'_, AppState>,
     file_id: String,
 ) -> Result<ImportResult, String> {
-    let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
+    reimport_file_inner(&state.db, &file_id)
+}
+
+/// Refuse to reimport a DOCX file. A preserved file's second import is a new
+/// epoch and belongs to L02's reconciliation, which does not exist yet, so
+/// it is refused naming the current epoch; a legacy DOCX file is refused
+/// naming the explicit conversion entry. Nothing is written either way.
+pub(crate) fn refuse_docx_reimport(
+    db: &housecat_core::Database,
+    file_id: Uuid,
+) -> Result<(), String> {
+    use housecat_core::services::docx_delivery::{
+        docx_file_binding, DocxFileBinding, LEGACY_CONVERSION_ENTRY,
+    };
+
+    match docx_file_binding(db, file_id).map_err(|error| format!("{}: {error}", error.code()))? {
+        DocxFileBinding::Preserved { document_epoch, .. } => Err(format!(
+            "docx_reimport_unavailable: file {file_id} is a preserved DOCX at current epoch {document_epoch}; \
+             reimport is L02's reconciliation path, which does not exist yet"
+        )),
+        DocxFileBinding::Legacy => Err(format!(
+            "docx_reimport_unavailable: file {file_id} is a legacy DOCX project; the legacy parser is not an \
+             import route any more, run {LEGACY_CONVERSION_ENTRY} first"
+        )),
+        DocxFileBinding::Inconsistent { reason } => Err(format!("inconsistent: {reason}")),
+    }
+}
+
+/// The body of `reimport_file`, testable without a Tauri `State`.
+pub(crate) fn reimport_file_inner(
+    db: &housecat_core::Database,
+    file_id: &str,
+) -> Result<ImportResult, String> {
+    let file_uuid = Uuid::parse_str(file_id).map_err(|e| e.to_string())?;
     // Get file info
-    let project_repo = ProjectRepository::new(&state.db);
+    let project_repo = ProjectRepository::new(db);
     let file_info = project_repo
         .get_file(&file_uuid)
         .map_err(|e| e.to_string())?
         .ok_or("File not found")?;
+    if file_info.format == FileFormat::Docx {
+        refuse_docx_reimport(db, file_uuid)?;
+    }
 
     // Get project to find absolute path
     let project = project_repo
@@ -204,7 +288,7 @@ pub async fn reimport_file(
     let parsed = parse_file_by_format(&file_path, file_info.format)?;
 
     // Delete existing segments for this file
-    let segment_repo = SegmentRepository::new(&state.db);
+    let segment_repo = SegmentRepository::new(db);
     segment_repo
         .delete_segments_by_file(&file_uuid)
         .map_err(|e| e.to_string())?;
@@ -835,5 +919,82 @@ mod tests {
         let edited_output = parsed_file_from_database(&loaded_file, &edited_rows).unwrap();
         write_parsed_file(&out, "sdlxliff", &edited_output).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), EDITED);
+    }
+}
+
+#[cfg(test)]
+mod docx_import_tests {
+    //! Packet L00-02, item 2: the desktop import routes `.docx` to the
+    //! preserved service and reimport of a DOCX is refused by name.
+
+    use super::*;
+    use crate::db::ProjectRepository;
+    use crate::models::{LanguageCode, Project};
+
+    const DOCX: &[u8] = include_bytes!("../../../tests/fixtures/docx-target-graph/target-graph.docx");
+
+    fn count(db: &housecat_core::Database, sql: &str, id: &Uuid) -> i64 {
+        db.get().unwrap().query_row(sql, [id.to_string()], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn import_file_registers_a_preserved_epoch_and_reimport_is_refused_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("doc.docx");
+        std::fs::write(&source, DOCX).unwrap();
+        let db = housecat_core::Database::in_memory().unwrap();
+        let project = Project::new(
+            "docx import".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            dir.path().to_path_buf(),
+        );
+        ProjectRepository::new(&db).create_project(&project).unwrap();
+
+        let result = import_file_inner(&db, &project.id.to_string(), &source.to_string_lossy()).unwrap();
+        let file_id = Uuid::parse_str(&result.file_id).unwrap();
+        assert_eq!(result.filename, "doc.docx");
+        // One current preserved epoch for the file, and every segment bound
+        // with an absent target: no legacy row exists.
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", &file_id),
+            1
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM segments WHERE file_id = ?", &file_id),
+            result.segment_count as i64
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM segments WHERE file_id = ? AND (target_present <> 0 OR metadata NOT LIKE '%housecat:docx-unit%')", &file_id),
+            0
+        );
+        let epoch: String = db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT document_epoch_value FROM preserved_documents WHERE file_id = ?",
+                [file_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        // Reimport by file id is refused naming the current epoch; the rows
+        // are untouched.
+        let error = reimport_file_inner(&db, &result.file_id).unwrap_err();
+        assert!(error.starts_with("docx_reimport_unavailable"), "{error}");
+        assert!(error.contains(&epoch), "{error}");
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM segments WHERE file_id = ?", &file_id),
+            result.segment_count as i64
+        );
+        // A second import of the same path is the service's refusal, also
+        // naming the epoch.
+        let error = import_file_inner(&db, &project.id.to_string(), &source.to_string_lossy()).unwrap_err();
+        assert!(error.starts_with("already_imported"), "{error}");
+        assert!(error.contains(&epoch), "{error}");
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM project_files WHERE project_id = ?", &project.id),
+            1
+        );
     }
 }

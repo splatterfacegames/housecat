@@ -713,6 +713,60 @@ fn preserved_request(project: Uuid, file: Uuid, role: AssetRole, epoch: Uuid) ->
     }
 }
 
+/// Packet L00-02, item 9 (B3c finding 3): retiring a file's current epoch has
+/// exactly one writer. A file may hold only one current epoch, so registering a
+/// replacement means demoting the previous one first; before this producer
+/// existed, callers flipped `preserved_documents.role` by hand.
+#[test]
+fn retiring_the_current_epoch_demotes_exactly_one_row_and_admits_a_replacement() {
+    let workspace = workspace();
+    let conn = workspace.db.get().unwrap();
+    let project = insert_project(&conn);
+    let file = insert_file(&conn, project);
+    drop(conn);
+    let producers = AssetProducers::new(&workspace.db, &workspace.store);
+    let e1 = Uuid::parse_str("00000000-0000-4000-8000-000000000015").unwrap();
+    let e2 = Uuid::parse_str("00000000-0000-4000-8000-000000000016").unwrap();
+    let first = producers
+        .register_preserved_original(preserved_request(project, file, AssetRole::Current, e1), &DocxRetainedManifestVerifier)
+        .unwrap();
+
+    // A second current is refused while the first still holds the role.
+    let blocked = producers
+        .register_preserved_original(preserved_request(project, file, AssetRole::Current, e2), &DocxRetainedManifestVerifier);
+    assert!(blocked.is_err(), "a file cannot hold two current epochs");
+
+    let mut conn = workspace.db.get().unwrap();
+    let tx = conn.transaction().unwrap();
+    let retired = retire_current_epoch_in_tx(&tx, &workspace.store, file, project)
+        .unwrap()
+        .expect("the current epoch is retired");
+    tx.commit().unwrap();
+    assert_eq!(retired.record_id, first.record_id);
+    assert_eq!(retired.role, AssetRole::Historical);
+    drop(conn);
+
+    // The replacement is admitted now, and the first epoch survives as history.
+    let second = producers
+        .register_preserved_original(preserved_request(project, file, AssetRole::Current, e2), &DocxRetainedManifestVerifier)
+        .unwrap();
+    let conn = workspace.db.get().unwrap();
+    let repo = PreservedDocumentRepository::new(&conn);
+    assert_eq!(repo.current_for_file(file).unwrap().unwrap().record_id, second.record_id);
+    let roles: Vec<_> = repo.list_for_file(file).unwrap().into_iter().map(|row| (row.record_id, row.role)).collect();
+    assert!(roles.contains(&(first.record_id, AssetRole::Historical)));
+    assert!(roles.contains(&(second.record_id, AssetRole::Current)));
+
+    // Retiring when there is nothing current is not an error, and it is not a
+    // licence to demote another project's row.
+    drop(conn);
+    let mut conn = workspace.db.get().unwrap();
+    let tx = conn.transaction().unwrap();
+    retire_current_epoch_in_tx(&tx, &workspace.store, file, project).unwrap();
+    assert!(retire_current_epoch_in_tx(&tx, &workspace.store, file, project).unwrap().is_none());
+    tx.commit().unwrap();
+}
+
 #[test]
 fn a_current_preserved_original_is_registered_once_with_its_verified_manifest() {
     let workspace = workspace();

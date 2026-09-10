@@ -760,6 +760,32 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "project_backup",
+            "Write a complete-history project archive (format 3) to a local path: every attributable row, asset generation, owner and share event, preserved epoch and provenance decision, or an explicit failure naming what could not be attributed. Local file operation.",
+            schema(json!({
+                    "project_id": p_str("Project UUID; the session project is used when omitted"),
+                    "destination": p_str("Local path to write the archive to"),
+                }), &["destination"]),
+        ),
+        Tool::new(
+            "project_restore",
+            "Restore a project archive into this database. The archive's own manifest decides the reader: a format-3 archive reaches the successor reader, an older one the reader it was written for. Local file operation.",
+            schema(json!({ "archive": p_str("Local path to the archive") }), &["archive"]),
+        ),
+        Tool::new(
+            "workspace_snapshot",
+            "Capture the whole workspace - every table including unknown ones, settings and stored credentials as bytes, FTS state, every owned asset generation and every journal - activating none of it. Local file operation.",
+            schema(json!({ "destination": p_str("Local path to write the snapshot to") }), &["destination"]),
+        ),
+        Tool::new(
+            "workspace_restore",
+            "Restore a workspace snapshot into a fresh directory. Nothing is activated: no provider is enabled, no operation is replayed, and unresolved journals stay quarantined with their bytes intact. Local file operation.",
+            schema(json!({
+                    "archive": p_str("Local path to the snapshot"),
+                    "workspace_dir": p_str("Fresh directory to restore into"),
+                }), &["archive", "workspace_dir"]),
+        ),
+        Tool::new(
             "git_checkpoint_create",
             "Commit all current changes in a project's git repository",
             schema(
@@ -1020,6 +1046,10 @@ impl HousecatMcp {
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
+            "project_backup" => self.project_backup(params).await,
+            "project_restore" => self.project_restore(params).await,
+            "workspace_snapshot" => self.workspace_snapshot(params).await,
+            "workspace_restore" => self.workspace_restore(params).await,
             "git_checkpoint_create" => self.git_checkpoint_create(params).await,
             "voice_list_characters" => self.voice_list_characters(params).await,
             "voice_create_character" => self.voice_create_character(params).await,
@@ -1119,14 +1149,12 @@ impl HousecatMcp {
             .map_err(internal)?;
 
         let total = segments.len() as u32;
-        let translated = segments
-            .iter()
-            .filter(|s| !s.target.trim().is_empty())
-            .count() as u32;
+        // Translated is presence, not text; word counts stay text-based.
+        let translated = segments.iter().filter(|s| s.target_present).count() as u32;
         let total_words: u32 = segments.iter().map(|s| word_count(&s.source) as u32).sum();
         let translated_words: u32 = segments
             .iter()
-            .filter(|s| !s.target.trim().is_empty())
+            .filter(|s| s.target_present)
             .map(|s| word_count(&s.source) as u32)
             .sum();
         let count_status = |status: SegmentStatus| {
@@ -1378,24 +1406,23 @@ impl HousecatMcp {
 
     async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::SegmentRepository;
+        use housecat_core::services::find_replace::{
+            build_pattern, replace_in_project, ReplaceOptions, ReplaceReport,
+        };
 
         let project_id = self.project_id(params, &["project_id"]).await?;
         let find = req_str(params, "find")?;
-        let replace = opt_str(params, "replace");
+        // An empty replacement is a real replacement (it empties the text
+        // and leaves the target present), so `""` is not read as "absent".
+        let replace = params
+            .get("replace")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let use_regex = opt_bool(params, "regex").unwrap_or(false);
         let case_sensitive = opt_bool(params, "case_sensitive").unwrap_or(false);
 
-        let body = if use_regex {
-            find.clone()
-        } else {
-            regex::escape(&find)
-        };
-        let pattern = if case_sensitive {
-            regex::Regex::new(&body)
-        } else {
-            regex::Regex::new(&format!("(?i){body}"))
-        }
-        .map_err(|e| invalid(format!("Invalid pattern: {e}")))?;
+        let pattern = build_pattern(&find, use_regex, case_sensitive)
+            .map_err(|e| invalid(format!("Invalid pattern: {e}")))?;
 
         let repo = SegmentRepository::new(&self.rt.db);
         let segments = repo
@@ -1403,8 +1430,6 @@ impl HousecatMcp {
             .map_err(internal)?;
 
         let mut matches = Vec::new();
-        let mut replaced = 0u32;
-
         for segment in &segments {
             for m in pattern.find_iter(&segment.target) {
                 matches.push(json!({
@@ -1413,20 +1438,31 @@ impl HousecatMcp {
                     "matched": m.as_str(),
                 }));
             }
-            if let Some(ref repl) = replace {
-                if pattern.is_match(&segment.target) {
-                    let new_target = pattern.replace_all(&segment.target, repl.as_str()).to_string();
-                    repo.update_segment_target(&segment.id, &new_target, segment.status)
-                        .map_err(internal)?;
-                    replaced += 1;
-                }
-            }
         }
+        // `replace` goes through the shared service: one journaled schema-2
+        // edit per changed segment carrying the exact pair, absent targets
+        // untouched, an emptied target present-empty. The actor is the
+        // adapter's, as for every other MCP write.
+        let report = match replace {
+            Some(repl) => {
+                let db = Arc::clone(&self.rt.db);
+                let actor = mcp_actor();
+                tokio::task::spawn_blocking(move || {
+                    replace_in_project(&db, &actor, project_id, &pattern, &repl, ReplaceOptions::default())
+                })
+                .await
+                .map_err(internal)?
+                .map_err(internal)?
+            }
+            None => ReplaceReport::default(),
+        };
 
         Self::json_response(json!({
             "total_matches": matches.len(),
-            "replaced": replaced,
+            "replaced": report.applied.len(),
             "matches": matches,
+            "replacements": report.applied,
+            "skipped": report.skipped,
         }))
     }
 
@@ -1772,6 +1808,13 @@ impl HousecatMcp {
         let project_id = self.project_id(params, &["project_id"]).await?;
         let path = PathBuf::from(req_str(params, "file_path")?);
         let format = detect_format(&path);
+        if format == housecat_core::models::FileFormat::Docx {
+            // The same body the CLI subcommand runs; the preserved service
+            // registers the epoch and binds every unit.
+            let receipt = crate::cli::file::import_docx(&self.rt.db, project_id, &path)
+                .map_err(internal)?;
+            return Self::json_response(serde_json::to_value(receipt).map_err(internal)?);
+        }
         let parsed = parse_file_by_format(&path, format).map_err(parser_error)?;
 
         let filename = path
@@ -1812,7 +1855,7 @@ impl HousecatMcp {
                 translated_segments: parsed
                     .segments
                     .iter()
-                    .filter(|s| !s.target.is_empty())
+                    .filter(|s| s.target_present)
                     .count() as u32,
                 total_words: 0,
                 translated_words: 0,
@@ -1906,6 +1949,48 @@ impl HousecatMcp {
         let receipt = crate::cli::file::export_preserved(&self.rt.db, file_id, &output_path)
             .map_err(internal)?;
         Self::json_response(serde_json::to_value(receipt).map_err(internal)?)
+    }
+
+    // -- archives ----------------------------------------------------------
+
+    async fn project_backup(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let destination = PathBuf::from(req_str(params, "destination")?);
+        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
+        let receipt = housecat_core::services::archive::backup_project_v3(&self.rt.db, &store, project_id, &destination).map_err(internal)?;
+        Self::json_response(json!({
+            "project_id": project_id.to_string(),
+            "destination": destination.to_string_lossy(),
+            "snapshot_id": receipt.snapshot_id.to_string(),
+            "members": receipt.members.len(),
+        }))
+    }
+
+    async fn project_restore(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let archive = PathBuf::from(req_str(params, "archive")?);
+        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
+        // The archive's manifest decides the reader, never the caller.
+        let project_id = if housecat_core::services::archive::is_successor_archive(&archive).map_err(internal)? {
+            let root = self.rt.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+            housecat_core::services::archive::restore_project_v3(&self.rt.db, &store, &archive, &root).map_err(internal)?.project_id
+        } else {
+            housecat_core::db::restore_project(&self.rt.db, &archive).map_err(internal)?
+        };
+        Self::json_response(json!({ "project_id": project_id.to_string(), "archive": archive.to_string_lossy() }))
+    }
+
+    async fn workspace_snapshot(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let destination = PathBuf::from(req_str(params, "destination")?);
+        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
+        housecat_core::services::workspace_snapshot::snapshot_workspace(&self.rt.db, &store, &destination).map_err(internal)?;
+        Self::json_response(json!({ "destination": destination.to_string_lossy() }))
+    }
+
+    async fn workspace_restore(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let archive = PathBuf::from(req_str(params, "archive")?);
+        let workspace_dir = PathBuf::from(req_str(params, "workspace_dir")?);
+        housecat_core::services::workspace_snapshot::restore_workspace_snapshot(&archive, &workspace_dir).map_err(internal)?;
+        Self::json_response(json!({ "archive": archive.to_string_lossy(), "workspace_dir": workspace_dir.to_string_lossy(), "activated": false }))
     }
 
     // -- git ---------------------------------------------------------------
@@ -2356,6 +2441,10 @@ mod tests {
         "file_export",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
+        "project_backup",
+        "project_restore",
+        "workspace_snapshot",
+        "workspace_restore",
         "git_checkpoint_create",
         "voice_list_characters",
         "voice_create_character",
@@ -2378,11 +2467,12 @@ mod tests {
 
     /// The catalogue count is recorded here on purpose so a tool added or
     /// dropped by accident is a visible change. L02-08 raised it from 39 to
-    /// 44; L07-03 added `file_export_preserved`: 45.
+    /// 44; L07-03 added `file_export_preserved`: 45; L00-02 item 10 added the
+    /// four archive tools: 49.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 45);
-        assert_eq!(EXPECTED.len(), 45);
+        assert_eq!(tools().len(), 49);
+        assert_eq!(EXPECTED.len(), 49);
     }
 
     #[test]
@@ -3463,17 +3553,34 @@ mod tests {
         const DOCX: &[u8] =
             include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
 
+        use housecat_core::db::SegmentRepository;
+        use housecat_core::models::{FileFormat, FileStats, ProjectFile};
+        use housecat_core::parser::BilingualParser;
+
         let tmp = TempDir::new("docx-preserved");
         let (mcp, project_id) = server_with_project(tmp.path());
         let file = tmp.path().join("legacy.docx");
         std::fs::write(&file, DOCX).unwrap();
-        mcp.dispatch("file_import", &import_params(&project_id, &file))
-            .await
-            .expect("legacy file_import failed");
-        let file_id = ProjectRepository::new(&mcp.rt.db)
-            .list_files(&project_id)
-            .unwrap()[0]
-            .id;
+        // A project imported before preserved delivery: the legacy string
+        // parser's rows, seeded directly. `file_import` no longer produces
+        // them (L00-02, item 2); the scenario it proved is unchanged.
+        let parsed = housecat_core::parser::DocxParser::new().parse_bytes(DOCX).unwrap();
+        let project_file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: "legacy.docx".into(),
+            format: FileFormat::Docx,
+            relative_path: PathBuf::from("legacy.docx"),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: parsed.metadata.properties.clone(),
+        };
+        ProjectRepository::new(&mcp.rt.db).add_file(&project_file).unwrap();
+        SegmentRepository::new(&mcp.rt.db)
+            .bulk_insert_segments(&crate::cli::file::parsed_to_segments(&parsed, project_file.id, project_id))
+            .unwrap();
+        let file_id = project_file.id;
         let out = tmp.path().join("out.docx");
         let mut params = JsonObject::new();
         params.insert("file_id".into(), json!(file_id.to_string()));
@@ -3589,6 +3696,89 @@ mod tests {
         assert!(required.contains(&json!("expected_revision")));
         assert!(required.contains(&json!("patch")));
         assert_eq!(edit.input_schema["properties"]["expected_revision"]["type"], "integer");
+    }
+
+    /// Packet L00-02, item 2: `file_import` of a `.docx` reaches the
+    /// preserved service; the rows say so.
+    #[tokio::test]
+    async fn mcp_file_import_routes_docx_to_the_preserved_service() {
+        const DOCX: &[u8] = include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        let dir = TempDir::new("docx-import");
+        let (mcp, project_id) = server_with_project(dir.path());
+        let source = dir.path().join("doc.docx");
+        std::fs::write(&source, DOCX).unwrap();
+        let response = mcp.dispatch("file_import", &import_params(&project_id, &source)).await.unwrap();
+        let CallToolResponse::Complete(result) = response else { panic!("expected completed tool") };
+        assert!(!result.is_error.unwrap_or(false));
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value = serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        let file_id = body["file_id"].as_str().unwrap().to_string();
+        let conn = mcp.rt.db.get().unwrap();
+        let current: i64 = conn
+            .query_row("SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", [&file_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(current, 1);
+        let unbound_or_present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM segments WHERE file_id = ? AND (target_present <> 0 OR metadata NOT LIKE '%housecat:docx-unit%')",
+                [&file_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unbound_or_present, 0, "every segment is absent and bound; no legacy row");
+        assert_eq!(body["unit_count"].as_i64().unwrap(), conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM segments WHERE file_id = ?", [&file_id], |r| r.get(0)).unwrap());
+        drop(conn);
+        let error = mcp.dispatch("file_import", &import_params(&project_id, &source)).await.unwrap_err();
+        assert!(error.message.contains("already_imported"), "{error:?}");
+    }
+
+    /// Packet L00-02, item 1: `segment_find` with `replace` persists the
+    /// pair through the shared service as journaled schema-2 edits.
+    #[tokio::test]
+    async fn mcp_segment_find_replace_persists_present_empty_through_journaled_edits() {
+        let (_dir, mcp, project_id, _file, ids) = repeated_fixture();
+        let conn = mcp.rt.db.get().unwrap();
+        conn.execute(
+            "UPDATE segments SET target = 'x', target_present = 1 WHERE id = ?",
+            [ids[0].to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        let params = object(json!({
+            "project_id": project_id, "find": "x", "replace": "", "case_sensitive": true
+        }));
+        let response = mcp.dispatch("segment_find", &params).await.unwrap();
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        assert!(!result.is_error.unwrap_or(false));
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["replaced"], 1);
+        assert_eq!(body["replacements"][0]["after_target"], "");
+        assert_eq!(body["replacements"][0]["after_target_present"], true);
+        assert_eq!(body["skipped"].as_array().unwrap().len(), 0);
+        let conn = mcp.rt.db.get().unwrap();
+        let rows: Vec<(i64, String, i64, i64)> = conn
+            .prepare("SELECT idx, target, target_present, edit_revision FROM segments WHERE project_id = ? ORDER BY idx")
+            .unwrap()
+            .query_map([project_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(0, String::new(), 1, 1), (1, String::new(), 0, 0), (2, String::new(), 0, 0)]
+        );
+        let (count, actor, schema): (i64, String, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), MIN(actor_id), MIN(request_schema) FROM operations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((count, actor.as_str(), schema), (1, "mcp:local", 2));
     }
 
     #[tokio::test]

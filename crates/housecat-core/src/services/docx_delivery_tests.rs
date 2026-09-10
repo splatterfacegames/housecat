@@ -745,6 +745,89 @@ fn a_crash_between_render_and_publish_leaves_no_output_and_the_temp_is_swept() {
 // Legacy projects
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Atomic registration (packet L00-02, item 3)
+// ---------------------------------------------------------------------------
+
+/// A failure injected after the segments are written and before the epoch
+/// is registered leaves zero rows in every table and no unreferenced bytes
+/// under the asset store: import is one transaction, not a write plus a
+/// compensating delete.
+#[test]
+fn import_failure_after_segments_are_written_leaves_zero_rows_and_no_staged_bytes() {
+    let ws = workspace();
+    let project_id = project(&ws);
+    let source = project_dir(&ws).join("target-graph.docx");
+    fs::write(&source, TARGET_GRAPH_DOCX).unwrap();
+    let conn = ws.db.get().unwrap();
+    let before_rows = table_dumps(&conn);
+    drop(conn);
+    let before_listing = listing(ws.dir.path());
+
+    let failure: &dyn Fn() -> Result<()> =
+        &|| Err(DocxDeliveryError::Validation("injected after segments".into()));
+    let error = import_docx_preserved_with_failpoint(&ws.db, &ws.store, project_id, &source, Some(failure))
+        .unwrap_err();
+    assert_eq!(error.code(), "validation");
+    assert!(error.to_string().contains("injected after segments"));
+
+    let conn = ws.db.get().unwrap();
+    let after_rows = table_dumps(&conn);
+    for table in TABLES {
+        assert_eq!(after_rows[table], before_rows[table], "{table} gained rows");
+        assert!(after_rows[table].is_empty(), "{table} has rows after a failed import");
+    }
+    drop(conn);
+    // The project copy of the source stays (it is the translator's file);
+    // nothing else appeared: no staged catalog bytes.
+    assert_eq!(listing(ws.dir.path()), before_listing);
+
+    // The same import then succeeds in full, proving nothing half-written
+    // stands in its way.
+    let receipt = import_docx_preserved(&ws.db, &ws.store, project_id, &source).unwrap();
+    let conn = ws.db.get().unwrap();
+    assert_eq!(dump(&conn, "preserved_documents").len(), 1);
+    assert_eq!(dump(&conn, "project_files").len(), 1);
+    assert_eq!(dump(&conn, "segments").len(), receipt.unit_count);
+}
+
+/// A failure injected into the conversion's write transaction (a trigger
+/// refusing the final file-metadata update) rolls the registered epoch
+/// back with the rows: no epoch without its bindings, no bytes without a
+/// catalog row.
+#[test]
+fn conversion_failure_rolls_the_epoch_back_with_the_rows() {
+    let ws = workspace();
+    let project_id = project(&ws);
+    let file_id = import_legacy(&ws, project_id, LEGACY_UNIQUE_DOCX, "legacy-unique.docx");
+    let conn = ws.db.get().unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_conversion BEFORE UPDATE OF metadata ON project_files
+         BEGIN SELECT RAISE(ABORT, 'injected before commit'); END;",
+    )
+    .unwrap();
+    let before_rows = table_dumps(&conn);
+    drop(conn);
+    let before_listing = listing(ws.dir.path());
+
+    let error = convert_legacy_docx_project(&ws.db, &ws.store, file_id, None).unwrap_err();
+    assert!(error.to_string().contains("injected before commit"), "{error}");
+
+    let conn = ws.db.get().unwrap();
+    assert_eq!(table_dumps(&conn), before_rows, "a failed conversion writes nothing");
+    assert_eq!(dump(&conn, "preserved_documents").len(), 0);
+    assert_eq!(dump(&conn, "asset_versions").len(), 0);
+    conn.execute_batch("DROP TRIGGER fail_conversion").unwrap();
+    drop(conn);
+    assert_eq!(listing(ws.dir.path()), before_listing, "no staged bytes survive");
+    assert_eq!(docx_file_binding(&ws.db, file_id).unwrap(), DocxFileBinding::Legacy);
+
+    // Without the injected failure the same conversion succeeds.
+    let outcome = convert_legacy_docx_project(&ws.db, &ws.store, file_id, None).unwrap();
+    assert!(matches!(outcome, DocxConversionOutcome::Converted(_)), "{outcome:?}");
+    assert_eq!(dump(&ws.db.get().unwrap(), "preserved_documents").len(), 1);
+}
+
 #[test]
 fn legacy_export_names_the_conversion_entry_and_conversion_binds_unique_sources() {
     let ws = workspace();

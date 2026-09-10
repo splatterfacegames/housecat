@@ -44,7 +44,9 @@ use crate::parser::docx::{
 };
 pub use crate::parser::docx::{DecodedDocxUnitBindingV1, DOCX_UNIT_BINDING_KEY};
 use crate::parser::{parsed_segment_to_model, ParserError};
-use crate::services::assets::{AssetProducers, PreservedOriginalRequest};
+use crate::services::assets::{
+    register_preserved_original_in_tx, PreservedOriginalRequest, StagedPaths,
+};
 
 #[cfg(test)]
 #[path = "docx_delivery_tests.rs"]
@@ -458,14 +460,27 @@ fn insert_segment(conn: &Connection, segment: &Segment) -> Result<()> {
 /// its verified source-binding manifest, and insert one absent segment per
 /// manifest unit with its unit binding.
 ///
-/// `register_preserved_original` owns its own transaction, so the file and
-/// segment rows are committed first and removed again if registration
-/// fails; a preserved row never exists without its segments.
+/// The file row, its segments and bindings, and the epoch commit in one
+/// IMMEDIATE transaction through `register_preserved_original_in_tx`
+/// (packet L00-02, item 3): a failure anywhere leaves zero rows and no
+/// unreferenced staged bytes. There is no compensating delete.
 pub fn import_docx_preserved(
     db: &Database,
     store: &AssetStore,
     project_id: Uuid,
     source_path: &Path,
+) -> Result<DocxImportReceipt> {
+    import_docx_preserved_with_failpoint(db, store, project_id, source_path, None)
+}
+
+/// Test seam: runs inside the import transaction after the segments are
+/// written and before the epoch is registered.
+pub(crate) fn import_docx_preserved_with_failpoint(
+    db: &Database,
+    store: &AssetStore,
+    project_id: Uuid,
+    source_path: &Path,
+    after_segments: Option<FailPoint<'_>>,
 ) -> Result<DocxImportReceipt> {
     let project_path: String = db
         .get()?
@@ -520,10 +535,11 @@ pub fn import_docx_preserved(
         translated_words: 0,
     };
 
-    // File and segments in one transaction.
-    {
-        let mut conn = db.get()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // File, segments, bindings and the preserved epoch in one transaction.
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut staged = StagedPaths::default();
+    let registered = (|| -> Result<PreservedDocumentRow> {
         tx.execute(
             "INSERT INTO project_files
              (id, project_id, filename, format, relative_path, imported_at, modified_at, stats, metadata)
@@ -543,33 +559,35 @@ pub fn import_docx_preserved(
         for segment in &segments {
             insert_segment(&tx, segment)?;
         }
-        tx.commit()?;
-    }
-
-    // The preserved epoch, verified by the B3a producer in its own
-    // transaction. On failure the rows just written are removed again.
-    let registered = AssetProducers::new(db, store).register_preserved_original(
-        PreservedOriginalRequest {
-            project_id,
-            file_id,
-            role: AssetRole::Current,
-            format_profile: DOCX_PRESERVED_V1.into(),
-            document_epoch: DocumentEpoch::Uuid(document_epoch),
-            original_generation: document_epoch,
-            original_bytes: bytes,
-            source_binding_manifest: manifest,
-        },
-        &DocxRetainedManifestVerifier,
-    );
+        if let Some(fail_point) = after_segments {
+            fail_point()?;
+        }
+        Ok(register_preserved_original_in_tx(
+            &tx,
+            store,
+            &mut staged,
+            PreservedOriginalRequest {
+                project_id,
+                file_id,
+                role: AssetRole::Current,
+                format_profile: DOCX_PRESERVED_V1.into(),
+                document_epoch: DocumentEpoch::Uuid(document_epoch),
+                original_generation: document_epoch,
+                original_bytes: bytes,
+                source_binding_manifest: manifest,
+            },
+            &DocxRetainedManifestVerifier,
+        )?)
+    })();
     let record = match registered {
-        Ok(record) => record,
-        Err(error) => {
-            let mut conn = db.get()?;
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute("DELETE FROM segments WHERE file_id = ?", [file_id.to_string()])?;
-            tx.execute("DELETE FROM project_files WHERE id = ?", [file_id.to_string()])?;
+        Ok(record) => {
             tx.commit()?;
-            return Err(error.into());
+            record
+        }
+        Err(error) => {
+            drop(tx);
+            staged.discard(store, &conn);
+            return Err(error);
         }
     };
 
@@ -1203,9 +1221,11 @@ fn reconcile_legacy(
 /// format-2 archive is not consulted here.
 ///
 /// Every decision is made before any write. Success registers the epoch
-/// (the producer's own transaction) and then rewrites the segment rows —
-/// index, annotated source, converted target pair, binding — in one
-/// revision-checked transaction.
+/// and rewrites the segment rows — index, annotated source, converted
+/// target pair, binding — in one revision-checked IMMEDIATE transaction
+/// (packet L00-02, item 3): a revision that moved meanwhile rolls the
+/// epoch back with the rows, so no epoch is ever registered without its
+/// bindings.
 pub fn convert_legacy_docx_project(
     db: &Database,
     store: &AssetStore,
@@ -1252,7 +1272,51 @@ pub fn convert_legacy_docx_project(
         .collect();
 
     let manifest = DocxRetainedManifestVerifier::derive_manifest(&bytes, document_epoch)?;
-    let record = AssetProducers::new(db, store).register_preserved_original(
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut staged = StagedPaths::default();
+    let outcome = convert_legacy_rows_in_tx(
+        &tx,
+        store,
+        &mut staged,
+        &file,
+        document_epoch,
+        bytes,
+        manifest,
+        rows,
+        &annotated,
+    );
+    match outcome {
+        Ok(receipt) => {
+            tx.commit()?;
+            Ok(DocxConversionOutcome::Converted(receipt))
+        }
+        Err(error) => {
+            drop(tx);
+            staged.discard(store, &conn);
+            Err(error)
+        }
+    }
+}
+
+/// The write half of the conversion, inside the caller's transaction.
+#[allow(clippy::too_many_arguments)]
+fn convert_legacy_rows_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    staged: &mut StagedPaths,
+    file: &FileRow,
+    document_epoch: Uuid,
+    bytes: Vec<u8>,
+    manifest: String,
+    rows: Vec<PlannedRow>,
+    annotated: &[String],
+) -> Result<DocxConversionReceipt> {
+    let file_id = file.id;
+    let record = register_preserved_original_in_tx(
+        tx,
+        store,
+        staged,
         PreservedOriginalRequest {
             project_id: file.project_id,
             file_id,
@@ -1269,8 +1333,6 @@ pub fn convert_legacy_docx_project(
     let mut bound_segments = 0usize;
     let mut created_segments = 0usize;
     let mut converted_targets = 0usize;
-    let mut conn = db.get()?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (index, row) in rows.into_iter().enumerate() {
         match row {
             PlannedRow::Bind {
@@ -1309,15 +1371,15 @@ pub fn convert_legacy_docx_project(
                     return Err(inconsistent(
                         file_id,
                         format!(
-                            "segment {} moved from revision {} during conversion; epoch {} is registered without bindings",
-                            segment.id, segment.revision, document_epoch
+                            "segment {} moved from revision {} during conversion; nothing was written",
+                            segment.id, segment.revision
                         ),
                     ));
                 }
                 bound_segments += 1;
             }
             PlannedRow::Create(segment) => {
-                insert_segment(&tx, &segment)?;
+                insert_segment(tx, &segment)?;
                 created_segments += 1;
             }
         }
@@ -1325,13 +1387,12 @@ pub fn convert_legacy_docx_project(
     tx.execute(
         "UPDATE project_files SET metadata = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
         params![
-            serde_json::to_string(&preserved_file_metadata(&tx, file_id, document_epoch, &record.original_sha256)?)?,
+            serde_json::to_string(&preserved_file_metadata(tx, file_id, document_epoch, &record.original_sha256)?)?,
             file_id.to_string(),
         ],
     )?;
-    tx.commit()?;
 
-    Ok(DocxConversionOutcome::Converted(DocxConversionReceipt {
+    Ok(DocxConversionReceipt {
         file_id,
         record_id: record.record_id,
         document_epoch,
@@ -1339,7 +1400,7 @@ pub fn convert_legacy_docx_project(
         bound_segments,
         created_segments,
         converted_targets,
-    }))
+    })
 }
 
 /// The file's metadata with the explicit preserved-profile keys set.

@@ -50,6 +50,10 @@ const EXPECTED_TOOLS: &[&str] = &[
     "file_export",
     // L07-03: preserved DOCX delivery.
     "file_export_preserved",
+    "project_backup",
+    "project_restore",
+    "workspace_snapshot",
+    "workspace_restore",
     "git_checkpoint_create",
     "voice_list_characters",
     "voice_create_character",

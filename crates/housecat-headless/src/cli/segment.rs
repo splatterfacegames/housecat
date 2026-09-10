@@ -16,6 +16,9 @@ use housecat_core::services::batch_edit::{
     undo_segment_batch_v2,
 };
 use housecat_core::services::edit::{apply_edit, apply_edit_v2};
+use housecat_core::services::find_replace::{
+    build_pattern, replace_in_project, ReplaceOptions, ReplaceReport,
+};
 use serde::{Deserialize, Serialize};
 
 use super::Runtime;
@@ -412,7 +415,7 @@ impl SegmentArgs {
                 // For large projects, output a summary by default
                 if segments.len() > 50 {
                     let total = segments.len();
-                    let translated = segments.iter().filter(|s| !s.target.is_empty()).count();
+                    let translated = segments.iter().filter(|s| s.target_present).count();
                     let approved = segments.iter().filter(|s| matches!(s.status, SegmentStatus::Approved)).count();
                     println!("{}", serde_json::json!({
                         "count": total,
@@ -478,22 +481,10 @@ impl SegmentArgs {
                 let segments = repo.list_segments_by_project(&p_uuid)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-                let pattern = if *regex {
-                    if *case_sensitive {
-                        regex::Regex::new(find)
-                    } else {
-                        regex::Regex::new(&format!("(?i){}", find))
-                    }
-                } else {
-                    if *case_sensitive {
-                        regex::Regex::new(&regex::escape(find))
-                    } else {
-                        regex::Regex::new(&format!("(?i){}", &regex::escape(find)))
-                    }
-                }.map_err(|e| anyhow::anyhow!("Invalid pattern: {}", e))?;
+                let pattern = build_pattern(find, *regex, *case_sensitive)
+                    .map_err(|e| anyhow::anyhow!("Invalid pattern: {}", e))?;
 
                 let mut matches = Vec::new();
-                let mut replaced = 0u32;
                 for segment in &segments {
                     // Search target
                     for m in pattern.find_iter(&segment.target) {
@@ -515,20 +506,28 @@ impl SegmentArgs {
                             }));
                         }
                     }
-                    // Apply replacement if --replace given
-                    if let Some(repl) = replace {
-                        if pattern.is_match(&segment.target) {
-                            let new_target = pattern.replace_all(&segment.target, repl.as_str()).to_string();
-                            repo.update_segment_target(&segment.id, &new_target, segment.status.clone())
-                                .map_err(|e| anyhow::anyhow!("{}", e))?;
-                            replaced += 1;
-                        }
-                    }
                 }
+                // `--replace` goes through the shared service: one journaled
+                // schema-2 edit per changed segment carrying the exact pair,
+                // absent targets untouched, an emptied target present-empty.
+                let report = match replace {
+                    Some(repl) => replace_in_project(
+                        &rt.db,
+                        &ActorId(CLI_ACTOR_ID.to_string()),
+                        p_uuid,
+                        &pattern,
+                        repl,
+                        ReplaceOptions::default(),
+                    )
+                    .map_err(|e| anyhow::anyhow!("{}", e))?,
+                    None => ReplaceReport::default(),
+                };
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({
                     "total_matches": matches.len(),
-                    "replaced": replaced,
+                    "replaced": report.applied.len(),
                     "matches": matches,
+                    "replacements": report.applied,
+                    "skipped": report.skipped,
                 }))?);
             }
             SegmentCommand::Stats { project_id } => {
@@ -558,5 +557,95 @@ impl SegmentArgs {
             } => apply_cli_resume_v2(rt, project_id, *operation_id)?,
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod find_replace_tests {
+    //! Packet L00-02, item 1: `segment find --replace` persists the pair
+    //! through the shared service. Assertions read the rows back.
+
+    use std::sync::Arc;
+
+    use uuid::Uuid;
+
+    use super::*;
+    use housecat_core::db::ProjectRepository;
+    use housecat_core::models::{FileFormat, FileStats, LanguageCode, Project, ProjectFile, Segment, TargetState};
+    use housecat_core::{AppState, Database};
+
+    fn runtime() -> Runtime {
+        let db = Arc::new(Database::in_memory().expect("in-memory database"));
+        Runtime {
+            state: AppState { db: Arc::clone(&db) },
+            db,
+        }
+    }
+
+    /// One project, one file, segment 0 present "x", segment 1 absent.
+    /// Presence is stated on the model; nothing derives it.
+    fn seed(db: &Database) -> Uuid {
+        let project = Project::new(
+            "FR".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("fr"),
+            std::path::PathBuf::from("."),
+        );
+        let projects = ProjectRepository::new(db);
+        projects.create_project(&project).unwrap();
+        let now = chrono::Utc::now();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            filename: "f.json".into(),
+            format: FileFormat::Json,
+            relative_path: "f.json".into(),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats::default(),
+            metadata: Default::default(),
+        };
+        projects.add_file(&file).unwrap();
+        let mut present = Segment::new(file.id, project.id, 0, "source".into());
+        present.set_target_state(TargetState::present("x".into()));
+        let absent = Segment::new(file.id, project.id, 1, "source".into());
+        SegmentRepository::new(db).bulk_insert_segments(&[present, absent]).unwrap();
+        project.id
+    }
+
+    #[tokio::test]
+    async fn replace_persists_present_empty_through_a_journaled_edit() {
+        let rt = runtime();
+        let project = seed(&rt.db);
+        SegmentArgs {
+            cmd: SegmentCommand::Find {
+                project_id: project.to_string(),
+                find: "x".into(),
+                replace: Some(String::new()),
+                regex: false,
+                case_sensitive: true,
+                source: false,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap();
+        let conn = rt.db.get().unwrap();
+        let rows: Vec<(i64, String, i64, i64)> = conn
+            .prepare("SELECT idx, target, target_present, edit_revision FROM segments WHERE project_id = ? ORDER BY idx")
+            .unwrap()
+            .query_map([project.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(0, String::new(), 1, 1), (1, String::new(), 0, 0)]);
+        let (count, actor, schema): (i64, String, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), MIN(actor_id), MIN(request_schema) FROM operations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((count, actor.as_str(), schema), (1, CLI_ACTOR_ID, 2));
     }
 }
