@@ -222,6 +222,16 @@ zero bytes mid-commit. Workers use a private `CARGO_TARGET_DIR`
 (`B:\housecat\target-<slice>`). `debug/incremental` under any target is
 always safe to delete; nothing else is, without checking what holds it.
 
+**Worktree junctions:** a fresh worker worktree has no `node_modules`, and the
+cheap fix is a directory junction into another worktree's. Removing that
+worktree then **follows the junction and empties the target** — this has
+already wiped the integration worktree's `node_modules` once, turning the next
+`tsc`/`vitest` run into a wall of phantom "cannot find module" errors that look
+like a code fault and are not. Delete the junction before removing the
+worktree, or run `npm ci` afterwards. Note `cargo test -p housecat` also needs
+`dist/` to exist at all, because `tauri::generate_context!` reads
+`frontendDist` at compile time.
+
 ## Key Documentation
 
 - **PRD.md**: Product requirements, philosophy, roadmap
