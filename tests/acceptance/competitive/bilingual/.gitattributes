@@ -1,3 +1,4 @@
 *.json text eol=lf
 *.py text eol=lf
 *.sdlxliff text eol=lf
+*.xlf text eol=lf

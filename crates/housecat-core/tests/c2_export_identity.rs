@@ -14,7 +14,26 @@ use housecat_core::models::FileFormat;
 use housecat_core::parser::{parsed_segment_to_model, segments_to_parsed_file, ParsedSegment};
 use uuid::Uuid;
 
+/// The file-level properties an XLIFF import now persists: the pair the
+/// document declared on `<file>`, carried on `ProjectFile::metadata`.
+fn persisted_language_pair() -> std::collections::HashMap<String, String> {
+    use housecat_core::parser::{SOURCE_LANGUAGE_KEY, TARGET_LANGUAGE_KEY};
+    [
+        (SOURCE_LANGUAGE_KEY.to_string(), "ja".to_string()),
+        (TARGET_LANGUAGE_KEY.to_string(), "en".to_string()),
+    ]
+    .into_iter()
+    .collect()
+}
+
 fn one_segment_file(format: FileFormat) -> housecat_core::parser::ParsedFile {
+    one_segment_file_with_properties(format, &persisted_language_pair())
+}
+
+fn one_segment_file_with_properties(
+    format: FileFormat,
+    file_properties: &std::collections::HashMap<String, String>,
+) -> housecat_core::parser::ParsedFile {
     let parsed = ParsedSegment {
         id: Some("unit-1".into()),
         source: "猫".into(),
@@ -28,30 +47,38 @@ fn one_segment_file(format: FileFormat) -> housecat_core::parser::ParsedFile {
         properties: Default::default(),
     };
     let model = parsed_segment_to_model(Uuid::new_v4(), Uuid::new_v4(), 0, &parsed);
-    segments_to_parsed_file(&[model], format, "deliverable.xlf", &Default::default())
+    segments_to_parsed_file(&[model], format, "deliverable.xlf", file_properties)
         .expect("the projection succeeds")
 }
 
-/// The projection drops the language pair for every format that does not
-/// persist it in file properties. Recorded as an observation, not a
-/// requirement: this test states what the code does today so that a fix has a
-/// witness to flip.
+/// The projection carries the language pair the import persisted.
+///
+/// Flipped from its witness form (L06-05 item 1): it asserted `(None, None)`
+/// for every non-SDLXLIFF format, which is what the code did before the pair
+/// was persisted at import.
 #[test]
-fn the_database_projection_reports_whether_it_carries_the_language_pair() {
+fn the_database_projection_carries_the_language_pair() {
     let file = one_segment_file(FileFormat::Xliff);
-    // If this assertion ever fails, the defect below has been fixed and this
-    // test should become the positive assertion instead.
     assert_eq!(
         (file.source_lang.clone(), file.target_lang.clone()),
-        (None, None),
-        "the projection now carries languages; flip this test to assert the pair",
+        (Some("ja".to_string()), Some("en".to_string())),
     );
+
+    // A file that persisted nothing still projects as it always did — the
+    // export adapters fill that gap from the project, and the writer refuses
+    // rather than emitting an invalid document if even that is empty.
+    let bare = one_segment_file_with_properties(FileFormat::Xliff, &Default::default());
+    assert_eq!((bare.source_lang, bare.target_lang), (None, None));
 }
 
-/// The consequence: an XLIFF written from that projection has no
-/// `source-language` attribute at all.
+/// The consequence: an XLIFF written from that projection declares both
+/// languages, and one written from a pair-less projection writes nothing at
+/// all rather than a schema-invalid `<file>`.
+///
+/// Flipped from its witness form (L06-05 item 1), which asserted the absence
+/// of both attributes.
 #[test]
-fn an_xliff_exported_from_the_database_declares_no_source_language() {
+fn an_xliff_exported_from_the_database_declares_its_source_language() {
     use housecat_core::parser::{BilingualParser, XliffParser};
 
     let file = one_segment_file(FileFormat::Xliff);
@@ -62,14 +89,25 @@ fn an_xliff_exported_from_the_database_declares_no_source_language() {
 
     assert!(written.contains("<file "), "a file element is written: {written}");
     assert!(
-        !written.contains("source-language"),
-        "XLIFF 1.2 requires source-language on <file>; if this now passes, the \
-         export was fixed and this test should assert the attribute instead:\n{written}",
+        written.contains(r#"source-language="ja""#),
+        "XLIFF 1.2 requires source-language on <file>:\n{written}",
     );
     assert!(
-        !written.contains("target-language"),
-        "target-language is likewise absent today:\n{written}",
+        written.contains(r#"target-language="en""#),
+        "the target language is declared too:\n{written}",
     );
+
+    // No language anywhere: fail by name, leave no artifact.
+    let bare = one_segment_file_with_properties(FileFormat::Xliff, &Default::default());
+    let refused = directory.path().join("invalid.xlf");
+    let error = XliffParser::new()
+        .write_file(&refused, &bare)
+        .expect_err("an XLIFF with no source language must not be written");
+    assert!(
+        error.to_string().contains("source language"),
+        "the refusal must name the missing attribute: {error}",
+    );
+    assert!(!refused.exists(), "a refused export left an artifact behind");
 }
 
 /// The canonical writer dispatch has no arm for the office and publishing

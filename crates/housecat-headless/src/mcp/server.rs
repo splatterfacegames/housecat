@@ -2159,8 +2159,20 @@ impl HousecatMcp {
         } else {
             Default::default()
         };
-        let parsed = segments_to_parsed_file(&segments, format, &file_info.filename, &template)
+        let mut parsed = segments_to_parsed_file(&segments, format, &file_info.filename, &template)
             .map_err(internal)?;
+        // The project's declared pair covers a file imported before languages
+        // were persisted, and a cross-format export, which drops the source
+        // format's properties along with its template.
+        if let Ok(Some(project)) =
+            ProjectRepository::new(&self.rt.db).get_project(&file_info.project_id)
+        {
+            housecat_core::parser::apply_project_language_fallback(
+                &mut parsed,
+                project.source_lang.as_str(),
+                project.target_lang.as_str(),
+            );
+        }
         write_file_by_format(&output_path, &parsed).map_err(internal)?;
 
         Self::json_response(json!({

@@ -258,9 +258,19 @@ impl FileArgs {
                 } else {
                     Default::default()
                 };
-                let parsed = housecat_core::parser::segments_to_parsed_file(
+                let mut parsed = housecat_core::parser::segments_to_parsed_file(
                     &segments, file_info.format, &file_info.filename, &template,
                 )?;
+                // Same fallback the desktop export uses: a file that never
+                // persisted a language pair still belongs to a project that
+                // declares one. Non-fatal if the project row is gone.
+                if let Ok(Some(project)) = project_repo.get_project(&file_info.project_id) {
+                    housecat_core::parser::apply_project_language_fallback(
+                        &mut parsed,
+                        project.source_lang.as_str(),
+                        project.target_lang.as_str(),
+                    );
+                }
 
                 match format.as_str() {
                     "xliff" => XliffParser::new().write_file(&path, &parsed),
@@ -325,9 +335,14 @@ impl FileArgs {
                     let result: anyhow::Result<()> = (|| {
                         let segments = segment_repo.list_segments_by_file(&file_info.id)
                             .map_err(|e| anyhow::anyhow!("reading segments: {}", e))?;
-                        let parsed = housecat_core::parser::segments_to_parsed_file(
+                        let mut parsed = housecat_core::parser::segments_to_parsed_file(
                             &segments, file_info.format, &file_info.filename, &file_info.metadata,
                         ).map_err(|e| anyhow::anyhow!("projecting segments: {}", e))?;
+                        housecat_core::parser::apply_project_language_fallback(
+                            &mut parsed,
+                            project.source_lang.as_str(),
+                            project.target_lang.as_str(),
+                        );
                         housecat_core::parser::write_file_by_format(&full_path, &parsed)
                             .map_err(|e| anyhow::anyhow!("writing file: {}", e))?;
                         Ok(())
@@ -970,28 +985,33 @@ SC01_0030,,ナレーション行です。,\r\n";
 
         // --- Formats that read no per-segment properties: byte-identical.
         // These strings were captured from the exporter before this change.
+        //
+        // Updated by L06-05. The captured XLIFF encoded two defects rather
+        // than any speaker behaviour: it had no `source-language`, which
+        // XLIFF 1.2 makes a required attribute of <file> (the pair now comes
+        // from the project this file belongs to), and it wrote
+        // `<target></target>` for segments that have no target at all,
+        // putting empty translations into the client's document. The segment
+        // text, ids and order — what this test is about — are unchanged.
         let xliff = export(&rt, &file_id, &tmp.path().join("out.xlf"), "xliff").await;
         assert_eq!(
             xliff,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <xliff version=\"1.2\" xmlns=\"urn:oasis:names:tc:xliff:document:1.2\">\n  \
-             <file datatype=\"plaintext\" original=\"scene.vtt\">\n    \
+             <file source-language=\"ja\" target-language=\"en\" datatype=\"plaintext\" \
+             original=\"scene.vtt\">\n    \
              <body>\n      \
              <trans-unit id=\"1\">\n        \
-             <source>おはよう。</source>\n        \
-             <target></target>\n      \
+             <source>おはよう。</source>\n      \
              </trans-unit>\n      \
              <trans-unit id=\"2\">\n        \
-             <source>The wind picked up.</source>\n        \
-             <target></target>\n      \
+             <source>The wind picked up.</source>\n      \
              </trans-unit>\n      \
              <trans-unit id=\"3\">\n        \
-             <source>またね。</source>\n        \
-             <target></target>\n      \
+             <source>またね。</source>\n      \
              </trans-unit>\n      \
              <trans-unit id=\"4\">\n        \
-             <source>Hello.\nHi.</source>\n        \
-             <target></target>\n      \
+             <source>Hello.\nHi.</source>\n      \
              </trans-unit>\n    \
              </body>\n  \
              </file>\n\

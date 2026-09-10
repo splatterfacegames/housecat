@@ -58,6 +58,17 @@ pub const FORMAT_PROFILE_KEY: &str = "housecat:format-profile";
 /// The only admitted preserved profile today (`archive_store::DOCX_PRESERVED_V1`).
 pub const DOCX_PRESERVED_V1_PROFILE: &str = "docx_preserved_v1";
 
+/// File-level property holding the source language a bilingual file declared
+/// at import. Persisted with the rest of `ProjectFile::metadata`, so the
+/// database projection can hand it back to a writer whose schema requires it.
+///
+/// This exists because `ParsedFile::source_lang` is *not* a stored column:
+/// the import adapters surfaced it to the caller and dropped it, and every
+/// non-SDLXLIFF export therefore rebuilt a file with no languages at all.
+pub const SOURCE_LANGUAGE_KEY: &str = "housecat:source-language";
+/// The target half of [`SOURCE_LANGUAGE_KEY`].
+pub const TARGET_LANGUAGE_KEY: &str = "housecat:target-language";
+
 /// Parse a file from disk using the parser matching `format`.
 ///
 /// The canonical dispatch table. The shell has historically carried its own
@@ -270,7 +281,14 @@ pub fn parsed_file_with_preserved_metadata(
         let (source, target, original) = sdlxliff::restore_file_identity(file_properties)?;
         (source, target, Some(original))
     } else {
-        (None, None, Some(filename.to_string()))
+        // Every other format restores the pair the importer persisted beside
+        // the file, if it persisted one. A format that never declared
+        // languages still projects as `(None, None)`, exactly as before.
+        (
+            file_properties.get(SOURCE_LANGUAGE_KEY).cloned(),
+            file_properties.get(TARGET_LANGUAGE_KEY).cloned(),
+            Some(filename.to_string()),
+        )
     };
     Ok(ParsedFile {
         segments,
@@ -285,6 +303,33 @@ pub fn parsed_file_with_preserved_metadata(
             ..Default::default()
         },
     })
+}
+
+/// Fill an unresolved language pair from the project the file belongs to.
+///
+/// The persisted pair (what the *file* declared at import) always wins; this
+/// only covers two cases the persisted pair cannot: a file imported before
+/// languages were persisted at all, and an export to a different format,
+/// which deliberately drops the source format's template properties.
+///
+/// **SDLXLIFF is excluded on purpose.** Its languages come from
+/// `restore_file_identity`, and `sdlxliff_preserved::validate_file_metadata`
+/// refuses a write whose pair differs from the scanned document's — injecting
+/// a project language there would turn a byte-exact no-op into a refusal.
+pub fn apply_project_language_fallback(
+    file: &mut ParsedFile,
+    project_source_lang: &str,
+    project_target_lang: &str,
+) {
+    if file.format == FileFormat::SdlXliff {
+        return;
+    }
+    if file.source_lang.is_none() && !project_source_lang.is_empty() {
+        file.source_lang = Some(project_source_lang.to_string());
+    }
+    if file.target_lang.is_none() && !project_target_lang.is_empty() {
+        file.target_lang = Some(project_target_lang.to_string());
+    }
 }
 
 #[cfg(test)]
