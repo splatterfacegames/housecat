@@ -27,7 +27,7 @@ vi.mock('../../stores/projectStore', () => ({
     getState: () => ({ currentProject: state.project }),
   }),
 }));
-vi.mock('../../lib/api', () => ({ glossaryApi: { findMatchingTerms: glossaryLookup } }));
+vi.mock('../../lib/api', () => ({ glossaryApi: { recognizeTerms: glossaryLookup } }));
 
 import { AutoComplete } from './AutoComplete';
 
@@ -38,7 +38,7 @@ beforeEach(() => {
   state.tm.matchRequest = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1, token: 'request-a', status: 'ready' };
   state.project.settings.glossary_ids = [];
   glossaryLookup.mockReset();
-  glossaryLookup.mockResolvedValue([]);
+  glossaryLookup.mockResolvedValue({ entries: [], sourceHits: [], targetHits: [] });
 });
 
 afterEach(cleanup);
@@ -149,8 +149,8 @@ it('does not retain composition ownership after the popup is disposed', () => {
 });
 
 it('keeps only the newest glossary request actionable when settings change on one segment', async () => {
-  let resolveA!: (value: unknown[]) => void;
-  let resolveB!: (value: unknown[]) => void;
+  let resolveA!: (value: { entries: unknown[] }) => void;
+  let resolveB!: (value: { entries: unknown[] }) => void;
   glossaryLookup
     .mockReturnValueOnce(new Promise(resolve => { resolveA = resolve; }))
     .mockReturnValueOnce(new Promise(resolve => { resolveB = resolve; }));
@@ -159,9 +159,9 @@ it('keeps only the newest glossary request actionable when settings change on on
   const view = render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
   state.project.settings.glossary_ids = ['g2'];
   view.rerender(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
-  resolveB([{ id: 'g2', source_term: 'hello', target_term: 'salut' }]);
+  resolveB({ entries: [{ id: 'g2', source_term: 'hello', target_term: 'salut' }] });
   await waitFor(() => expect(document.body.textContent).toContain('salut'));
-  resolveA([{ id: 'g1', source_term: 'hello', target_term: 'bonjour' }]);
+  resolveA({ entries: [{ id: 'g1', source_term: 'hello', target_term: 'bonjour' }] });
   await Promise.resolve();
   expect(document.body.textContent).toContain('salut');
   expect(document.body.textContent).not.toContain('bonjour');

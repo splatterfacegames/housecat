@@ -27,6 +27,10 @@ import type {
   TmMatch,
   Glossary,
   GlossaryEntry,
+  GlossarySourceForm,
+  GlossaryTargetForm,
+  GlossaryTermHit,
+  SegmentTerminology,
   CommitInfo,
   CommitGraph,
   BranchInfo,
@@ -80,8 +84,7 @@ import {
 } from './mockData';
 import { backendErrorMessage } from './errors';
 import { toast } from '../components/ui/Toast';
-import { glossaryEntryMatchesText } from './glossaryMatching';
-export { glossaryEntryMatchesText } from './glossaryMatching';
+import { byteToUtf16Index, utf16Span } from './textSpans';
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -978,6 +981,59 @@ function fromNativeGlossaryEntry(entry: NativeGlossaryEntry): GlossaryEntry {
   };
 }
 
+type NativeTermHit = {
+  entry_id: string;
+  form: GlossarySourceForm | GlossaryTargetForm;
+  matched_text: string;
+  span: { start: number; end: number };
+};
+
+type NativeSegmentTerminology = {
+  snapshot_id: string;
+  comparison_profile_id: string;
+  source_locale: string;
+  target_locale: string;
+  source_hits: NativeTermHit[];
+  target_hits: NativeTermHit[];
+  entries: NativeGlossaryEntry[];
+};
+
+/**
+ * Convert one recognition result at the IPC boundary: native byte spans become
+ * UTF-16 offsets exactly once, and a hit whose span is not on a scalar
+ * boundary is dropped rather than rendered in the wrong place.
+ */
+function fromNativeSegmentTerminology(
+  native: NativeSegmentTerminology,
+  source: string,
+  target: string | undefined
+): SegmentTerminology {
+  const entries = (native.entries ?? []).map(fromNativeGlossaryEntry);
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const convert = (hits: NativeTermHit[], text: string): GlossaryTermHit[] => {
+    const index = byteToUtf16Index(text);
+    return hits.flatMap(hit => {
+      const entry = byId.get(hit.entry_id);
+      const span = utf16Span(hit.span, index);
+      if (!entry || !span) return [];
+      return [{
+        entry,
+        form: hit.form,
+        matchedText: hit.matched_text,
+        start: span.start,
+        end: span.end,
+      }];
+    });
+  };
+  return {
+    snapshotId: native.snapshot_id,
+    comparisonProfileId: native.comparison_profile_id,
+    entries,
+    sourceHits: convert(native.source_hits ?? [], source),
+    targetHits: target === undefined ? [] : convert(native.target_hits ?? [], target),
+  };
+}
+
 function toNativeGlossaryEntry(entry: GlossaryEntry): NativeGlossaryEntry {
   return {
     id: entry.id,
@@ -1178,27 +1234,50 @@ export const glossaryApi = {
     return entries;
   },
 
-  findMatchingTerms: async (
+  /**
+   * Recognize the project's approved terminology in a segment's text.
+   *
+   * There is exactly one matcher, and it is in Rust: this returns the native
+   * recognizer's hits with their spans converted to UTF-16 once, here. No
+   * component may re-scan the text.
+   */
+  recognizeTerms: async (
+    projectId: string,
     text: string,
-    glossaryIds: string[]
-  ): Promise<GlossaryEntry[]> => {
+    target?: string
+  ): Promise<SegmentTerminology> => {
     if (isTauri()) {
-      const nativeEntries = await invoke<NativeGlossaryEntry[]>(
+      const native = await invoke<NativeSegmentTerminology>(
         'find_matching_terms',
-        { text, glossaryIds },
+        { projectId, text, ...(target === undefined ? {} : { target }) },
         {
           notification: 'silent',
           operation: 'glossary-match-refresh',
-          context: { glossaryCount: glossaryIds.length },
+          context: { projectId },
         }
       );
-      return nativeEntries.map(fromNativeGlossaryEntry);
+      return fromNativeSegmentTerminology(native, text, target);
     }
     await delay();
-    return mockGlossaryEntries.filter(e =>
-      glossaryIds.includes(e.glossary_id) && e.status === 'approved' && glossaryEntryMatchesText(e, text)
-    );
+    // The browser mock has no recognizer. Returning nothing is the honest
+    // answer: a JavaScript stand-in was the third implementation this slice
+    // deleted, and a demo that highlights different terms from the product is
+    // worse than one that highlights none.
+    return {
+      snapshotId: 'mock',
+      comparisonProfileId: 'mock',
+      entries: [],
+      sourceHits: [],
+      targetHits: [],
+    };
   },
+
+  /** The activated entries only, for panels that show terms without spans. */
+  findMatchingTerms: async (
+    projectId: string,
+    text: string
+  ): Promise<GlossaryEntry[]> =>
+    (await glossaryApi.recognizeTerms(projectId, text)).entries,
 };
 
 // =============================================================================
