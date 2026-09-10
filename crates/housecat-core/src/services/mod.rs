@@ -6,6 +6,7 @@
 
 pub mod archive;
 pub mod assets;
+pub mod bilingual_import;
 pub mod character;
 pub mod confirm;
 pub mod docx_delivery;

@@ -33,6 +33,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_find",
     "tm_list",
     "tm_import_tmx",
+    "tm_import_bilingual",
     "tm_export_tmx",
     "tm_find_matches",
     "tm_concordance",

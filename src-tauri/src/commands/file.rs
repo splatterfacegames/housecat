@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::{Emitter, State, Window};
 use uuid::Uuid;
 
@@ -571,6 +572,12 @@ pub async fn import_tmx(
     .map_err(|error| error.to_string())?
 }
 
+/// Import a bilingual document straight into a TM.
+///
+/// The loop used to live inline here, chunked in 500-row batches so a
+/// mid-import failure left a half-populated memory, and built its units with
+/// no context so they could never reach 101% or 102%. Both are fixed in
+/// `services::bilingual_import`, which the CLI and the MCP server also call.
 #[tauri::command]
 pub async fn import_bilingual_to_tm(
     state: State<'_, AppState>,
@@ -580,75 +587,24 @@ pub async fn import_bilingual_to_tm(
 ) -> Result<usize, String> {
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
+    let db = Arc::clone(&state.db);
 
-    let repo = crate::db::TmRepository::new(&state.db);
-    let tm = repo
-        .get_tm(&tm_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("TM not found")?;
-
-    let _ = window.emit(
-        "tm-import-progress",
-        TmImportProgress {
-            processed: 0,
-            total: 0,
-            percentage: 0,
-            message: "Parsing file...".to_string(),
-        },
-    );
-
-    let parsed = parse_file_by_format(&path, detect_format(&path))?;
-
-    let source_lang = crate::models::LanguageCode::new_unchecked(
-        parsed
-            .source_lang
-            .as_deref()
-            .unwrap_or(tm.source_lang.as_str()),
-    );
-    let target_lang = crate::models::LanguageCode::new_unchecked(
-        parsed
-            .target_lang
-            .as_deref()
-            .unwrap_or(tm.target_lang.as_str()),
-    );
-
-    let tus: Vec<crate::models::TranslationUnit> = parsed
-        .segments
-        .iter()
-        .filter(|s| !s.source.trim().is_empty() && !s.target.trim().is_empty())
-        .map(|s| {
-            crate::models::TranslationUnit::new(
-                tm_uuid,
-                source_lang.clone(),
-                target_lang.clone(),
-                s.source.clone(),
-                s.target.clone(),
-            )
-        })
-        .collect();
-
-    let total = tus.len();
-    if total == 0 {
-        return Err("No translated rows found in file".to_string());
-    }
-
-    let mut inserted = 0;
-    for chunk in tus.chunks(500) {
-        repo.bulk_insert_tus(chunk).map_err(|e| e.to_string())?;
-        inserted += chunk.len();
-
-        let _ = window.emit(
-            "tm-import-progress",
-            TmImportProgress {
-                processed: inserted,
-                total,
-                percentage: ((inserted as f64 / total as f64) * 100.0) as u8,
-                message: format!("Inserted {inserted} of {total} units..."),
-            },
-        );
-    }
-
-    Ok(total)
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::bilingual_import::import_bilingual_to_tm(
+            &db,
+            tm_uuid,
+            &path,
+            Some(&|progress| {
+                let _ = window.emit("tm-import-progress", TmImportProgress {
+                    processed: progress.processed, total: progress.total,
+                    percentage: progress.percentage, message: progress.message,
+                });
+            }),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

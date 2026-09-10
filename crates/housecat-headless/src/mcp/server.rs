@@ -600,6 +600,17 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "tm_import_bilingual",
+            "Import a bilingual document (XLIFF, CSV, PO, XLSX, ...) into a translation memory.              One transaction: a failure anywhere leaves the memory exactly as it was. Rows with              no source or no translation are skipped, but still count as neighbours, so imported              units carry context and can reach 101%/102% later.",
+            schema(
+                json!({
+                    "tm_id": p_str("Translation memory UUID"),
+                    "file_path": p_str("Path to the local bilingual document"),
+                }),
+                &["tm_id", "file_path"],
+            ),
+        ),
+        Tool::new(
             "tm_export_tmx",
             "Export a translation memory to a local TMX file. Master memories cannot be exported.",
             schema(
@@ -1065,6 +1076,7 @@ impl HousecatMcp {
             "segment_resume_v2" => self.segment_resume_v2(params).await,
             "tm_list" => self.tm_list().await,
             "tm_import_tmx" => self.tm_import_tmx(params).await,
+            "tm_import_bilingual" => self.tm_import_bilingual(params).await,
             "tm_export_tmx" => self.tm_export_tmx(params).await,
             "tm_find_matches" => self.tm_find_matches(params).await,
             "tm_concordance" => self.tm_concordance(params).await,
@@ -1546,6 +1558,25 @@ impl HousecatMcp {
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;
+        Self::ok(json!({ "tm_id": tm_id, "imported": imported }))
+    }
+
+    /// The same bilingual import the desktop command and the CLI call.
+    async fn tm_import_bilingual(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::bilingual_import;
+
+        let tm_id = req_uuid(params, "tm_id")?;
+        let file_path = PathBuf::from(req_str(params, "file_path")?);
+        let db = Arc::clone(&self.rt.db);
+        let imported = tokio::task::spawn_blocking(move || {
+            bilingual_import::import_bilingual_to_tm(&db, tm_id, &file_path, None)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
         Self::ok(json!({ "tm_id": tm_id, "imported": imported }))
     }
 
@@ -2483,6 +2514,7 @@ mod tests {
         "segment_find",
         "tm_list",
         "tm_import_tmx",
+        "tm_import_bilingual",
         "tm_export_tmx",
         "tm_find_matches",
         "tm_concordance",
@@ -2528,11 +2560,12 @@ mod tests {
     /// The catalogue count is recorded here on purpose so a tool added or
     /// dropped by accident is a visible change. L02-08 raised it from 39 to
     /// 44; L07-03 added `file_export_preserved`: 45; L00-02 item 10 added the
-    /// four archive tools: 49; L04-05 added `segment_confirm`: 50.
+    /// four archive tools: 49; L04-05 added `segment_confirm` and
+    /// `tm_import_bilingual`: 51.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 50);
-        assert_eq!(EXPECTED.len(), 50);
+        assert_eq!(tools().len(), 51);
+        assert_eq!(EXPECTED.len(), 51);
     }
 
     #[test]

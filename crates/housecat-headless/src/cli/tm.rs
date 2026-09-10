@@ -2,6 +2,7 @@ use clap::{Args, Subcommand};
 use uuid::Uuid;
 use housecat_core::db::TmRepository;
 use housecat_core::models::{LanguageCode, TmType, TranslationMemory, TranslationUnit, VoiceScope};
+use housecat_core::services::bilingual_import;
 use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
 use housecat_core::services::tm_write;
 
@@ -92,6 +93,17 @@ enum TmCommand {
         segment_id: String,
         /// TM to file it in.
         tm_id: String,
+    },
+    /// Import a bilingual document (XLIFF, CSV, PO, XLSX, ...) into a TM
+    ///
+    /// One transaction: a failure anywhere leaves the memory exactly as it
+    /// was. Units carry their neighbours' source, so an imported document can
+    /// contribute 101%/102% context matches later.
+    ImportBilingual {
+        /// TM to import into.
+        tm_id: String,
+        /// Path to the bilingual document.
+        file_path: std::path::PathBuf,
     },
     /// Concordance search across TMs
     Concordance {
@@ -194,6 +206,18 @@ impl TmArgs {
                 let tu = tm_write::add_segment_to_tm(&rt.db, &segment_uuid, &tm_uuid)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&tu)?);
+            }
+            TmCommand::ImportBilingual { tm_id, file_path } => {
+                let tm_uuid = Uuid::parse_str(tm_id)?;
+                let imported = bilingual_import::import_bilingual_to_tm(
+                    &rt.db, tm_uuid, file_path, None,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "tm_id": tm_id,
+                    "file_path": file_path,
+                    "imported": imported,
+                }))?);
             }
             TmCommand::Concordance { query, source_lang, target_lang, tm_ids, limit } => {
                 let search = ConcordanceQuery {
