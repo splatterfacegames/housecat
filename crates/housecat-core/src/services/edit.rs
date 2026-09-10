@@ -330,6 +330,7 @@ pub fn apply_edit(
             legacy_source_for_patch(&request.patch),
         )?;
     }
+    record_applied_match_usage(&tx, &request.patch.match_info)?;
     acknowledge_applied_draft(&repo, request, &request_json, &after)?;
     tx.commit()?;
     Ok(outcome)
@@ -646,6 +647,29 @@ pub(crate) fn insert_outcome<T: Serialize>(
 
 pub(crate) fn sha256(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+/// An edit that names a TM match is a use of that unit; record it.
+///
+/// `usage_count` is in the `ORDER BY` of both retrieval queries
+/// (`tm_repo.rs`) and nothing had ever incremented it, so the ordering term
+/// was dead — a unit inserted from the editor a hundred times still sorted as
+/// though it had never been used. Recorded on the edit's own transaction with
+/// [`crate::db::tm_repo::record_tu_usage`], not by taking a second pooled
+/// connection: the usage and the edit that caused it commit together, and a
+/// second connection would deadlock against this transaction's own lock.
+///
+/// It runs only on the applied-and-changed path. An edit that changes nothing
+/// returns before this, so re-sending the same match does not count twice; so
+/// does a replayed `operation_id`, which returns the stored outcome.
+fn record_applied_match_usage(
+    tx: &Connection,
+    match_info: &FieldChange<Option<crate::models::MatchInfo>>,
+) -> Result<(), EditServiceError> {
+    if let FieldChange::Set(Some(info)) = match_info {
+        crate::db::tm_repo::record_tu_usage(tx, &info.tu_id)?;
+    }
+    Ok(())
 }
 
 fn legacy_source_for_patch(patch: &SegmentPatch) -> RevisionSourceType {
@@ -1051,6 +1075,7 @@ fn apply_edit_v2_with_failpoint(
             legacy_source_for_patch_v2(&request.patch),
         )?;
     }
+    record_applied_match_usage(&tx, &request.patch.match_info)?;
     acknowledge_applied_draft_v2(&repo, request, &request_json, &after)?;
     tx.commit()?;
     Ok(outcome)
@@ -1234,3 +1259,7 @@ mod edit_v2_tests;
 #[cfg(test)]
 #[path = "provenance_tests.rs"]
 mod provenance_tests;
+
+#[cfg(test)]
+#[path = "edit_usage_tests.rs"]
+mod edit_usage_tests;
