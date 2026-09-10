@@ -143,6 +143,7 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
     };
     Ok(requires_legacy_character_card_repair(conn)?
         || schema_divergence(conn)?.requires_mutation()
+        || requires_tm_link_adoption(conn)?
         || requires_dispatch_ledger_repair)
 }
 
@@ -181,6 +182,14 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     // then indexes and triggers. This runs on every open, whatever the
     // recorded version says: a version stamp is not proof of shape.
     let converged = converge_schema(&tx)?;
+    // One-shot data adoption: `project_tm_links` is the authority for which
+    // memories a project has, and until L04-06 nothing outside tests wrote it.
+    // Every project in the wild records its memories in `settings.tm_ids`
+    // instead. This runs on every open because it is keyed by *shape*, not by
+    // a version number — a v10 database written before this slice is at the
+    // current version and still needs adopting — and it is idempotent, so the
+    // second open finds nothing to do.
+    adopt_settings_tm_links(&tx)?;
     if dispatch_ledger_plan.is_some() {
         // Convergence has put back whatever additive ledger object the plan
         // found missing; the data must still agree with the ledger.
@@ -207,6 +216,118 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     tx.commit()?;
 
     Ok(())
+}
+
+// ============================================================================
+// One-shot data step: adopt `settings.tm_ids` into `project_tm_links`
+// ============================================================================
+
+/// What adoption would insert: for each project, the memories its settings
+/// name, in array order, deduplicated, restricted to memories that exist.
+///
+/// A project that already has **any** `project_tm_links` row is skipped
+/// entirely. The packet's rule is "must not disturb a project that already has
+/// links", and per-link topping-up would do exactly that: a translator who
+/// deliberately unlinked one of the memories their settings blob still names
+/// would have it silently put back on the next open. Adoption is for projects
+/// the links mechanism has never seen.
+///
+/// `read_only` is `false` for every adopted link, because a JSON array of ids
+/// cannot express otherwise; inventing a restriction nobody stated would be
+/// worse than recording none.
+fn plan_tm_link_adoption(conn: &Connection) -> MigrationResult<Vec<(String, Vec<String>)>> {
+    if !table_exists(conn, "projects")?
+        || !table_exists(conn, "project_tm_links")?
+        || !table_exists(conn, "translation_memories")?
+    {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT p.id, p.settings
+        FROM projects p
+        WHERE NOT EXISTS (
+            SELECT 1 FROM project_tm_links l WHERE l.project_id = p.id
+        )
+        ORDER BY p.id
+        "#,
+    )?;
+    let candidates = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut known = conn.prepare("SELECT EXISTS(SELECT 1 FROM translation_memories WHERE id = ?1)")?;
+    let mut plan = Vec::new();
+    for (project_id, settings) in candidates {
+        let Some(settings) = settings else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&settings) else {
+            // A settings blob that is not JSON is somebody else's problem; it
+            // is not this step's business to reject a database over it.
+            continue;
+        };
+        let Some(ids) = value.get("tm_ids").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut adopted: Vec<String> = Vec::new();
+        for id in ids {
+            let Some(id) = id.as_str() else { continue };
+            if adopted.iter().any(|seen| seen == id) {
+                continue;
+            }
+            let exists: bool = known.query_row([id], |row| row.get(0))?;
+            if !exists {
+                // A memory the settings name but the database does not have
+                // cannot be linked: the foreign key would refuse it, and a
+                // dangling id is not a relationship.
+                eprintln!(
+                    "TM link adoption: project {project_id} names memory {id}, which does not exist; skipping it"
+                );
+                continue;
+            }
+            adopted.push(id.to_string());
+        }
+        if !adopted.is_empty() {
+            plan.push((project_id, adopted));
+        }
+    }
+    Ok(plan)
+}
+
+/// Read-only: is there a project whose memories are recorded only in its
+/// settings blob? Folded into [`requires_compatibility_mutation`] so a
+/// file-backed database is snapshotted before adoption writes to it.
+pub fn requires_tm_link_adoption(conn: &Connection) -> MigrationResult<bool> {
+    Ok(!plan_tm_link_adoption(conn)?.is_empty())
+}
+
+/// Adopt every project's `settings.tm_ids` into `project_tm_links`, in array
+/// order, `priority` ascending from 0 and `read_only = false`.
+///
+/// Returns the number of link rows written. Idempotent: a second call finds
+/// every project already linked and writes nothing.
+pub fn adopt_settings_tm_links(conn: &Connection) -> MigrationResult<usize> {
+    let plan = plan_tm_link_adoption(conn)?;
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    let mut insert = conn.prepare(
+        "INSERT OR IGNORE INTO project_tm_links (project_id, tm_id, priority, read_only)
+         VALUES (?1, ?2, ?3, 0)",
+    )?;
+    let mut written = 0usize;
+    for (project_id, tm_ids) in &plan {
+        for (priority, tm_id) in tm_ids.iter().enumerate() {
+            written += insert.execute(rusqlite::params![project_id, tm_id, priority as i64])?;
+        }
+    }
+    eprintln!(
+        "TM link adoption: adopted {written} memory link(s) across {} project(s) from settings.tm_ids",
+        plan.len()
+    );
+    Ok(written)
 }
 
 /// Read-only: does `project_files` still lack its parser metadata column?
@@ -5739,5 +5860,154 @@ mod tests {
             .unwrap()
             .contains("DEFAULT '{ }'"));
         assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+    }
+
+    // ====================================================================
+    // L04-06 item 1: adopting `settings.tm_ids` into `project_tm_links`
+    // ====================================================================
+
+    /// A project as it exists in the wild before this slice: memories named
+    /// only in the settings blob, no link rows at all.
+    fn seed_unadopted_project(conn: &Connection, tm_ids: &[Uuid]) -> Uuid {
+        let project = Uuid::new_v4();
+        for tm in tm_ids {
+            conn.execute(
+                "INSERT INTO translation_memories (id, name, tm_type, source_lang, target_lang)
+                 VALUES (?1, ?2, 'project', 'ja-JP', 'en-US')",
+                rusqlite::params![tm.to_string(), format!("TM {tm}")],
+            )
+            .unwrap();
+        }
+        let settings = serde_json::json!({
+            "tm_ids": tm_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+            "glossary_ids": [],
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO projects (id, name, source_lang, target_lang, path, settings, stats,
+                                   created_at, modified_at)
+             VALUES (?1, 'Legacy', 'ja-JP', 'en-US', '.', ?2, '{}',
+                     '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z')",
+            rusqlite::params![project.to_string(), settings],
+        )
+        .unwrap();
+        project
+    }
+
+    fn link_rows(conn: &Connection, project: &Uuid) -> Vec<(String, i64, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT tm_id, priority, read_only FROM project_tm_links
+                 WHERE project_id = ? ORDER BY priority, tm_id",
+            )
+            .unwrap();
+        stmt.query_map([project.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn adoption_writes_settings_tm_ids_as_links_in_array_order() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[first, second]);
+
+        assert!(link_rows(&conn, &project).is_empty(), "before");
+        assert!(requires_tm_link_adoption(&conn).unwrap());
+
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(
+            link_rows(&conn, &project),
+            vec![(first.to_string(), 0, 0), (second.to_string(), 1, 0)],
+            "after"
+        );
+    }
+
+    #[test]
+    fn adoption_runs_once_and_a_second_open_changes_nothing() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let tm = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[tm]);
+
+        migrate(&mut conn).unwrap();
+        let after_first = link_rows(&conn, &project);
+        assert!(!requires_tm_link_adoption(&conn).unwrap());
+
+        // A translator then unlinks it deliberately and clears the mirror.
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
+        assert_eq!(link_rows(&conn, &project), after_first);
+
+        migrate(&mut conn).unwrap();
+        assert_eq!(link_rows(&conn, &project), after_first);
+    }
+
+    /// The one rule that protects a deliberate unlink: a project that already
+    /// has links is left exactly as it is, even when its settings blob names
+    /// a memory the links do not.
+    #[test]
+    fn adoption_does_not_disturb_a_project_that_already_has_links() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let kept = Uuid::new_v4();
+        let dropped = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[kept, dropped]);
+        conn.execute(
+            "INSERT INTO project_tm_links (project_id, tm_id, priority, read_only)
+             VALUES (?1, ?2, 4, 1)",
+            rusqlite::params![project.to_string(), kept.to_string()],
+        )
+        .unwrap();
+
+        assert!(!requires_tm_link_adoption(&conn).unwrap());
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
+        assert_eq!(
+            link_rows(&conn, &project),
+            vec![(kept.to_string(), 4, 1)],
+            "the read-only flag and the deliberate omission both survive"
+        );
+    }
+
+    #[test]
+    fn adoption_skips_a_memory_the_database_does_not_have() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let real = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[real]);
+        let ghost = Uuid::new_v4();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                project.to_string(),
+                serde_json::json!({ "tm_ids": [ghost.to_string(), real.to_string()] }).to_string()
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 1);
+        assert_eq!(link_rows(&conn, &project), vec![(real.to_string(), 0, 0)]);
+    }
+
+    #[test]
+    fn adoption_ignores_a_project_with_no_memories_and_unreadable_settings() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let empty = seed_unadopted_project(&conn, &[]);
+        let broken = seed_unadopted_project(&conn, &[]);
+        conn.execute(
+            "UPDATE projects SET settings = 'not json' WHERE id = ?1",
+            [broken.to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
+        assert!(link_rows(&conn, &empty).is_empty());
+        assert!(link_rows(&conn, &broken).is_empty());
     }
 }
