@@ -605,3 +605,81 @@ fn the_glossary_resolver_returns_ids_in_priority_order() {
         vec![low, high]
     );
 }
+
+// ============================================================
+// L05-04 item 4: the glossary mirror is maintained
+// ============================================================
+
+/// Every operation, in one script, with the two checked after each step.
+#[test]
+fn every_glossary_operation_leaves_the_mirror_agreeing_with_the_links() {
+    let fx = fixture();
+    let a = glossary(&fx, "A");
+    let b = glossary(&fx, "B");
+
+    link_glossary(&fx.db, &fx.project_id, &a, None).unwrap();
+    assert_glossary_mirror_agrees(&fx);
+    link_glossary(&fx.db, &fx.project_id, &b, Some(0)).unwrap();
+    assert_glossary_mirror_agrees(&fx);
+    set_glossary_link_priority(&fx.db, &fx.project_id, &a, 5).unwrap();
+    assert_glossary_mirror_agrees(&fx);
+    unlink_glossary(&fx.db, &fx.project_id, &b).unwrap();
+    assert_glossary_mirror_agrees(&fx);
+
+    assert_eq!(glossary_mirror(&fx), vec![a.to_string()]);
+}
+
+/// A failed operation changes neither. The link write and the mirror write
+/// share one transaction, so there is no window in which one landed.
+#[test]
+fn a_refused_glossary_operation_leaves_both_untouched() {
+    let fx = fixture();
+    let a = glossary(&fx, "A");
+    link_glossary(&fx.db, &fx.project_id, &a, Some(2)).unwrap();
+    let before_rows = glossary_rows(&fx);
+    let before_mirror = glossary_mirror(&fx);
+
+    link_glossary(&fx.db, &fx.project_id, &a, Some(0)).unwrap_err();
+    unlink_glossary(&fx.db, &fx.project_id, &glossary(&fx, "Unlinked")).unwrap_err();
+
+    assert_eq!(glossary_rows(&fx), before_rows);
+    assert_eq!(glossary_mirror(&fx), before_mirror);
+    assert_glossary_mirror_agrees(&fx);
+}
+
+/// Adoption derives links *from* the mirror, so the two agree afterwards
+/// except where adoption deliberately skipped an id — a glossary the database
+/// does not have. The links are right and the mirror is stale, which is
+/// exactly the disagreement the rule covers: the next operation rewrites the
+/// mirror from the links, and the ghost is gone.
+#[test]
+fn adoption_leaves_a_stale_mirror_that_the_next_operation_reconciles() {
+    let fx = fixture();
+    let real = glossary(&fx, "Real");
+    let ghost = Uuid::new_v4();
+    {
+        let conn = fx.db.get().unwrap();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                fx.project_id.to_string(),
+                serde_json::json!({ "glossary_ids": [ghost.to_string(), real.to_string()] })
+                    .to_string()
+            ],
+        )
+        .unwrap();
+        crate::db::migrations::adopt_settings_glossary_links(&conn).unwrap();
+    }
+
+    assert_eq!(glossary_rows(&fx), vec![(real.to_string(), 0)]);
+    assert_eq!(
+        glossary_mirror(&fx),
+        vec![ghost.to_string(), real.to_string()],
+        "adoption does not rewrite the blob it read"
+    );
+
+    set_glossary_link_priority(&fx.db, &fx.project_id, &real, 0).unwrap();
+
+    assert_eq!(glossary_mirror(&fx), vec![real.to_string()]);
+    assert_glossary_mirror_agrees(&fx);
+}
