@@ -2298,3 +2298,7 @@ mod tests {
 #[cfg(test)]
 #[path = "qa_engine/terminology_tests.rs"]
 mod terminology_tests;
+
+#[cfg(test)]
+#[path = "qa_engine/rule_coverage_tests.rs"]
+mod rule_coverage_tests;
