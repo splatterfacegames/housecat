@@ -2,6 +2,7 @@ use clap::{Args, Subcommand};
 use uuid::Uuid;
 use housecat_core::db::{Database, GlossaryRepository};
 use housecat_core::models::{Glossary, GlossaryEntry, LanguageCode};
+use housecat_core::services::project_resources;
 use housecat_core::services::terminology::{self, SegmentTerminology};
 
 use super::Runtime;
@@ -51,6 +52,36 @@ enum GlossaryCommand {
     },
     /// Delete a glossary entry
     DeleteEntry { id: String },
+    /// List the glossaries linked to a project, in priority order
+    Links {
+        /// Project whose glossaries to list.
+        project_id: String,
+    },
+    /// Link a glossary to a project
+    ///
+    /// `project_glossary_links` is the authority for which glossaries a
+    /// project has; `settings.glossary_ids` is a mirror this rewrites in the
+    /// same transaction.
+    Link {
+        project_id: String,
+        glossary_id: String,
+        /// Precedence, lower first. Defaults to one past the highest priority
+        /// already linked, i.e. appended.
+        #[arg(long)]
+        priority: Option<i32>,
+    },
+    /// Unlink a glossary from a project (the glossary itself is untouched)
+    Unlink {
+        project_id: String,
+        glossary_id: String,
+    },
+    /// Change a link's priority, which decides which glossary wins when two
+    /// define the same term
+    Reprioritise {
+        project_id: String,
+        glossary_id: String,
+        priority: i32,
+    },
 }
 
 /// The CLI reaches recognition through `services::terminology` and nothing
@@ -117,7 +148,200 @@ impl GlossaryArgs {
                 repo.delete_entry(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::json!({ "deleted": id }));
             }
+            GlossaryCommand::Links { project_id } => {
+                let links =
+                    project_resources::list_glossary_links(&rt.db, &Uuid::parse_str(project_id)?)
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
+            GlossaryCommand::Link { project_id, glossary_id, priority } => {
+                let links = project_resources::link_glossary(
+                    &rt.db,
+                    &Uuid::parse_str(project_id)?,
+                    &Uuid::parse_str(glossary_id)?,
+                    *priority,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
+            GlossaryCommand::Unlink { project_id, glossary_id } => {
+                let links = project_resources::unlink_glossary(
+                    &rt.db,
+                    &Uuid::parse_str(project_id)?,
+                    &Uuid::parse_str(glossary_id)?,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
+            GlossaryCommand::Reprioritise { project_id, glossary_id, priority } => {
+                let links = project_resources::set_glossary_link_priority(
+                    &rt.db,
+                    &Uuid::parse_str(project_id)?,
+                    &Uuid::parse_str(glossary_id)?,
+                    *priority,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&links)?);
+            }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! L05-04 item 2: link, unlink and reprioritise are reachable from the
+    //! CLI, and produce the same rows the desktop command and the MCP tool
+    //! produce.
+    //!
+    //! The shared script — link A appended, link B at priority 0, move A to
+    //! priority 5, unlink B — is run identically in
+    //! `src-tauri/src/commands/glossary.rs` and in `mcp/server.rs`, and all
+    //! three assert the same final rows and the same mirror.
+
+    use super::*;
+    use crate::cli::Runtime;
+    use housecat_core::db::{Database, ProjectRepository};
+    use housecat_core::models::Project;
+
+    fn insert_test_project(db: &Database) -> Uuid {
+        let project = Project::new(
+            "Glossary links".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            ".".into(),
+        );
+        ProjectRepository::new(db).create_project(&project).unwrap();
+        project.id
+    }
+
+    fn make_glossary(db: &Database, name: &str) -> Uuid {
+        let glossary = Glossary::new(
+            name.to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        GlossaryRepository::new(db).create_glossary(&glossary).unwrap();
+        glossary.id
+    }
+
+    pub(crate) fn rows(db: &Database, project: &Uuid) -> Vec<(String, i32)> {
+        let conn = db.get().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT glossary_id, priority FROM project_glossary_links
+                 WHERE project_id = ? ORDER BY priority, glossary_id",
+            )
+            .unwrap();
+        let out = stmt
+            .query_map([project.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        out
+    }
+
+    pub(crate) fn mirror(db: &Database, project: &Uuid) -> Vec<String> {
+        let conn = db.get().unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT settings FROM projects WHERE id = ?",
+                [project.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap()["glossary_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    async fn run(rt: &Runtime, cmd: GlossaryCommand) {
+        GlossaryArgs { cmd }.run(rt).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cli_link_unlink_and_reprioritise_write_the_links_and_the_mirror() {
+        let rt = Runtime::in_memory();
+        let project = insert_test_project(&rt.db);
+        let a = make_glossary(&rt.db, "A");
+        let b = make_glossary(&rt.db, "B");
+
+        run(&rt, GlossaryCommand::Link {
+            project_id: project.to_string(),
+            glossary_id: a.to_string(),
+            priority: None,
+        })
+        .await;
+        run(&rt, GlossaryCommand::Link {
+            project_id: project.to_string(),
+            glossary_id: b.to_string(),
+            priority: Some(0),
+        })
+        .await;
+        run(&rt, GlossaryCommand::Reprioritise {
+            project_id: project.to_string(),
+            glossary_id: a.to_string(),
+            priority: 5,
+        })
+        .await;
+        run(&rt, GlossaryCommand::Unlink {
+            project_id: project.to_string(),
+            glossary_id: b.to_string(),
+        })
+        .await;
+
+        assert_eq!(rows(&rt.db, &project), vec![(a.to_string(), 5)]);
+        assert_eq!(mirror(&rt.db, &project), vec![a.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cli_double_linking_a_glossary_fails_by_name() {
+        let rt = Runtime::in_memory();
+        let project = insert_test_project(&rt.db);
+        let a = make_glossary(&rt.db, "A");
+        run(&rt, GlossaryCommand::Link {
+            project_id: project.to_string(),
+            glossary_id: a.to_string(),
+            priority: None,
+        })
+        .await;
+
+        let error = GlossaryArgs {
+            cmd: GlossaryCommand::Link {
+                project_id: project.to_string(),
+                glossary_id: a.to_string(),
+                priority: None,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("already linked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn cli_linking_a_glossary_that_does_not_exist_fails_by_name() {
+        let rt = Runtime::in_memory();
+        let project = insert_test_project(&rt.db);
+        let ghost = Uuid::new_v4();
+
+        let error = GlossaryArgs {
+            cmd: GlossaryCommand::Link {
+                project_id: project.to_string(),
+                glossary_id: ghost.to_string(),
+                priority: None,
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("not found"), "{error}");
     }
 }

@@ -46,6 +46,12 @@ const EXPECTED_TOOLS: &[&str] = &[
     "glossary_list",
     "glossary_entries",
     "glossary_match",
+    // L05-04: `project_glossary_links` is the authority for which glossaries a
+    // project has, and QA resolves its terminology scope from it.
+    "project_glossary_links",
+    "project_glossary_link",
+    "project_glossary_unlink",
+    "project_glossary_reprioritise",
     "qa_check",
     "character_list",
     "character_get",

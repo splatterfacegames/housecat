@@ -24,10 +24,25 @@
 //! are three thin front ends over them. Linking a memory that does not exist,
 //! or linking one twice, fails by name rather than silently replacing a row —
 //! `INSERT OR REPLACE` would quietly discard a `read_only` flag somebody set.
+//!
+//! # The same, for glossaries
+//!
+//! `project_glossary_links` versus `ProjectSettings.glossary_ids` was the
+//! identical defect on the terminology side: the table had no writer outside
+//! archive restore, and `services::qa` read the array. It resolves the same
+//! way — **the table wins**, `settings.glossary_ids` is a derived mirror —
+//! with one difference. `project_glossary_links` has `priority` and no
+//! `read_only`, and none was added: a project has no write path into a
+//! glossary, so there is nothing for such a flag to protect.
+//!
+//! [`link_glossary`], [`unlink_glossary`], [`set_glossary_link_priority`] and
+//! [`list_glossary_links`] are that surface, and
+//! [`project_glossary_ids`] is the one resolver every reader asks.
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
+use crate::db::glossary_repo::{self, ProjectGlossaryLink};
 use crate::db::tm_repo::{self, ProjectTmLink};
 use crate::db::{Database, DbError};
 
@@ -71,6 +86,29 @@ pub enum ProjectResourceError {
         project_id: Uuid,
         /// The memory.
         tm_id: Uuid,
+    },
+
+    /// No such glossary.
+    #[error("Glossary {0} not found")]
+    GlossaryNotFound(Uuid),
+
+    /// The glossary is already linked to this project.
+    #[error("Glossary {glossary_id} is already linked to project {project_id}")]
+    GlossaryAlreadyLinked {
+        /// The project.
+        project_id: Uuid,
+        /// The glossary.
+        glossary_id: Uuid,
+    },
+
+    /// The glossary is not linked to this project, so there is nothing to
+    /// unlink or reprioritise.
+    #[error("Glossary {glossary_id} is not linked to project {project_id}")]
+    GlossaryNotLinked {
+        /// The project.
+        project_id: Uuid,
+        /// The glossary.
+        glossary_id: Uuid,
     },
 }
 
@@ -217,6 +255,27 @@ pub fn set_tm_link(
 /// through a Rust struct that would drop what it does not know about.
 pub(crate) fn sync_mirror(conn: &Connection, project_id: &Uuid) -> Result<Vec<ProjectTmLink>> {
     let links = tm_repo::list_project_tm_links(conn, project_id)?;
+    let mirror = serde_json::Value::from(
+        links
+            .iter()
+            .map(|link| serde_json::Value::from(link.tm_id.to_string()))
+            .collect::<Vec<_>>(),
+    );
+    write_settings_field(conn, project_id, "tm_ids", mirror)?;
+    Ok(links)
+}
+
+/// Write one field of a project's settings blob, preserving every other key.
+///
+/// Shared by both mirrors. This writes one field of somebody else's JSON; it
+/// does not round-trip the whole thing through a Rust struct that would drop
+/// what it does not know about.
+fn write_settings_field(
+    conn: &Connection,
+    project_id: &Uuid,
+    field: &str,
+    value: serde_json::Value,
+) -> Result<()> {
     let raw: Option<String> = conn
         .query_row(
             "SELECT settings FROM projects WHERE id = ?",
@@ -235,20 +294,165 @@ pub(crate) fn sync_mirror(conn: &Connection, project_id: &Uuid) -> Result<Vec<Pr
     if !settings.is_object() {
         settings = serde_json::json!({});
     }
-    let mirror = serde_json::Value::from(
-        links
-            .iter()
-            .map(|link| serde_json::Value::from(link.tm_id.to_string()))
-            .collect::<Vec<_>>(),
-    );
     settings
         .as_object_mut()
         .expect("settings was just forced to an object")
-        .insert("tm_ids".to_string(), mirror);
+        .insert(field.to_string(), value);
     conn.execute(
         "UPDATE projects SET settings = ?2 WHERE id = ?1",
         rusqlite::params![project_id.to_string(), settings.to_string()],
     )?;
+    Ok(())
+}
+
+// ============================================================
+// Glossaries: the same authority, one column lighter
+// ============================================================
+
+/// Every glossary linked to a project, in priority order, with its name.
+pub fn list_glossary_links(
+    db: &Database,
+    project_id: &Uuid,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    let conn = db.get()?;
+    require_project(&conn, project_id)?;
+    Ok(glossary_repo::list_project_glossary_links(
+        &conn, project_id,
+    )?)
+}
+
+/// The ids of a project's glossaries, in priority order.
+///
+/// **This is the one resolver.** `services::terminology` builds every snapshot
+/// from it and `services::qa` scopes every terminology rule by it, so a
+/// glossary linked through any adapter is recognized by all of them.
+///
+/// Priority is precedence, not membership: every linked glossary is searched.
+/// What the order decides is which entry the product *presents* when two
+/// glossaries define the same source term — see
+/// `services::terminology::project_recognition`.
+pub fn project_glossary_ids(
+    conn: &Connection,
+    project_id: &Uuid,
+) -> std::result::Result<Vec<Uuid>, DbError> {
+    Ok(glossary_repo::list_project_glossary_links(conn, project_id)?
+        .into_iter()
+        .map(|link| link.glossary_id)
+        .collect())
+}
+
+/// Link a glossary to a project.
+///
+/// `priority` defaults to one past the highest already linked, so linking
+/// without saying anything appends — which is exactly what the settings array
+/// meant, and now says.
+///
+/// Fails with [`ProjectResourceError::GlossaryAlreadyLinked`] rather than
+/// replacing an existing row: replacing would silently discard a priority
+/// somebody chose.
+pub fn link_glossary(
+    db: &Database,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+    priority: Option<i32>,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, project_id)?;
+    require_glossary(&tx, glossary_id)?;
+    if glossary_repo::find_glossary_link(&tx, project_id, glossary_id)?.is_some() {
+        return Err(ProjectResourceError::GlossaryAlreadyLinked {
+            project_id: *project_id,
+            glossary_id: *glossary_id,
+        });
+    }
+    let priority = match priority {
+        Some(explicit) => explicit,
+        None => next_glossary_priority(&tx, project_id)?,
+    };
+    tx.execute(
+        "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params![project_id.to_string(), glossary_id.to_string(), priority],
+    )?;
+    let links = sync_glossary_mirror(&tx, project_id)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+/// Unlink a glossary from a project. The glossary itself is untouched:
+/// unlinking is a statement about this project, not about the terminology.
+pub fn unlink_glossary(
+    db: &Database,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, project_id)?;
+    let removed = tx.execute(
+        "DELETE FROM project_glossary_links WHERE project_id = ?1 AND glossary_id = ?2",
+        rusqlite::params![project_id.to_string(), glossary_id.to_string()],
+    )?;
+    if removed == 0 {
+        return Err(ProjectResourceError::GlossaryNotLinked {
+            project_id: *project_id,
+            glossary_id: *glossary_id,
+        });
+    }
+    let links = sync_glossary_mirror(&tx, project_id)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+/// Change a link's priority — the whole of what a glossary link can say.
+///
+/// There is no second field to leave alone here, so this takes the priority
+/// rather than an `Option`: "reprioritise, but to nothing in particular" is
+/// not an operation.
+pub fn set_glossary_link_priority(
+    db: &Database,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+    priority: i32,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, project_id)?;
+    if glossary_repo::find_glossary_link(&tx, project_id, glossary_id)?.is_none() {
+        return Err(ProjectResourceError::GlossaryNotLinked {
+            project_id: *project_id,
+            glossary_id: *glossary_id,
+        });
+    }
+    tx.execute(
+        "UPDATE project_glossary_links SET priority = ?3
+         WHERE project_id = ?1 AND glossary_id = ?2",
+        rusqlite::params![project_id.to_string(), glossary_id.to_string(), priority],
+    )?;
+    let links = sync_glossary_mirror(&tx, project_id)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+/// Rewrite `settings.glossary_ids` from the links, on the caller's
+/// transaction.
+///
+/// The same discipline as [`sync_mirror`]: called by every write above in the
+/// same transaction as the link change, every other key of the settings object
+/// preserved untouched, and the links win if the two ever disagree.
+pub(crate) fn sync_glossary_mirror(
+    conn: &Connection,
+    project_id: &Uuid,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    let links = glossary_repo::list_project_glossary_links(conn, project_id)?;
+    let mirror = serde_json::Value::from(
+        links
+            .iter()
+            .map(|link| serde_json::Value::from(link.glossary_id.to_string()))
+            .collect::<Vec<_>>(),
+    );
+    write_settings_field(conn, project_id, "glossary_ids", mirror)?;
     Ok(links)
 }
 
@@ -280,6 +484,28 @@ fn require_tm(conn: &Connection, tm_id: &Uuid) -> Result<()> {
     } else {
         Err(ProjectResourceError::TmNotFound(*tm_id))
     }
+}
+
+fn require_glossary(conn: &Connection, glossary_id: &Uuid) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM glossaries WHERE id = ?)",
+        [glossary_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(ProjectResourceError::GlossaryNotFound(*glossary_id))
+    }
+}
+
+fn next_glossary_priority(conn: &Connection, project_id: &Uuid) -> Result<i32> {
+    let highest: Option<i32> = conn.query_row(
+        "SELECT MAX(priority) FROM project_glossary_links WHERE project_id = ?",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(highest.map_or(0, |value| value.saturating_add(1)))
 }
 
 fn next_priority(conn: &Connection, project_id: &Uuid) -> Result<i32> {

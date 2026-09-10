@@ -729,6 +729,48 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "project_glossary_links",
+            "List the glossaries linked to a project, in priority order",
+            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
+        ),
+        Tool::new(
+            "project_glossary_link",
+            "Link a glossary to a project. `project_glossary_links` is the authority for              which glossaries a project has; ProjectSettings.glossary_ids is a mirror the              same service rewrites in the same transaction. Linking a glossary that does              not exist, or one that is already linked, is an error.",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "glossary_id": p_str("Glossary UUID to link"),
+                    "priority": p_int(
+                        "Precedence, lower first; defaults to appended. When two linked                          glossaries define the same term, the lower priority wins.",
+                    ),
+                }),
+                &["glossary_id"],
+            ),
+        ),
+        Tool::new(
+            "project_glossary_unlink",
+            "Unlink a glossary from a project. The glossary itself is untouched.",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "glossary_id": p_str("Glossary UUID to unlink"),
+                }),
+                &["glossary_id"],
+            ),
+        ),
+        Tool::new(
+            "project_glossary_reprioritise",
+            "Change a project glossary link's priority, which decides which glossary wins              when two define the same term",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "glossary_id": p_str("Glossary UUID whose link to change"),
+                    "priority": p_int("New precedence, lower first"),
+                }),
+                &["glossary_id", "priority"],
+            ),
+        ),
+        Tool::new(
             "qa_check",
             "Run QA checks on a segment or on a whole project",
             schema(
@@ -1140,6 +1182,10 @@ impl HousecatMcp {
             "glossary_list" => self.glossary_list().await,
             "glossary_entries" => self.glossary_entries(params).await,
             "glossary_match" => self.glossary_match(params).await,
+            "project_glossary_links" => self.project_glossary_links(params).await,
+            "project_glossary_link" => self.project_glossary_link(params).await,
+            "project_glossary_unlink" => self.project_glossary_unlink(params).await,
+            "project_glossary_reprioritise" => self.project_glossary_reprioritise(params).await,
             "qa_check" => self.qa_check(params).await,
             "character_list" => self.character_list(params).await,
             "character_get" => self.character_get(params).await,
@@ -1733,6 +1779,68 @@ impl HousecatMcp {
             &tm_id,
             opt_i64(params, "priority").map(|value| value as i32),
             opt_bool(params, "read_only"),
+        )
+        .map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    // -- which glossaries a project has (L05-04) ---------------------------
+
+    async fn project_glossary_links(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let links =
+            project_resources::list_glossary_links(&self.rt.db, &project_id).map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    async fn project_glossary_link(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let glossary_id = req_uuid(params, "glossary_id")?;
+        let links = project_resources::link_glossary(
+            &self.rt.db,
+            &project_id,
+            &glossary_id,
+            opt_i64(params, "priority").map(|value| value as i32),
+        )
+        .map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    async fn project_glossary_unlink(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let glossary_id = req_uuid(params, "glossary_id")?;
+        let links = project_resources::unlink_glossary(&self.rt.db, &project_id, &glossary_id)
+            .map_err(internal)?;
+        Self::ok(json!({ "links": links }))
+    }
+
+    async fn project_glossary_reprioritise(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::project_resources;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let glossary_id = req_uuid(params, "glossary_id")?;
+        let priority = opt_i64(params, "priority").ok_or_else(|| {
+            ErrorData::invalid_params("priority is required".to_string(), None)
+        })? as i32;
+        let links = project_resources::set_glossary_link_priority(
+            &self.rt.db,
+            &project_id,
+            &glossary_id,
+            priority,
         )
         .map_err(internal)?;
         Self::ok(json!({ "links": links }))
@@ -2702,6 +2810,11 @@ mod tests {
         "project_tm_link",
         "project_tm_unlink",
         "project_tm_relink",
+        // L05-04: the same, for a project's glossaries.
+        "project_glossary_links",
+        "project_glossary_link",
+        "project_glossary_unlink",
+        "project_glossary_reprioritise",
     ];
 
     /// The catalogue count is recorded here on purpose so a tool added or
@@ -2709,11 +2822,12 @@ mod tests {
     /// 44; L07-03 added `file_export_preserved`: 45; L00-02 item 10 added the
     /// four archive tools: 49; L04-05 added `segment_confirm` and
     /// `tm_import_bilingual`: 51; L04-06 added the four project-TM link
-    /// operations: 55.
+    /// operations: 55; L05-04 added the four project-glossary link
+    /// operations: 59.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 55);
-        assert_eq!(EXPECTED.len(), 55);
+        assert_eq!(tools().len(), 59);
+        assert_eq!(EXPECTED.len(), 59);
     }
 
     #[test]
@@ -4321,6 +4435,126 @@ mod tests {
         let ghost = mcp
             .dispatch("project_tm_link", &object(json!({
                 "project_id": project_id.to_string(), "tm_id": Uuid::new_v4().to_string(),
+            })))
+            .await;
+        assert!(format!("{ghost:?}").contains("not found"), "{ghost:?}");
+    }
+
+    // ====================================================================
+    // L05-04 item 2: a project's glossaries, through the MCP adapter
+    // ====================================================================
+
+    /// The shared script — link A appended, link B at priority 0, move A to
+    /// priority 5, unlink B — run identically in
+    /// `src-tauri/src/commands/glossary.rs` and
+    /// `crates/housecat-headless/src/cli/glossary.rs`. All three assert these
+    /// same rows and this same mirror.
+    #[tokio::test]
+    async fn mcp_glossary_link_unlink_and_reprioritise_write_the_links_and_the_mirror() {
+        use housecat_core::db::GlossaryRepository;
+        use housecat_core::models::{Glossary, LanguageCode};
+
+        let dir = TempDir::new("project-glossary-links");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+
+        let glossary = |name: &str| {
+            let glossary = Glossary::new(
+                name.to_owned(),
+                LanguageCode::new_unchecked("ja-JP"),
+                LanguageCode::new_unchecked("en-US"),
+            );
+            GlossaryRepository::new(&mcp.rt.db)
+                .create_glossary(&glossary)
+                .unwrap();
+            glossary.id
+        };
+        let a = glossary("A");
+        let b = glossary("B");
+
+        text_body(&mcp, "project_glossary_link", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": a.to_string(),
+        }))).await;
+        text_body(&mcp, "project_glossary_link", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": b.to_string(), "priority": 0,
+        }))).await;
+        text_body(&mcp, "project_glossary_reprioritise", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": a.to_string(), "priority": 5,
+        }))).await;
+        text_body(&mcp, "project_glossary_unlink", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": b.to_string(),
+        }))).await;
+
+        let conn = mcp.rt.db.get().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT glossary_id, priority FROM project_glossary_links
+                 WHERE project_id = ? ORDER BY priority, glossary_id",
+            )
+            .unwrap();
+        let rows: Vec<(String, i32)> = stmt
+            .query_map([project_id.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(a.to_string(), 5)]);
+
+        let raw: String = conn
+            .query_row(
+                "SELECT settings FROM projects WHERE id = ?",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap()["glossary_ids"],
+            json!([a.to_string()]),
+            "the mirror follows the links"
+        );
+        drop(stmt);
+        drop(conn);
+
+        let listed = text_body(&mcp, "project_glossary_links", &object(json!({
+            "project_id": project_id.to_string(),
+        }))).await;
+        assert_eq!(listed["links"][0]["glossary_id"], a.to_string());
+        assert_eq!(listed["links"][0]["priority"], 5);
+        assert_eq!(listed["links"][0]["name"], "A");
+    }
+
+    #[tokio::test]
+    async fn mcp_double_linking_and_unknown_glossaries_fail_by_name() {
+        use housecat_core::db::GlossaryRepository;
+        use housecat_core::models::{Glossary, LanguageCode};
+
+        let dir = TempDir::new("project-glossary-links-errors");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        let glossary = Glossary::new(
+            "A".to_owned(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        GlossaryRepository::new(&mcp.rt.db)
+            .create_glossary(&glossary)
+            .unwrap();
+
+        text_body(&mcp, "project_glossary_link", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
+        }))).await;
+
+        let repeat = mcp
+            .dispatch("project_glossary_link", &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
+            })))
+            .await;
+        assert!(format!("{repeat:?}").contains("already linked"), "{repeat:?}");
+
+        let ghost = mcp
+            .dispatch("project_glossary_link", &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": Uuid::new_v4().to_string(),
             })))
             .await;
         assert!(format!("{ghost:?}").contains("not found"), "{ghost:?}");

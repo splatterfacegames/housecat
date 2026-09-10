@@ -338,6 +338,77 @@ impl<'a> GlossaryRepository<'a> {
     }
 }
 
+// =========================================================
+// Project-glossary links
+// =========================================================
+
+/// One `project_glossary_links` row together with the name of the glossary it
+/// points at.
+///
+/// There is deliberately no `read_only` here, and none in the table. The
+/// memories side has one because a project can *write* to a memory; a project
+/// has no write path into a glossary at all, so the flag would protect
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectGlossaryLink {
+    /// The linked glossary.
+    pub glossary_id: Uuid,
+    /// Precedence; lower sorts first. When two linked glossaries define the
+    /// same term, the lower-priority number is the one the product presents.
+    pub priority: i32,
+    /// The glossary's name, so a caller can render the list without a second
+    /// query.
+    pub name: String,
+}
+
+/// Every glossary linked to `project_id`, in priority order, on the given
+/// connection.
+///
+/// Ordered by `(priority, glossary_id)` so the precedence a caller derives
+/// from this list is deterministic when two links share a priority.
+pub fn list_project_glossary_links(
+    conn: &rusqlite::Connection,
+    project_id: &Uuid,
+) -> DbResult<Vec<ProjectGlossaryLink>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT l.glossary_id, l.priority, g.name
+        FROM project_glossary_links l
+        JOIN glossaries g ON g.id = l.glossary_id
+        WHERE l.project_id = ?
+        ORDER BY l.priority, l.glossary_id
+        "#,
+    )?;
+    let links = stmt
+        .query_map([project_id.to_string()], |row| {
+            let glossary_id: String = row.get(0)?;
+            Ok(ProjectGlossaryLink {
+                glossary_id: Uuid::parse_str(&glossary_id).unwrap_or_else(|_| Uuid::nil()),
+                priority: row.get(1)?,
+                name: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links)
+}
+
+/// The priority of one project-glossary link, or `None` when it is not linked.
+pub fn find_glossary_link(
+    conn: &rusqlite::Connection,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+) -> DbResult<Option<i32>> {
+    let priority = conn
+        .query_row(
+            "SELECT priority FROM project_glossary_links
+             WHERE project_id = ? AND glossary_id = ?",
+            params![project_id.to_string(), glossary_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(priority)
+}
+
 fn pos_to_str(pos: &PartOfSpeech) -> &'static str {
     match pos {
         PartOfSpeech::Noun => "noun",
