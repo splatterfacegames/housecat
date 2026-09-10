@@ -134,6 +134,19 @@ fn rejection(outcome: &ApplyOutcome<EditDocumentVariantReceipt>) -> &str {
     }
 }
 
+/// The segment row's authoritative half: target text, presence, lock and the
+/// revision. Deliberately not its metadata, which carries the mirror.
+fn segment_target_state(db: &Database, unit_id: Uuid) -> (String, i64, i64, i64) {
+    db.get()
+        .unwrap()
+        .query_row(
+            "SELECT target, target_present, locked, edit_revision FROM segments WHERE id = ?",
+            [unit_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+}
+
 fn variant_for(db: &Database, unit_id: Uuid, index: u32) -> crate::models::DocumentVariant {
     let conn = db.get().unwrap();
     variant_repo::list_variants(&conn, unit_id)
@@ -188,17 +201,45 @@ fn six_form_arabic_po_imports_as_six_variants_with_correct_selectors() {
         read.variants.iter().map(|v| v.variant_id).collect();
     assert_eq!(ids.len(), 6);
 
-    // Nothing durable still hides a form as metadata.
-    let conn = db.get().unwrap();
-    let metadata: String = conn
+}
+
+/// The `msgstr_N` properties are kept, as a mirror that is never an
+/// authority: the archive carries `segments.metadata` and does not carry
+/// `document_variants`, so the mirror plus adoption is what survives a backup
+/// and restore. A mirror allowed to go stale would be worse than none, so the
+/// edit refreshes it on its own transaction.
+#[test]
+fn a_variant_edit_refreshes_the_metadata_mirror_it_is_not_read_from() {
+    let db = Database::in_memory().unwrap();
+    let (fixture, segments) = seed_po(&db, ARABIC_SIX_FORMS.as_bytes());
+    let unit_id = segments[0].id;
+    let form3 = variant_for(&db, unit_id, 3);
+    applied(
+        edit_document_variant(
+            &db,
+            &request(&fixture, unit_id, form3.variant_id, "AR3-NEW", 0, 0),
+        )
+        .unwrap(),
+    );
+    let metadata: String = db
+        .get()
+        .unwrap()
         .query_row(
             "SELECT metadata FROM segments WHERE id = ?",
             [unit_id.to_string()],
             |row| row.get(0),
         )
         .unwrap();
-    assert!(!metadata.contains("msgstr_"), "{metadata}");
-    assert!(metadata.contains("msgid_plural"), "{metadata}");
+    assert!(metadata.contains("AR3-NEW"), "{metadata}");
+    assert!(!metadata.contains("\"AR3\""), "{metadata}");
+
+    // And that mirror is exactly what a restored database rebuilds from.
+    db.get()
+        .unwrap()
+        .execute("DELETE FROM document_units WHERE unit_id = ?", [unit_id.to_string()])
+        .unwrap();
+    assert_eq!(adopt_unindexed_po_units(&db.get().unwrap()).unwrap(), 1);
+    assert_eq!(variant_for(&db, unit_id, 3).content.text, "AR3-NEW");
 }
 
 #[test]
@@ -321,8 +362,8 @@ fn editing_form_one_changes_form_one_and_nothing_else() {
     let (fixture, segments) = seed_po(&db, ARABIC_SIX_FORMS.as_bytes());
     let unit_id = segments[0].id;
     let before_variants = dump(&db, "document_variants");
-    let before_segments = dump(&db, "segments");
     let before_units = dump(&db, "document_units");
+    let before_segment = segment_target_state(&db, unit_id);
 
     let form1 = variant_for(&db, unit_id, 1);
     let receipt = applied(
@@ -338,10 +379,11 @@ fn editing_form_one_changes_form_one_and_nothing_else() {
     assert_eq!(receipt.source_epoch, RevisionToken(0));
     assert_eq!(receipt.file_snapshot_revision, RevisionToken(1));
 
-    // Full row dumps: the segment row and the unit row are untouched, and
-    // exactly one variant row differs.
-    assert_eq!(dump(&db, "segments"), before_segments);
+    // Full row dumps: the unit row is untouched, the segment's target state
+    // and revision are untouched (only its non-authoritative mirror of form
+    // one moved), and exactly one variant row differs.
     assert_eq!(dump(&db, "document_units"), before_units);
+    assert_eq!(segment_target_state(&db, unit_id), before_segment);
     let after_variants = dump(&db, "document_variants");
     let differing: Vec<_> = after_variants
         .iter()

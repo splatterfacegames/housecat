@@ -258,6 +258,12 @@ impl FileArgs {
                 segment_repo.bulk_insert_segments(&segments)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
 
+                // Make every plural form a real, editable variant. The rows
+                // carry a foreign key to segments(id), so this cannot run
+                // before the insert.
+                housecat_core::services::variant::index_po_file_variants(&rt.db, project_file.id)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+
                 resolve_imported_speakers(&rt.db, &project_uuid, &segments);
 
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({
@@ -296,6 +302,11 @@ impl FileArgs {
                 let mut parsed = housecat_core::parser::segments_to_parsed_file(
                     &segments, file_info.format, &file_info.filename, &template,
                 )?;
+                // A plural form is a variant row, not metadata.
+                housecat_core::services::variant::project_file_variants(
+                    &rt.db, &segments, &mut parsed,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
                 // Same fallback the desktop export uses: a file that never
                 // persisted a language pair still belongs to a project that
                 // declares one. Non-fatal if the project row is gone.
@@ -379,6 +390,10 @@ impl FileArgs {
                         let mut parsed = housecat_core::parser::segments_to_parsed_file(
                             &segments, file_info.format, &file_info.filename, &file_info.metadata,
                         ).map_err(|e| anyhow::anyhow!("projecting segments: {}", e))?;
+                        housecat_core::services::variant::project_file_variants(
+                            &rt.db, &segments, &mut parsed,
+                        )
+                        .map_err(|e| anyhow::anyhow!("projecting variants: {}", e))?;
                         housecat_core::parser::apply_project_language_fallback(
                             &mut parsed,
                             project.source_lang.as_str(),

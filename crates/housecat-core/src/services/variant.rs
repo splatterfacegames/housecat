@@ -283,9 +283,57 @@ pub fn edit_document_variant(
     record(&outcome)?;
     if changed {
         insert_variant_change(&tx, request.operation_id, &variant, &after)?;
+        refresh_plural_mirror(&tx, request.unit_id, &after)?;
     }
     tx.commit()?;
     Ok(outcome)
+}
+
+/// Keep `SegmentMetadata.properties`'s `msgstr_N` agreeing with the variant
+/// row it mirrors, on the edit's own transaction.
+///
+/// The mirror is **not** an authority — export renders from the variant rows
+/// through `project_file_variants`, and this function never decides what a
+/// form says. It exists because `segments.metadata` is inside a project
+/// archive and `document_variants` is not, so the mirror plus the shape-keyed
+/// adoption step is what carries a translator's plural work through a backup
+/// and restore. A mirror that is allowed to go stale would be worse than no
+/// mirror at all: a restore would silently resurrect the imported text.
+///
+/// Form zero is skipped on purpose: its text lives in `segments.target`, and
+/// the mirrored key only records that index zero exists.
+fn refresh_plural_mirror(
+    tx: &rusqlite::Connection,
+    unit_id: Uuid,
+    variant: &DocumentVariant,
+) -> Result<(), VariantServiceError> {
+    use crate::models::{SegmentMetadata, VariantSelector};
+    use crate::parser::po::PoParser;
+
+    let VariantSelector::PoPluralIndex { index } = variant.selector else {
+        return Ok(());
+    };
+    if index == 0 {
+        return Ok(());
+    }
+    let metadata_json: Option<String> = tx.query_row(
+        "SELECT metadata FROM segments WHERE id = ?1",
+        [unit_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let mut metadata: SegmentMetadata = match metadata_json.as_deref() {
+        Some(raw) => serde_json::from_str(raw)?,
+        None => SegmentMetadata::default(),
+    };
+    metadata.properties.insert(
+        format!("{}{index}", PoParser::PLURAL_PROPERTY_PREFIX),
+        variant.content.text.clone(),
+    );
+    tx.execute(
+        "UPDATE segments SET metadata = ?1 WHERE id = ?2",
+        rusqlite::params![serde_json::to_string(&metadata)?, unit_id.to_string()],
+    )?;
+    Ok(())
 }
 
 fn insert_variant_change(
@@ -370,9 +418,12 @@ fn valid_id(value: &str) -> bool {
 // Import and export: making a form real, and writing it back out.
 // ---------------------------------------------------------------------------
 
-/// Index every not-yet-indexed PO segment of one file: create its unit, its
-/// variants, and strip the `msgstr_N` properties that used to be the only
-/// place a form beyond zero lived.
+/// Index every not-yet-indexed PO segment of one file: give it a unit and a
+/// real, addressable variant per form.
+///
+/// The `msgstr_N` properties are left in place, as a mirror that is never an
+/// authority — see `refresh_plural_mirror` for why it must exist and why it
+/// must not be allowed to go stale.
 ///
 /// Adapters call this immediately after an import inserts the segments — the
 /// variant rows carry a foreign key to `segments(id)`, so they cannot be
@@ -438,7 +489,7 @@ fn index_po_segments_in_tx(
         let file_id = Uuid::parse_str(&segment_file_id).map_err(|error| {
             DbError::Validation(format!("stored segment file id is invalid: {error}"))
         })?;
-        let mut metadata: SegmentMetadata = match metadata_json.as_deref() {
+        let metadata: SegmentMetadata = match metadata_json.as_deref() {
             Some(raw) => serde_json::from_str(raw)?,
             None => SegmentMetadata::default(),
         };
@@ -471,11 +522,6 @@ fn index_po_segments_in_tx(
                 source_epoch: RevisionToken(0),
             },
             &variants,
-        )?;
-        PoParser::strip_plural_properties(&mut metadata.properties);
-        conn.execute(
-            "UPDATE segments SET metadata = ?1 WHERE id = ?2",
-            rusqlite::params![serde_json::to_string(&metadata)?, segment_id],
         )?;
         indexed += 1;
     }

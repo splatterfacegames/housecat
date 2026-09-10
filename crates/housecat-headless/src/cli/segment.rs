@@ -10,6 +10,7 @@ use housecat_core::models::{
     FieldChange, GridPropagationGroupV2, GridPropagationRequestV2, NewNote, NoteType,
     OperationId, ResumeBatchOperationRequest, ResumedBatchOutcome, RevisionToken, SegmentPatch,
     SegmentPatchV2, SegmentStatus, TargetChangeV2, UndoSegmentBatchRequestV2,
+    EditDocumentVariantRequest, VariantContent,
 };
 use housecat_core::services::batch_edit::{
     apply_grid_propagation_v2, apply_segment_batch_v2, resume_batch_operation_v2,
@@ -72,6 +73,33 @@ enum SegmentCommand {
         /// memory is refused and the confirm does not happen.
         #[arg(long)]
         tm_id: Option<Uuid>,
+    },
+    /// List every editable variant (plural form) of a segment
+    Variants { id: String },
+    /// Edit one variant (plural form) of a segment
+    ///
+    /// A plural entry has one variant per `msgstr[N]`; every one of them is
+    /// editable through this, including the form the legacy single-string
+    /// target projects onto. `segment variants` prints the identities and
+    /// both expected tokens this needs.
+    EditVariant {
+        /// Segment (unit) UUID
+        id: String,
+        /// The variant's persistent UUID, from `segment variants`
+        #[arg(long)]
+        variant_id: Uuid,
+        /// New text for this form
+        #[arg(long)]
+        text: String,
+        /// Revision of this variant, from the read this edit is based on
+        #[arg(long)]
+        expected_variant_revision: i64,
+        /// Source epoch of the unit, from the same read
+        #[arg(long)]
+        expected_source_epoch: i64,
+        /// Stable retry identity (generated when omitted)
+        #[arg(long)]
+        operation_id: Option<Uuid>,
     },
     /// Lock/unlock a segment
     Lock {
@@ -457,6 +485,43 @@ impl SegmentArgs {
                 })
                 .map_err(|error| anyhow::anyhow!("{}", error))?;
                 println!("{}", serde_json::to_string_pretty(&receipt)?);
+            }
+            SegmentCommand::Variants { id } => {
+                // `services::variant` is the one authority for what the forms
+                // of a unit are; the desktop and MCP surfaces read exactly this.
+                let uuid = Uuid::parse_str(id)?;
+                let variants = housecat_core::services::variant::read_unit_variants(&rt.db, uuid)
+                    .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&variants)?);
+            }
+            SegmentCommand::EditVariant {
+                id,
+                variant_id,
+                text,
+                expected_variant_revision,
+                expected_source_epoch,
+                operation_id,
+            } => {
+                let uuid = Uuid::parse_str(id)?;
+                let unit = housecat_core::services::variant::read_unit_variants(&rt.db, uuid)
+                    .map_err(|error| anyhow::anyhow!("{}", error))?
+                    .ok_or_else(|| anyhow::anyhow!("segment {uuid} has no editable variants"))?;
+                let outcome = housecat_core::services::variant::edit_document_variant(
+                    &rt.db,
+                    &EditDocumentVariantRequest {
+                        operation_id: OperationId(operation_id.unwrap_or_else(Uuid::new_v4)),
+                        actor_id: ActorId(CLI_ACTOR_ID.to_string()),
+                        file_id: unit.unit.file_id,
+                        unit_id: uuid,
+                        variant_id: *variant_id,
+                        content: VariantContent::text(text.clone()),
+                        expected_variant_revision: RevisionToken(*expected_variant_revision),
+                        expected_source_epoch: RevisionToken(*expected_source_epoch),
+                        draft_key: None,
+                    },
+                )
+                .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
             }
             SegmentCommand::Lock { id, lock, expected_revision, operation_id } => {
                 let uuid = Uuid::parse_str(id)?;

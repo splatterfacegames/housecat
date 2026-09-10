@@ -1701,6 +1701,16 @@ fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
     let known: HashSet<&str> = CONTENT_TABLES
         .into_iter()
         .chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance", "draft_source_contexts"])
+        // L08-04's editable variants. Classified deliberately as *derived*
+        // project content rather than added to `CONTENT_TABLES`: extending
+        // that list changes the archive manifest's fixed arity, which the
+        // format's own codec pins, and the format is not this slice's to
+        // change. Nothing is lost by leaving them out, because every form is
+        // also mirrored in `segments.metadata.properties` (which the archive
+        // does carry) and the shape-keyed adoption step rebuilds the unit and
+        // variant rows from that mirror the first time a restored database is
+        // opened. See `adopt_document_variants` in `db/migrations.rs`.
+        .chain(["document_units", "document_variants", "document_file_snapshots"])
         .chain(WORKSPACE_TABLES)
         .chain(["project_character_cards_legacy"])
         .collect();

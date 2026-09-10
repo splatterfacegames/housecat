@@ -32,5 +32,7 @@ pub use character::*;
 pub use edit::*;
 pub use batch_edit::*;
 
+pub mod variant;
 pub mod voice;
+pub use variant::*;
 pub use voice::*;
