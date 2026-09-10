@@ -479,7 +479,20 @@ impl<'a> ProjectRepository<'a> {
     // Project-TM Links
     // =========================================================
 
-    /// Link TM to project
+    /// Write a link row directly. **Fixtures only — this does not maintain the
+    /// mirror.**
+    ///
+    /// `project_tm_links` is the authority for a project's memories and
+    /// `ProjectSettings.tm_ids` is a mirror of it, kept in step by
+    /// `services::project_resources`. This function writes the row and not the
+    /// mirror, which is exactly the state adoption leaves a pre-existing
+    /// project in, so it is a legitimate fixture shortcut and an illegitimate
+    /// product path. Every caller today is a test.
+    ///
+    /// Product code links a memory through
+    /// `services::project_resources::link_tm`, which writes both in one
+    /// transaction. If you are reaching for this from a command, a CLI
+    /// subcommand or an MCP tool, reach for that instead.
     pub fn link_tm(&self, project_id: &Uuid, tm_id: &Uuid, priority: i32, read_only: bool) -> DbResult<()> {
         let conn = self.db.get()?;
         conn.execute(
@@ -493,16 +506,6 @@ impl<'a> ProjectRepository<'a> {
                 priority,
                 read_only,
             ],
-        )?;
-        Ok(())
-    }
-
-    /// Unlink TM from project
-    pub fn unlink_tm(&self, project_id: &Uuid, tm_id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute(
-            "DELETE FROM project_tm_links WHERE project_id = ? AND tm_id = ?",
-            params![project_id.to_string(), tm_id.to_string()],
         )?;
         Ok(())
     }
@@ -550,48 +553,6 @@ impl<'a> ProjectRepository<'a> {
     // =========================================================
     // Project-Glossary Links
     // =========================================================
-
-    /// Link glossary to project
-    pub fn link_glossary(&self, project_id: &Uuid, glossary_id: &Uuid, priority: i32) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute(
-            r#"
-            INSERT OR REPLACE INTO project_glossary_links (project_id, glossary_id, priority)
-            VALUES (?, ?, ?)
-            "#,
-            params![
-                project_id.to_string(),
-                glossary_id.to_string(),
-                priority,
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Unlink glossary from project
-    pub fn unlink_glossary(&self, project_id: &Uuid, glossary_id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute(
-            "DELETE FROM project_glossary_links WHERE project_id = ? AND glossary_id = ?",
-            params![project_id.to_string(), glossary_id.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// Get linked glossary IDs for a project
-    pub fn get_linked_glossary_ids(&self, project_id: &Uuid) -> DbResult<Vec<Uuid>> {
-        let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT glossary_id FROM project_glossary_links WHERE project_id = ? ORDER BY priority",
-        )?;
-        let ids = stmt
-            .query_map([project_id.to_string()], |row| {
-                let id_str: String = row.get(0)?;
-                Ok(Uuid::parse_str(&id_str).unwrap())
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ids)
-    }
 
     // =========================================================
     // Helper functions
