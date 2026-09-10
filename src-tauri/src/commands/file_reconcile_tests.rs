@@ -1,11 +1,9 @@
-//! Packet L02-11, item 1: **the defect witness.**
+//! Packet L02-11, item 1: **the defect witness** — now item 3's proof.
 //!
-//! These tests assert *today's* behaviour of [`super::reimport_file_inner`],
-//! which is that reimporting a source file destroys every translation in it.
-//! They exist to prove the loss is real before anything is changed, and they
-//! are written to be **inverted by item 3** — the fixture stays, the
-//! assertions flip from "everything is gone" to "everything unchanged
-//! survives".
+//! These tests were committed asserting *the defect*: that reimporting a
+//! source file destroyed every translation in it. Item 3 inverted them. The
+//! fixture below has not changed by a byte since the witness commit; only the
+//! assertions have, which is the whole proof of the fix.
 //!
 //! The fixture is the plan's own acceptance case (`C3-requirements.md`,
 //! `crowdin-scenario-1-1`): a keyed PO file whose units are translated and
@@ -207,110 +205,113 @@ pub(crate) fn publish_updated_source(worked: &Worked) {
     std::fs::write(&worked.source_path, PO_V2).unwrap();
 }
 
-/// **DEFECT WITNESS.** Reimporting a source file destroys every translation
-/// in it.
+/// **THE WITNESS, INVERTED** (packet L02-11, item 3).
 ///
-/// Every assertion below records damage. When item 3 lands, each one is
-/// inverted: the ids are the same, the presence pairs survive, the note and
-/// the lock and the attribution survive, and the revision history survives.
+/// This test was committed asserting that reimport destroyed all of this. The
+/// fixture has not changed by a byte; only the assertions have. That is the
+/// whole proof of the fix.
 #[test]
-fn witness_reimport_destroys_every_translation_in_the_file() {
+fn reimport_preserves_every_translation_in_the_file() {
     let worked = worked_project();
     publish_updated_source(&worked);
 
     let result = reimport_file_inner(&worked.db, &worked.file_id.to_string()).unwrap();
     assert_eq!(result.segment_count, 4, "version 2 has four units");
 
-    // 1. Every segment is a brand-new row. Not one identity survived.
+    // 1. Every unit the new source still carries is the *same row*.
     let after_ids: std::collections::HashSet<Uuid> = SegmentRepository::new(&worked.db)
         .list_segments_by_file(&worked.file_id)
         .unwrap()
         .into_iter()
         .map(|segment| segment.id)
         .collect();
-    for (key, before) in &worked.before {
+    for key in ["key.a", "key.b", "key.c"] {
         assert!(
-            !after_ids.contains(&before.id),
-            "{key}: segment id survived reimport, which today it does not"
+            after_ids.contains(&worked.before[key].id),
+            "{key}: the segment id survives reimport"
         );
     }
 
-    // 2. An unchanged, reordered unit that had a nonempty target, an approved
-    //    status, a note, a speaker and a phase keeps *none* of it.
+    // 2. An unchanged, reordered unit keeps its target and presence pair, its
+    //    approved status, its note, its speaker and its phase.
     let a = segment_by_key(&worked.db, &worked.file_id, "key.a").unwrap();
-    assert_eq!(a.target, "", "key.a: the target is gone");
-    assert!(!a.target_present, "key.a: presence is gone with it");
-    assert_eq!(a.status, SegmentStatus::Draft, "key.a: back to draft");
-    assert!(a.notes.is_empty(), "key.a: the note is gone");
-    assert_eq!(a.speaker_id, None, "key.a: the attribution is gone");
-    assert_eq!(a.phase_id, None, "key.a: the phase is gone");
+    assert_eq!(a.id, worked.before["key.a"].id);
+    assert_eq!(a.target, "アルファ");
+    assert!(a.target_present, "the presence pair survives exactly");
+    assert_eq!(a.status, SegmentStatus::Approved);
+    assert_eq!(a.notes.len(), 1);
+    assert_eq!(a.notes[0].content, "client prefers katakana");
+    assert_eq!(a.speaker_id, Some(worked.character_id));
+    assert_eq!(a.phase_id, Some(worked.phase_id));
+    assert_eq!(a.index, 2, "and it followed its key to the new position");
 
-    // 3. A present-empty target — a deliberate empty translation — and the
-    //    lock protecting it are both gone.
+    // 3. A present-empty target — a deliberate empty translation — survives a
+    //    changed source, keeps its lock, and is flagged rather than trusted.
     let b = segment_by_key(&worked.db, &worked.file_id, "key.b").unwrap();
-    assert!(!b.target_present, "key.b: the deliberate empty target is gone");
-    assert!(!b.locked, "key.b: the lock is gone");
+    assert_eq!(b.id, worked.before["key.b"].id);
+    assert_eq!(b.source, "Bravo, revised");
+    assert_eq!(b.target, "");
+    assert!(b.target_present, "the deliberate empty target survives");
+    assert!(b.locked, "the lock survives");
+    assert_eq!(
+        b.status,
+        housecat_core::services::reconcile::CHANGED_SOURCE_STATUS,
+        "a changed source is never treated as still-current"
+    );
 
-    // 4. The removed unit's translation is gone and is retained nowhere.
+    // 4. The removed unit's row is gone, and its translation is retained in
+    //    the ledger, which has no foreign key to segments.
     assert!(
         segment_by_key(&worked.db, &worked.file_id, "key.d").is_none(),
-        "key.d left the source, and its translation left with it"
+        "key.d left the source"
     );
     let d_before = &worked.before["key.d"];
     assert_eq!(
         count(
             &worked.db,
-            "SELECT COUNT(*) FROM operation_changes WHERE before_json LIKE '%' || ? || '%'",
+            "SELECT COUNT(*) FROM operation_changes WHERE after_json IS NULL AND entity_id = ?",
             &d_before.id.to_string(),
         ),
-        0,
-        "key.d is retained in no ledger row: there is no copy anywhere"
+        1,
+        "key.d is retained in the ledger: there is a copy"
     );
 
-    // 5. `segment_revisions` cascades on `segment_id`, so the per-segment
-    //    version history was destroyed with the segments.
+    // 5. A surviving segment keeps its version history: the row was updated
+    //    in place, so the ON DELETE CASCADE never fired.
     assert_eq!(
         count(
             &worked.db,
             "SELECT COUNT(*) FROM segment_revisions WHERE segment_id = ?",
             &worked.before["key.a"].id.to_string(),
         ),
-        0,
-        "key.a's revision history cascaded away with its segment row"
+        1,
+        "no segment_revisions row is destroyed for a segment that survives"
     );
 
-    // 6. Nothing at all was written to the operation ledger, so the
-    //    destruction is invisible to recovery and cannot be undone.
+    // 6. Exactly one ledger operation, so the reconciliation is visible to
+    //    recovery and a later slice can reverse it.
     assert_eq!(
         count(
             &worked.db,
             "SELECT COUNT(*) FROM operations WHERE kind = ?",
             "reconcile_file",
         ),
-        0,
-        "reimport writes no ledger operation today"
+        1,
+        "reimport writes exactly one ledger operation"
     );
 }
 
-/// **DEFECT WITNESS.** The delete and the insert are not one transaction, so
-/// a reimport that fails between them leaves the file with zero segments.
-///
-/// The failure is injected the way it actually happens: the file parses, the
-/// delete runs, and the insert is made impossible. Item 6 inverts this to
-/// "the project is byte-identical after a failed reconciliation".
+/// **THE SECOND WITNESS, INVERTED** (item 6). A reimport that cannot proceed
+/// leaves the project exactly as it was, rather than a file with zero
+/// segments. The mid-transaction failpoint case lives in the service's own
+/// tests, where the seam is; this is the adapter's half of it.
 #[test]
-fn witness_a_failed_reimport_can_leave_the_file_with_no_segments() {
+fn a_refused_reimport_leaves_the_project_exactly_as_it_was() {
     let worked = worked_project();
-    let segments = SegmentRepository::new(&worked.db);
+    std::fs::remove_file(&worked.source_path).unwrap();
 
-    // This is the sequence `reimport_file_inner` performs, on two separate
-    // connections, with the failure in between.
-    segments.delete_segments_by_file(&worked.file_id).unwrap();
-    let doomed = Segment::new(worked.file_id, worked.project_id, 0, "Alpha".into());
-    let mut invalid = doomed.clone();
-    // A pair the repository refuses: nonempty text with no presence.
-    invalid.target = "never inserted".into();
-    assert!(segments.bulk_insert_segments(&[invalid]).is_err());
+    let error = reimport_file_inner(&worked.db, &worked.file_id.to_string()).unwrap_err();
+    assert!(error.starts_with("source_unavailable: "), "{error}");
 
     assert_eq!(
         count(
@@ -318,7 +319,19 @@ fn witness_a_failed_reimport_can_leave_the_file_with_no_segments() {
             "SELECT COUNT(*) FROM segments WHERE file_id = ?",
             &worked.file_id.to_string(),
         ),
+        4,
+        "the file still has every segment it had"
+    );
+    let a = segment_by_key(&worked.db, &worked.file_id, "key.a").unwrap();
+    assert_eq!(a.id, worked.before["key.a"].id);
+    assert!(a.target_present);
+    assert_eq!(
+        count(
+            &worked.db,
+            "SELECT COUNT(*) FROM operations WHERE kind = ?",
+            "reconcile_file",
+        ),
         0,
-        "the delete committed on its own connection and the insert never happened"
+        "and nothing was journalled"
     );
 }

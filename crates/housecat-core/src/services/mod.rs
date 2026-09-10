@@ -16,6 +16,7 @@ pub mod git_diff;
 pub mod pretranslate;
 pub mod project_resources;
 pub mod qa;
+pub mod reconcile;
 pub mod terminology;
 pub mod tm_match;
 pub mod tm_write;
