@@ -1,5 +1,7 @@
 //! QA (Quality Assurance) Engine
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 use uuid::Uuid;
 
@@ -8,7 +10,7 @@ use super::terminology::{
     TerminologyRecognitionRequest, TerminologyRecognizer,
 };
 use crate::models::{
-    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TermStatus, TextSpan,
+    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
 };
 
 /// Immutable glossary and language context for terminology-aware QA checks.
@@ -18,26 +20,63 @@ pub struct QaTerminologyContext<'a> {
     pub snapshot: &'a GlossarySnapshot,
 }
 
+/// Every pattern a rule uses, compiled once per process rather than once per
+/// segment per rule, and held as an `Option` so that a pattern which will not
+/// compile disables its own rule instead of taking down the QA run with an
+/// `unwrap`. `every_rule_pattern_compiles` asserts all of them are `Some`, so
+/// the refusal path is a guarantee rather than a silent hole.
+macro_rules! rule_patterns {
+    ($($name:ident => $pattern:expr;)+) => {
+        $(static $name: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new($pattern).ok());)+
+
+        /// Every compiled pattern, for the test that proves none of them refuse.
+        #[cfg(test)]
+        const ALL_RULE_PATTERNS: &[(&str, &LazyLock<Option<Regex>>)] =
+            &[$((stringify!($name), &$name)),+];
+    };
+}
+
+rule_patterns! {
+    NUMBER_PATTERN => r"\d+(?:[.,]\d+)?";
+    PLACEHOLDER_PATTERN => r"\{[^}]+\}|%[sd@]|%\d+\$[sd@]|\$\{[^}]+\}";
+    TAG_PATTERN => r"<[^>]+>";
+    URL_PATTERN => r"https?://[^\s<>\[\]]+";
+    EMAIL_PATTERN => r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}";
+    PRINTF_PATTERN =>
+        r"%(?:\d+\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlLzjt]*[diouxXeEfFgGaAcspn%]";
+    MESSAGEFORMAT_PATTERN => r"\{\d+(?:,[^}]+)?\}";
+    DATE_PATTERN => r"(?x)
+        \d{4}[-/]\d{1,2}[-/]\d{1,2} |           # ISO/standard: 2024-01-15
+        \d{1,2}[-/\.]\d{1,2}[-/\.]\d{2,4} |     # Various: 01/15/2024, 15.01.24
+        (?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|
+         Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)
+        \s+\d{1,2},?\s+\d{4}                    # Written: January 15, 2024
+        ";
+    CURRENCY_PATTERN => r"(?x)
+        [\$€£¥₹₽₩฿₪]\s*[\d,]+(?:\.\d{1,2})? |   # Symbol before: $100.00
+        [\d,]+(?:\.\d{1,2})?\s*[\$€£¥₹₽₩฿₪] |   # Symbol after: 100$
+        [\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|JPY|CNY|KRW|INR|RUB|BRL|CAD|AUD|CHF)
+        ";
+    MEASUREMENT_PATTERN => r"(?x)
+        \d+(?:[.,]\d+)?\s*(?:km|m|cm|mm|mi|ft|in|yd|nm) |     # Length
+        \d+(?:[.,]\d+)?\s*(?:kg|g|mg|lb|oz|t) |                # Weight
+        \d+(?:[.,]\d+)?\s*(?:l|L|ml|mL|gal|qt|pt|fl\s?oz) |   # Volume
+        \d+(?:[.,]\d+)?\s*(?:m²|m³|km²|ft²|sq\s?ft|sq\s?m) |  # Area/Volume
+        \d+(?:[.,]\d+)?\s*°[CF] |                              # Temperature
+        \d+(?:[.,]\d+)?\s*(?:mph|km/h|m/s|kph) |               # Speed
+        \d+(?:[.,]\d+)?\s*(?:MB|GB|TB|KB|kB)                   # Digital storage
+        ";
+    REPEATED_PUNCTUATION_PATTERN => r"([.!?,;:]{2,})";
+}
+
 /// QA Engine for running quality checks
 pub struct QaEngine {
     profile: QaProfile,
-    number_pattern: Regex,
-    placeholder_pattern: Regex,
-    tag_pattern: Regex,
-    url_pattern: Regex,
-    email_pattern: Regex,
 }
 
 impl QaEngine {
     pub fn new(profile: QaProfile) -> Self {
-        Self {
-            profile,
-            number_pattern: Regex::new(r"\d+(?:[.,]\d+)?").unwrap(),
-            placeholder_pattern: Regex::new(r"\{[^}]+\}|%[sd@]|%\d+\$[sd@]|\$\{[^}]+\}").unwrap(),
-            tag_pattern: Regex::new(r"<[^>]+>").unwrap(),
-            url_pattern: Regex::new(r"https?://[^\s<>\[\]]+").unwrap(),
-            email_pattern: Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}").unwrap(),
-        }
+        Self { profile }
     }
 
     /// Run context-free QA checks on a segment.
@@ -196,12 +235,17 @@ impl QaEngine {
         .map(Some)
     }
 
+    /// No panic path: the preferred term is looked up through
+    /// [`preferred_terms`], which is total by construction, and a hit that
+    /// somehow named no entry drops out of the projection instead of aborting
+    /// the whole QA run.
     fn missing_terminology_issues(
         &self,
         rule: &QaRule,
         recognition: &TerminologyRecognition,
         context: &QaTerminologyContext<'_>,
     ) -> Vec<QaIssue> {
+        let preferred_terms = preferred_terms(context.snapshot);
         recognition
             .source_hits
             .iter()
@@ -214,18 +258,9 @@ impl QaEngine {
                         )
                 })
             })
-            .map(|source_hit| {
-                let preferred = context
-                    .snapshot
-                    .entries()
-                    .iter()
-                    .find(|entry| {
-                        entry.id == source_hit.entry_id && entry.status == TermStatus::Approved
-                    })
-                    .expect("recognizer hit references an approved snapshot entry")
-                    .target_term
-                    .clone();
-                QaIssue {
+            .filter_map(|source_hit| {
+                let preferred = preferred_terms.get(&source_hit.entry_id)?.to_string();
+                Some(QaIssue {
                     rule_id: rule.id.clone(),
                     rule_name: rule.name.clone(),
                     category: rule.category,
@@ -238,40 +273,39 @@ impl QaEngine {
                     target_span: None,
                     suggestion: Some(preferred),
                     auto_fixable: false,
-                }
+                })
             })
             .collect()
     }
 
+    /// No panic path, for the same reason as
+    /// [`Self::missing_terminology_issues`], plus one more: a forbidden target
+    /// hit is only ever produced for an entry the recognizer has already
+    /// *activated* from a source hit (`TerminologyRecognizer::recognize`
+    /// iterates target entries under `active.contains(&entry.id)`, and `active`
+    /// is populated only where `find_source_hits` returned something). The
+    /// source span therefore exists; if that invariant were ever broken, this
+    /// drops the finding rather than taking down a QA run.
     fn forbidden_terminology_issues(
         &self,
         rule: &QaRule,
         recognition: &TerminologyRecognition,
         context: &QaTerminologyContext<'_>,
     ) -> Vec<QaIssue> {
+        let preferred_terms = preferred_terms(context.snapshot);
         recognition
             .target_hits
             .iter()
             .filter(|target_hit| matches!(target_hit.form, TargetForm::Forbidden { .. }))
-            .map(|target_hit| {
+            .filter_map(|target_hit| {
                 let source_span = recognition
                     .source_hits
                     .iter()
-                    .find(|source_hit| source_hit.entry_id == target_hit.entry_id)
-                    .expect("activated target hit has a source hit")
+                    .find(|source_hit| source_hit.entry_id == target_hit.entry_id)?
                     .span
                     .clone();
-                let preferred = context
-                    .snapshot
-                    .entries()
-                    .iter()
-                    .find(|entry| {
-                        entry.id == target_hit.entry_id && entry.status == TermStatus::Approved
-                    })
-                    .expect("recognizer hit references an approved snapshot entry")
-                    .target_term
-                    .clone();
-                QaIssue {
+                let preferred = preferred_terms.get(&target_hit.entry_id)?.to_string();
+                Some(QaIssue {
                     rule_id: rule.id.clone(),
                     rule_name: rule.name.clone(),
                     category: rule.category,
@@ -284,7 +318,7 @@ impl QaEngine {
                     target_span: Some(target_hit.span.clone()),
                     suggestion: Some(preferred),
                     auto_fixable: false,
-                }
+                })
             })
             .collect()
     }
@@ -629,14 +663,13 @@ impl QaEngine {
     }
 
     fn check_missing_tags(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_tags: Vec<&str> = self
-            .tag_pattern
+        let tag_pattern_re = TAG_PATTERN.as_ref()?;
+        let source_tags: Vec<&str> = tag_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let target_tags: Vec<&str> = self
-            .tag_pattern
+        let target_tags: Vec<&str> = tag_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -665,14 +698,13 @@ impl QaEngine {
     }
 
     fn check_extra_tags(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_tags: Vec<&str> = self
-            .tag_pattern
+        let tag_pattern_re = TAG_PATTERN.as_ref()?;
+        let source_tags: Vec<&str> = tag_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let target_tags: Vec<&str> = self
-            .tag_pattern
+        let target_tags: Vec<&str> = tag_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -701,14 +733,13 @@ impl QaEngine {
     }
 
     fn check_tag_order(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_tags: Vec<&str> = self
-            .tag_pattern
+        let tag_pattern_re = TAG_PATTERN.as_ref()?;
+        let source_tags: Vec<&str> = tag_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let target_tags: Vec<&str> = self
-            .tag_pattern
+        let target_tags: Vec<&str> = tag_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -752,10 +783,7 @@ impl QaEngine {
     fn check_printf_placeholders(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         // Printf-style: %s, %d, %f, %x, %c, %i, %u, %o, %e, %g, %p, %n
         // Also: %1$s, %2$d (positional)
-        let printf_pattern = Regex::new(
-            r"%(?:\d+\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlLzjt]*[diouxXeEfFgGaAcspn%]",
-        )
-        .unwrap();
+        let printf_pattern = PRINTF_PATTERN.as_ref()?;
 
         let source_ph: Vec<&str> = printf_pattern
             .find_iter(&segment.source)
@@ -819,7 +847,7 @@ impl QaEngine {
         segment: &Segment,
     ) -> Option<QaIssue> {
         // Java MessageFormat: {0}, {1}, {0,number}, {1,date}, etc.
-        let mf_pattern = Regex::new(r"\{\d+(?:,[^}]+)?\}").unwrap();
+        let mf_pattern = MESSAGEFORMAT_PATTERN.as_ref()?;
 
         let source_ph: Vec<&str> = mf_pattern
             .find_iter(&segment.source)
@@ -878,14 +906,13 @@ impl QaEngine {
     }
 
     fn check_placeholder_mismatch(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_ph: Vec<&str> = self
-            .placeholder_pattern
+        let placeholder_pattern_re = PLACEHOLDER_PATTERN.as_ref()?;
+        let source_ph: Vec<&str> = placeholder_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let target_ph: Vec<&str> = self
-            .placeholder_pattern
+        let target_ph: Vec<&str> = placeholder_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -916,14 +943,13 @@ impl QaEngine {
     }
 
     fn check_number_mismatch(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_nums: Vec<&str> = self
-            .number_pattern
+        let number_pattern_re = NUMBER_PATTERN.as_ref()?;
+        let source_nums: Vec<&str> = number_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let target_nums: Vec<&str> = self
-            .number_pattern
+        let target_nums: Vec<&str> = number_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -1005,9 +1031,10 @@ impl QaEngine {
     }
 
     fn check_capitalization(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        let tag_pattern_re = TAG_PATTERN.as_ref()?;
         // Get first non-whitespace, non-tag character
         let get_first_char = |s: &str| -> Option<char> {
-            let clean = self.tag_pattern.replace_all(s, "");
+            let clean = tag_pattern_re.replace_all(s, "");
             clean.trim().chars().next()
         };
 
@@ -1045,8 +1072,8 @@ impl QaEngine {
     }
 
     fn check_url_preservation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_urls: Vec<&str> = self
-            .url_pattern
+        let url_pattern_re = URL_PATTERN.as_ref()?;
+        let source_urls: Vec<&str> = url_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
@@ -1055,8 +1082,7 @@ impl QaEngine {
             return None;
         }
 
-        let target_urls: Vec<&str> = self
-            .url_pattern
+        let target_urls: Vec<&str> = url_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -1085,8 +1111,8 @@ impl QaEngine {
     }
 
     fn check_email_preservation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_emails: Vec<&str> = self
-            .email_pattern
+        let email_pattern_re = EMAIL_PATTERN.as_ref()?;
+        let source_emails: Vec<&str> = email_pattern_re
             .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
@@ -1095,8 +1121,7 @@ impl QaEngine {
             return None;
         }
 
-        let target_emails: Vec<&str> = self
-            .email_pattern
+        let target_emails: Vec<&str> = email_pattern_re
             .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
@@ -1172,16 +1197,7 @@ impl QaEngine {
         // US: 01/15/2024, MM/DD/YYYY
         // EU: 15/01/2024, DD/MM/YYYY, 15.01.2024
         // Written: January 15, 2024
-        let date_pattern = Regex::new(
-            r"(?x)
-            \d{4}[-/]\d{1,2}[-/]\d{1,2} |           # ISO/standard: 2024-01-15
-            \d{1,2}[-/\.]\d{1,2}[-/\.]\d{2,4} |     # Various: 01/15/2024, 15.01.24
-            (?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|
-             Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)
-            \s+\d{1,2},?\s+\d{4}                    # Written: January 15, 2024
-            ",
-        )
-        .unwrap();
+        let date_pattern = DATE_PATTERN.as_ref()?;
 
         let source_dates: Vec<&str> = date_pattern
             .find_iter(&segment.source)
@@ -1221,13 +1237,7 @@ impl QaEngine {
 
     fn check_currency(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         // Common currency patterns: $100, €50, £30, ¥1000, 100 USD, 50 EUR, etc.
-        let currency_pattern = Regex::new(
-            r"(?x)
-            [\$€£¥₹₽₩฿₪]\s*[\d,]+(?:\.\d{1,2})? |   # Symbol before: $100.00
-            [\d,]+(?:\.\d{1,2})?\s*[\$€£¥₹₽₩฿₪] |   # Symbol after: 100$
-            [\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|JPY|CNY|KRW|INR|RUB|BRL|CAD|AUD|CHF)  # Code after: 100 USD
-            "
-        ).unwrap();
+        let currency_pattern = CURRENCY_PATTERN.as_ref()?;
 
         let source_currencies: Vec<&str> = currency_pattern
             .find_iter(&segment.source)
@@ -1266,18 +1276,7 @@ impl QaEngine {
 
     fn check_measurement(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         // Common measurement patterns: 10 km, 5.5 kg, 100 m², 20°C, etc.
-        let measurement_pattern = Regex::new(
-            r"(?x)
-            \d+(?:[.,]\d+)?\s*(?:km|m|cm|mm|mi|ft|in|yd|nm) |     # Length
-            \d+(?:[.,]\d+)?\s*(?:kg|g|mg|lb|oz|t) |                # Weight
-            \d+(?:[.,]\d+)?\s*(?:l|L|ml|mL|gal|qt|pt|fl\s?oz) |   # Volume
-            \d+(?:[.,]\d+)?\s*(?:m²|m³|km²|ft²|sq\s?ft|sq\s?m) |  # Area/Volume
-            \d+(?:[.,]\d+)?\s*°[CF] |                              # Temperature
-            \d+(?:[.,]\d+)?\s*(?:mph|km/h|m/s|kph) |               # Speed
-            \d+(?:[.,]\d+)?\s*(?:MB|GB|TB|KB|kB)                   # Digital storage
-            ",
-        )
-        .unwrap();
+        let measurement_pattern = MEASUREMENT_PATTERN.as_ref()?;
 
         let source_measurements: Vec<&str> = measurement_pattern
             .find_iter(&segment.source)
@@ -1317,7 +1316,7 @@ impl QaEngine {
     fn check_repeated_punctuation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         // Check for repeated punctuation like "..", "!!", "??", ",," etc.
         // These are common typos
-        let repeated_punct_pattern = Regex::new(r"([.!?,;:]{2,})").unwrap();
+        let repeated_punct_pattern = REPEATED_PUNCTUATION_PATTERN.as_ref()?;
 
         // Check if source has repeated punctuation (intentional, like "...")
         let source_has_repeated = repeated_punct_pattern.is_match(&segment.source);
@@ -1404,6 +1403,22 @@ impl QaEngine {
 
         None
     }
+}
+
+/// Preferred target term by entry id, over the snapshot the recognizer was run
+/// against.
+///
+/// [`GlossarySnapshot::new`] filters to approved entries and refuses duplicate
+/// ids, and every hit's `entry_id` is copied from an entry of that same
+/// snapshot, so this map answers for every hit the recognition can contain —
+/// which is why the projection needs no `expect`, and why the `status ==
+/// Approved` filter this replaces was checking something already guaranteed.
+fn preferred_terms(snapshot: &GlossarySnapshot) -> std::collections::HashMap<Uuid, &str> {
+    snapshot
+        .entries()
+        .iter()
+        .map(|entry| (entry.id, entry.target_term.as_str()))
+        .collect()
 }
 
 /// A target that is present and empty — the pair `("", 1)`.
@@ -1530,6 +1545,15 @@ mod tests {
             .iter()
             .find(|issue| issue.rule_id == "inconsistent_translation")
             .expect("inconsistency issue")
+    }
+
+    /// The refusal path exists so a rule can disable itself instead of an
+    /// `unwrap` taking down a QA run; this proves no rule actually takes it.
+    #[test]
+    fn every_rule_pattern_compiles() {
+        for (name, pattern) in ALL_RULE_PATTERNS {
+            assert!(pattern.is_some(), "{name} failed to compile");
+        }
     }
 
     #[test]

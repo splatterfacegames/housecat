@@ -225,6 +225,85 @@ fn absent_target_errors_and_present_empty_target_does_not_through_the_service() 
     }
 }
 
+/// The lane's match gate says "no panic". Every rule in the default profile,
+/// including the terminology projection that used to carry three `expect`s,
+/// runs over adversarial stored glossary and segment content — astral planes,
+/// combining marks, bidi controls, lone punctuation, an RTL target — and must
+/// return, not unwind.
+#[test]
+fn adversarial_stored_content_never_panics_through_either_entry_point() {
+    let db = Database::in_memory().expect("database");
+    create_project(
+        &db,
+        PROJECT_ID,
+        "en",
+        "ar",
+        QaProfile::default(),
+        vec![GLOSSARY_ID],
+    );
+    create_file(&db, FILE_ID, PROJECT_ID);
+    create_glossary(&db, GLOSSARY_ID, "en", "ar");
+
+    // A glossary entry whose terms are themselves adversarial.
+    let mut entry = create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "\u{202E}قطة\u{202C}");
+    entry.source_synonyms = vec!["😀".to_owned(), "e\u{301}".to_owned()];
+    entry.target_synonyms = vec!["\u{200B}".to_owned()];
+    entry.forbidden_terms = vec!["هر".to_owned(), "\u{FFFD}".to_owned()];
+    entry.exact_match = false;
+    GlossaryRepository::new(&db)
+        .update_entry(&entry)
+        .expect("update adversarial entry");
+
+    let hostile = [
+        ("cat", "\u{202E}قطة\u{202C}"),
+        ("😀 cat <b>{0}</b> %1$s", "\u{FEFF}😀 هر <b>{0}</b> %1$s"),
+        ("Cafe\u{301} 1,000 on 2024-01-15", "\u{5D0}\u{5D1} 1.000"),
+        ("...", "\u{2028}\u{2029}\u{0}"),
+        ("   ", "\u{3000}\u{3000}"),
+        ("cat", "\u{200B}"),
+    ];
+    for (index, (source, target)) in hostile.iter().enumerate() {
+        create_segment(
+            &db,
+            Uuid::from_u128(0x300 + index as u128),
+            FILE_ID,
+            PROJECT_ID,
+            index as u32,
+            source,
+            target,
+        );
+    }
+
+    for index in 0..hostile.len() {
+        let id = Uuid::from_u128(0x300 + index as u128);
+        let result = run_segment_qa(&db, &id, None).expect("QA returns rather than panicking");
+        assert_spans_slice(&db, &id, &result);
+    }
+
+    let batch = run_project_qa(&db, &PROJECT_ID, None).expect("project QA returns");
+    assert_eq!(batch.results.len(), hostile.len());
+    for result in &batch.results {
+        assert_spans_slice(&db, &result.segment_id, result);
+    }
+}
+
+/// Generic over every fixture: an emitted span must slice its own string.
+/// A span that lands mid-scalar panics on the slice, so this is the assertion.
+fn assert_spans_slice(db: &Database, segment_id: &Uuid, result: &QaResult) {
+    let segment = SegmentRepository::new(db)
+        .get_segment(segment_id)
+        .expect("load segment")
+        .expect("segment exists");
+    for issue in &result.issues {
+        if let Some(span) = &issue.source_span {
+            let _ = &segment.source[span.start..span.end];
+        }
+        if let Some(span) = &issue.target_span {
+            let _ = &segment.target[span.start..span.end];
+        }
+    }
+}
+
 #[test]
 fn selected_scope_ignores_unselected_contradictory_glossary() {
     let db = basic_fixture(terminology_profile());
