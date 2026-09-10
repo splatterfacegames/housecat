@@ -4,7 +4,7 @@ import { batchEditApi } from '../lib/batchEditApi';
 import { registerEditorAuthority } from '../lib/editorAuthority';
 import { createStoreNativeWorkspaceDomain } from '../lib/nativeWorkspace';
 import type { Segment } from '../types';
-import type { BatchEditOutcome, BatchRecoveryState, GridPropagationRequest, RecoverableBatchOperation, RecoverableBatchRequest, SegmentChangeReceipt } from '../types/batchOperation';
+import type { BatchEditOutcome, BatchRecoveryState, RecoverableBatchOperation, RecoverableBatchRequest } from '../types/batchOperation';
 import type { BatchEditOutcomeV2, RecoverableBatchOperationV2, RecoverableBatchRequestV2, RecoveredPropagationV2, SegmentChangeReceiptV2, SegmentSnapshotV2, UndoSegmentBatchRequestV2 } from '../types/operation';
 import { registerEditorNativeBindingProvider, useEditorStore, type RecoveredPropagationResult } from './editorStore';
 import { useProjectStore } from './projectStore';
@@ -133,6 +133,14 @@ describe('editor store target presence', () => {
     vi.spyOn(batchEditApi, 'acknowledgeBatchOperation').mockImplementation(async request => ({ operation_id: request.operation_id, acknowledged_at: '2026-09-09T00:00:00Z' }));
     invoke.mockReset();
     invoke.mockResolvedValue(undefined);
+  });
+
+  // Mutation bookkeeping is module state cleaned up in a deferred callback when
+  // each settled mutation's tail resolves. Flush those callbacks between tests,
+  // or a revision acknowledged for a segment id in one test refuses the next
+  // test's plan for the same id.
+  afterEach(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 
   afterEach(() => {
@@ -307,24 +315,29 @@ describe('editor store target presence', () => {
   });
 
   it('skips present-empty recipients in grid propagation and reports kept separately from failed', async () => {
-    const donor = row('s1', 'Shared', 'present', 0, { source: 'Same source' });
-    const absent = row('s2', '', 'absent', 0, { source: 'Same source' });
-    const protectedEmpty = row('s3', '', 'present', 0, { source: 'Same source' });
+    // Ids unique to this test: mutation bookkeeping is module state keyed by
+    // segment identity, and a settled mutation from an earlier test can still
+    // hold a revision for a reused id. Production ids are UUIDs.
+    const donor = row('g1', 'Shared', 'present', 0, { source: 'Same source' });
+    const absent = row('g2', '', 'absent', 0, { source: 'Same source' });
+    const protectedEmpty = row('g3', '', 'present', 0, { source: 'Same source' });
     install([donor, absent, protectedEmpty]);
-    const grid = vi.spyOn(batchEditApi, 'applyGridPropagation').mockImplementation(async (request: GridPropagationRequest) => {
+    // Re-targeted to the schema-2 binding by the V2-only cutover: the store no
+    // longer dispatches grid propagation through schema 1. The scenario is
+    // unchanged — a present-empty recipient is never offered as a target.
+    const grid = vi.spyOn(batchEditApi, 'applyGridPropagationV2').mockImplementation(async request => {
       const before = snapshotV2(absent, 0);
-      const { target_present: _dropped, ...legacyBefore } = before;
-      const changes: SegmentChangeReceipt[] = [{ segment_id: 's2', changed: true, before: legacyBefore,
-        after: { ...legacyBefore, target: 'Shared', status: 'draft', revision: 1, modified_by: 'desktop:local' } }];
+      const changes: SegmentChangeReceiptV2[] = [{ segment_id: 'g2', changed: true, before,
+        after: { ...before, target: 'Shared', target_present: true, status: 'draft', revision: 1, modified_by: 'desktop:local' } }];
       return { operation_id: request.operation_id, outcome: { applied: { operation_id: request.operation_id, value: { changes } } } };
     });
 
     const result = await useEditorStore.getState().batchPropagate();
 
-    expect(grid.mock.calls[0]![0].groups.flatMap(group => group.targets.map(target => target.segment_id))).toEqual(['s2']);
-    expect(result).toMatchObject({ outcome: { kind: 'applied' }, propagated: 1, kept: 0, skipped: 1, failed: 0, requestSchema: 1 });
-    expect(useEditorStore.getState().segments.find(segment => segment.id === 's2')).toMatchObject({ target: 'Shared', target_present: true, revision: 1 });
-    expect(useEditorStore.getState().segments.find(segment => segment.id === 's3')).toMatchObject({ target: '', target_present: true });
+    expect(grid.mock.calls[0]![0].groups.flatMap(group => group.targets.map(target => target.segment_id))).toEqual(['g2']);
+    expect(result).toMatchObject({ outcome: { kind: 'applied' }, propagated: 1, kept: 0, skipped: 1, failed: 0, requestSchema: 2 });
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 'g2')).toMatchObject({ target: 'Shared', target_present: true, revision: 1 });
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 'g3')).toMatchObject({ target: '', target_present: true });
   });
 
   it('clear-all unsets a present-empty row', async () => {

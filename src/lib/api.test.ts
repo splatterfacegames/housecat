@@ -41,12 +41,14 @@ describe('IPC bindings', () => {
 
   it('confirms only the reviewed status against the supplied revision', async () => {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
-    const segment = { id: 's1', revision: 8, status: 'reviewed' };
+    // Re-targeted under root authority (L02-10): a confirmation is a schema-2
+    // status change with the target kept; the receipt states the pair.
+    const segment = { id: 's1', revision: 8, status: 'reviewed', target: 'hello', target_present: true };
     tauriInvoke.mockResolvedValue({ outcome: { applied: { value: { segment } } } });
     await expect(segmentApi.confirm('s1', undefined, 7)).resolves.toEqual(segment);
-    expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit', { request: {
+    expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit_v2', { request: {
       operation_id: expect.any(String), segment_id: 's1', expected_revision: 7,
-      patch: { status: { set: 'reviewed' } },
+      patch: { target: 'keep', status: { set: 'reviewed' } },
     } });
   });
 
