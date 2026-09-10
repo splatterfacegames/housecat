@@ -1055,3 +1055,55 @@ deliverable is schema-invalid and a client's tool may refuse it.
 Witnessed by `crates/housecat-core/tests/c2_export_identity.rs`, which asserts
 today's broken behaviour on purpose so the suite stays green while the defect
 cannot be forgotten; each test carries the instruction to flip it when fixed.
+
+## C1 opening slices integrated 2026-09-10
+
+Three of the four C1 slices are in. **1220 Rust tests, 843 frontend, tsc
+clean** at `6981e83`.
+
+| Slice | Result |
+|---|---|
+| L05-03 | `3c2f5e9` — three disagreeing terminology matchers collapsed to one |
+| L04-05 | `32bd578` — confirm-to-TM wired; the desktop's private match path gone |
+| L03-04 | `6981e83` — QA decides on the presence pair; no reachable panic |
+| L04-06 | dispatched at `7cd6809`, in flight |
+
+Each slice found more than its packet asked for, and each reported rather than
+hid it. L05-03 flagged that an invariant I wrote was a badly-worded proxy.
+L04-05 escalated that the table its correct code reads has no writer, instead
+of adding the silent fallback that would have made a green test lie. L03-04
+found eleven `Regex::new(..).unwrap()` reachable from a QA run — six recompiled
+per segment per rule — while fixing three `expect`s, and made a scope judgement
+larger than its packet with the reasoning written into the code.
+
+### What C1 has NOT delivered
+
+C1 is not complete and its box stays unchecked. The opening slices connected
+engines that already existed; the lane debt each packet named is untouched:
+
+- **L03:** no spelling or grammar engine of any kind — `QaCategory::Spelling`
+  and `ProjectSettings.spellcheck_enabled` remain inert placeholders and the
+  only real spellcheck is the browser's on a textarea. No cancellation. No
+  rule-version on results. `block_on_error`/`block_on_warning` still gate
+  nothing, so no QA finding blocks any status transition. Issue overrides are
+  still an in-memory `Map` lost on reload, against a gate requiring them
+  "attributed and auditable". No false-positive measurement. Six named rule
+  defects now recorded, including three RTL false positives.
+- **L04:** the 100,000-unit fuzzy cap, now known to be worse than recorded —
+  `get_tus_for_fuzzy` orders by UUID text, so which units a translator can
+  reach is decided by a hash. No fragment suggestions, deduplication,
+  filtering, cancellation or fuzzy index. `tm_source` is still never
+  populated, so a Client TM is never "clearly marked in match results" as
+  CLAUDE.md claims, and client-TM quarantine still does not exist at all.
+  Master-prioritized ordering is still not implemented.
+- **L05:** still a flat source/target pair model, not a multilingual concept
+  model. TBX import has no caller and TBX export returns `Unsupported`. No
+  spreadsheet exchange. No per-term provenance. Status lifecycle is
+  "Approved or invisible". The add-term dialog still cannot set status,
+  synonyms, forbidden terms, POS or case sensitivity.
+
+Two structural defects of the same shape are now on record: a project's
+memories are described by both `project_tm_links` and `ProjectSettings.tm_ids`
+(root decided the table wins — L04-06), and a project's glossaries by both
+`project_glossary_links` and `ProjectSettings.glossary_ids`, where QA reads the
+settings and nothing writes the table. The second is unresolved.
