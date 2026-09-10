@@ -101,6 +101,27 @@ pub(crate) fn update_segment_target_inner(
         .map_err(|e| e.to_string())
 }
 
+/// What a desktop confirm did, on the wire.
+///
+/// A stale revision is a *conflict*, not a failure: the editor keeps the
+/// translator's draft and says the row moved, exactly as it does for an edit
+/// (`apply_segment_edit_v2` returns `ApplyOutcome::Conflict`). Reporting it as
+/// an opaque error string would make the frontend parse prose to tell a
+/// conflict from a broken database.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmOutcome {
+    /// The confirm happened; the receipt says what it learned.
+    Confirmed(ConfirmReceipt),
+    /// The row is not at the revision the caller read. Nothing was written.
+    Conflict {
+        /// What the caller presented.
+        expected: i64,
+        /// What the row actually holds.
+        actual: i64,
+    },
+}
+
 /// Confirm a segment: mark it reviewed **and** file what it says in the
 /// project memory, in one transaction.
 ///
@@ -113,16 +134,50 @@ pub(crate) fn update_segment_target_inner(
 /// The receipt tells the caller whether a unit was learned, and when none was,
 /// why — so the UI can say "filed to <memory>" or "confirmed; no project
 /// memory to file it in" rather than guessing.
+///
+/// This is what the editor's Ctrl+Enter reaches now. `api.ts` used to route it
+/// to `apply_segment_edit_v2` whenever it had a revision — which under Tauri
+/// is always — so the one place a translator actually confirms was the one
+/// place confirm-to-TM could not be reached from.
 #[tauri::command]
 pub async fn confirm_segment(
     state: State<'_, AppState>,
     id: String,
     expected_revision: Option<i64>,
-) -> Result<ConfirmReceipt, String> {
-    confirm_segment_inner(&state.db, &id, expected_revision)
+) -> Result<ConfirmOutcome, String> {
+    confirm_segment_outcome(&state.db, &id, expected_revision)
 }
 
-/// The body of `confirm_segment`, testable without a Tauri `State`.
+/// The command body, testable without a Tauri `State`.
+pub(crate) fn confirm_segment_outcome(
+    db: &housecat_core::Database,
+    id: &str,
+    expected_revision: Option<i64>,
+) -> Result<ConfirmOutcome, String> {
+    let uuid = Uuid::parse_str(id).map_err(|e| e.to_string())?;
+    match confirm_segment_service(
+        db,
+        &ConfirmRequest {
+            segment_id: uuid,
+            actor_id: ActorId(DESKTOP_ACTOR_ID.to_string()),
+            operation_id: OperationId(Uuid::new_v4()),
+            expected_revision: expected_revision.map(RevisionToken),
+            policy: None,
+        },
+    ) {
+        Ok(receipt) => Ok(ConfirmOutcome::Confirmed(receipt)),
+        Err(housecat_core::services::confirm::ConfirmError::RevisionConflict {
+            expected,
+            actual,
+            ..
+        }) => Ok(ConfirmOutcome::Conflict { expected, actual }),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The receipt form of the same call, for tests that want the confirm to
+/// fail loudly rather than come back as a `Conflict` variant.
+#[cfg(test)]
 pub(crate) fn confirm_segment_inner(
     db: &housecat_core::Database,
     id: &str,
@@ -647,6 +702,20 @@ mod tests {
 
         let error = confirm_segment_inner(&db, &segment.to_string(), Some(9)).unwrap_err();
         assert!(error.contains("revision"), "{error}");
+
+        // The command body reports the same thing as a structured conflict,
+        // so the editor can keep the draft instead of parsing prose.
+        let outcome = confirm_segment_outcome(&db, &segment.to_string(), Some(9)).unwrap();
+        assert!(
+            matches!(
+                outcome,
+                ConfirmOutcome::Conflict {
+                    expected: 9,
+                    actual: 0
+                }
+            ),
+            "{outcome:?}"
+        );
 
         assert!(unit_rows(&db).is_empty());
         let conn = db.get().unwrap();

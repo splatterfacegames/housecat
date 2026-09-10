@@ -24,7 +24,6 @@ const STORE_SOURCE = readFileSync(resolve(__dirname, 'editorStore.ts'), 'utf8');
 const V1_WRITE_COMMANDS = [
   'update_segment_target',
   'apply_segment_edit',
-  'confirm_segment',
   'apply_segment_batch',
   'apply_grid_propagation_batch',
   'undo_segment_batch',
@@ -35,6 +34,14 @@ const V2_WRITE_COMMANDS = [
   'apply_segment_batch_v2',
   'apply_grid_propagation_batch_v2',
   'undo_segment_batch_v2',
+  // L04-06 item 6: `confirm_segment` was banned here as a schema-1 writer,
+  // and routing confirm around it to `apply_segment_edit_v2` is exactly why
+  // the editor could mark a segment reviewed without the project memory ever
+  // learning what it said. The command is a schema-2 writer now — it applies
+  // the status change *through* the edit service and files the unit as that
+  // edit's transaction participant — so a confirm keeps its journal row and
+  // learns, which neither route could do before.
+  'confirm_segment',
 ] as const;
 
 /**
@@ -139,6 +146,18 @@ function installDesktop(commands: string[], receipts: Map<string, BatchEditRecei
           after: { ...change.before, revision: change.after.revision + 1, modified_by: 'desktop:local' },
         }));
         return Promise.resolve(applied(request.operation_id, { changes }));
+      }
+      case 'confirm_segment': {
+        const { id, expectedRevision } = args as { id: string; expectedRevision: number | null };
+        const current = rows().find(segment => segment.id === id)!;
+        const before = snapshotV2(current, expectedRevision ?? current.revision);
+        const after = applyChange(before, 'keep', 'reviewed');
+        return Promise.resolve({
+          confirmed: {
+            operation_id: 'op', segment_id: id, revision: after.revision, status: 'reviewed',
+            status_changed: true, tm: null, learned: false, not_learned: 'no_eligible_project_tm',
+          },
+        });
       }
       case 'get_segment_with_context':
         return Promise.resolve({ current: rows().find(segment => segment.id === (args as { id: string }).id) });

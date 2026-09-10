@@ -58,7 +58,7 @@ import type {
   VoiceContext,
   VoiceConsistencyResult,
 } from '../types';
-import type { EditRequest, EditRequestV2, EditResponse, EditResponseV2, SegmentSnapshotV2, TargetPresence } from '../types/operation';
+import type { ConfirmOutcome, EditRequest, EditRequestV2, EditResponse, EditResponseV2, SegmentSnapshotV2, TargetPresence } from '../types/operation';
 import { emptyCardData } from '../types';
 
 import {
@@ -658,18 +658,36 @@ export const segmentApi = {
   /**
    * Confirm (mark reviewed) against the revision the caller read. The target
    * is kept, never restated: a confirmation is a status change.
+   *
+   * This routes to `confirm_segment`, never to `updateStatus`. It used to do
+   * the opposite whenever it had an `expectedRevision` — which under Tauri is
+   * always — so Ctrl+Enter reached `apply_segment_edit_v2` and the segment was
+   * marked reviewed without the project memory ever learning what it said.
+   * Confirm-to-TM was reachable from the desktop *command*, the CLI and MCP,
+   * and not from the editor: the one place a translator actually confirms.
+   *
+   * `confirm_segment` is now itself an edit under the hood, so the operation
+   * journal keeps its row and the memory gets its unit, in one transaction.
    */
   confirm: async (
     id: string,
     options: ApiInvokeOptions = { notification: 'interactive' },
     expectedRevision?: number
   ): Promise<Segment | void> => {
-    if (isTauri() && expectedRevision !== undefined) {
-      const acknowledged = await segmentApi.updateStatus(id, 'reviewed', options, expectedRevision);
-      return acknowledged ?? undefined;
-    }
     if (isTauri()) {
-      return invoke('confirm_segment', { id }, options);
+      if (expectedRevision !== undefined && !Number.isSafeInteger(expectedRevision)) {
+        throw new Error('Edit revision must be a safe integer');
+      }
+      const outcome = await invoke<ConfirmOutcome>(
+        'confirm_segment',
+        { id, expectedRevision: expectedRevision ?? null },
+        options
+      );
+      if ('conflict' in outcome) throw new SegmentRevisionConflict();
+      const receipt = outcome.confirmed;
+      // The editor's save queue reads the acknowledged revision and nothing
+      // else off this; the receipt is what the backend actually settled on.
+      return { revision: receipt.revision, status: receipt.status } as unknown as Segment;
     }
     await delay(50);
     mockState.updateSegment(id, '', 'approved');
