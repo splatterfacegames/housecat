@@ -2317,3 +2317,63 @@ fn skeleton_transcript_uses_frozen_framing_not_rust_discriminants() {
         super::skeleton::framed_payload_hash(b"HOUSECAT-DOCX-CONTAINER-OPEN", &[b"<w:r>"])
     );
 }
+
+/// Packet L00-02, item 5 (A4 correction from L07-03's report): present-empty
+/// on a text-only paragraph exports. The cleared paragraph is still a unit
+/// with empty text — the paragraph element survives with its run shells and
+/// no editable text — not a paragraph-count change. Every other paragraph
+/// and member is byte-identical, and the strict package parser reopens the
+/// output.
+#[test]
+fn present_empty_on_a_text_only_paragraph_exports_as_a_unit_with_empty_text() {
+    const LEGACY_UNIQUE: &[u8] =
+        include_bytes!("../../../../tests/fixtures/docx-delivery/legacy-unique.docx");
+    let document =
+        DocxPreservedDocument::parse(LEGACY_UNIQUE, DocxArchiveLimits::default()).unwrap();
+    let set = document.target_skeletons_v1().unwrap();
+    // Unit 2 ("Beta " + "two", two runs, one bold) is text only: no opaque
+    // code, no anchor.
+    let skeleton = unit(&set, 2);
+    assert!(skeleton.opaque_codes.is_empty() && skeleton.fixed_anchors.is_empty());
+    assert!(!skeleton.source_canonical().is_empty());
+
+    let verified = coverage(&document, &set, &snapshots(&set, &[(2, DocxTargetStateV1::PresentEmpty)])).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("cleared.docx");
+    let receipt = write(&document, &set, verified, &output).unwrap();
+    assert!(receipt.changed);
+    assert_eq!(receipt.changed_paragraph_count, 1);
+    let package = fs::read(&output).unwrap();
+
+    // The paragraph is still there, with no editable text.
+    let part = member(&package, "word/document.xml");
+    let original_part = member(LEGACY_UNIQUE, "word/document.xml");
+    assert_eq!(part.matches("<w:p>").count() + part.matches("<w:p ").count(),
+        original_part.matches("<w:p>").count() + original_part.matches("<w:p ").count(),
+        "paragraph count changed");
+    let observed = observe(&part, 2);
+    assert!(!observed.iter().any(|(name, _, _)| name.ends_with("}t")), "{observed:?}");
+    assert!(observed.iter().any(|(name, _, _)| name.ends_with("}r")), "run shells survive: {observed:?}");
+    assert!(observed.iter().any(|(name, _, _)| name.ends_with("}b")), "run properties survive: {observed:?}");
+    for index in [0, 1, 3] {
+        assert_eq!(observe(&part, index), observe(&original_part, index), "paragraph {index} changed");
+    }
+    assert!(!part.contains("Beta ") && !part.contains(">two<"), "{part}");
+    assert!(part.contains("Alpha one") && part.contains("Gamma three"));
+    // Every other member is byte-identical and the output reopens strictly.
+    let reopened = DocxPreservedDocument::parse(&package, DocxArchiveLimits::default()).unwrap();
+    for original in document.members() {
+        if original.uri != "word/document.xml" {
+            let output = reopened.members().iter().find(|m| m.uri == original.uri).unwrap();
+            assert_eq!(output.uncompressed_sha256, original.uncompressed_sha256, "{}", original.uri);
+        }
+    }
+    // Present-identical on the same unit is still a byte-exact no-op.
+    let (noop, noop_receipt) = export(
+        &document,
+        &set,
+        &[(2, DocxTargetStateV1::PresentGraph(skeleton.source_canonical().into()))],
+    );
+    assert_eq!(noop, LEGACY_UNIQUE);
+    assert!(!noop_receipt.changed);
+}

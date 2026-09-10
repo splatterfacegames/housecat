@@ -594,7 +594,26 @@ pub(super) fn validate_target_output(
             )));
         }
     }
-    if source.paragraph_manifests_v1.len() != reparsed.paragraph_manifests_v1.len() {
+    // A cleared paragraph is still a unit with empty text: its element and
+    // run shells are rendered, but with every text node removed it holds no
+    // text slot and no code, and the parser's manifest rule (a paragraph
+    // with no items is not a unit) omits it on reopen. Account for exactly
+    // those units — a changed unit whose verified graph yields no
+    // observation — and demand every other paragraph back. The element
+    // itself is proven below by locating it in the reopened part.
+    let mut emptied_paragraphs = 0usize;
+    for (skeleton, graph) in changed {
+        let mut expected = Vec::new();
+        expected_observations(skeleton, &graph.nodes, None, &mut expected)?;
+        let reopened = reparsed.paragraph_manifests_v1.iter().any(|paragraph| {
+            paragraph.part_uri == skeleton.part_uri
+                && paragraph.paragraph_path == skeleton.paragraph_path
+        });
+        if expected.is_empty() && !reopened {
+            emptied_paragraphs += 1;
+        }
+    }
+    if source.paragraph_manifests_v1.len() != reparsed.paragraph_manifests_v1.len() + emptied_paragraphs {
         return Err(DocxTargetError::OutputValidationFailed(
             "paragraph count changed".into(),
         ));
@@ -637,21 +656,44 @@ pub(super) fn validate_target_output(
         }
     }
     for (skeleton, graph) in changed {
+        let mut expected = Vec::new();
+        expected_observations(skeleton, &graph.nodes, None, &mut expected)?;
         let output_manifest = reparsed
             .paragraph_manifests_v1
             .iter()
             .find(|paragraph| {
                 paragraph.part_uri == skeleton.part_uri
                     && paragraph.paragraph_path == skeleton.paragraph_path
-            })
-            .ok_or_else(|| {
-                DocxTargetError::OutputValidationFailed(format!(
+            });
+        let output_manifest = match output_manifest {
+            Some(manifest) => manifest,
+            // A cleared paragraph: no items to reopen as a unit. Its element
+            // was located above; its text is proven empty below.
+            None if expected.is_empty() => {
+                let output_text: String = reparsed
+                    .spans
+                    .iter()
+                    .filter(|span| {
+                        span.part_uri == skeleton.part_uri
+                            && span.paragraph_path == skeleton.paragraph_path
+                    })
+                    .map(|span| span.source.as_str())
+                    .collect();
+                if !output_text.is_empty() || !graph.plain_text.is_empty() {
+                    return Err(DocxTargetError::OutputValidationFailed(format!(
+                        "paragraph text mismatch {}",
+                        skeleton.paragraph_path
+                    )));
+                }
+                continue;
+            }
+            None => {
+                return Err(DocxTargetError::OutputValidationFailed(format!(
                     "lost paragraph {}",
                     skeleton.paragraph_path
-                ))
-            })?;
-        let mut expected = Vec::new();
-        expected_observations(skeleton, &graph.nodes, None, &mut expected)?;
+                )))
+            }
+        };
         let actual: Vec<Observation> = output_manifest
             .items
             .iter()
