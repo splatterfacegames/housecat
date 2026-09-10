@@ -49,6 +49,34 @@ amount of code closes that. It needs licences, machines, and a person to run
 them, or an explicit decision from the user to record those cases as
 `blocked-external` and certify only what remains.
 
+### Decided 2026-09-11 by Jetha: there are no rival licences
+
+Asked directly which of the eleven rivals were available, the answer was
+**none**.
+
+That is the decision this file was waiting for, and it is final unless the
+owner revisits it. Every requirement whose match predicate needs observed
+behaviour from a rival product, and every scenario needing a rival application
+to open a file, is **`blocked-external`** — not unassessed, not failed, and
+not closeable by any amount of engineering.
+
+Wave E is therefore closed as far as it can be closed. What remains reachable
+without a licence, and what a later agent may legitimately do, is:
+
+- assess requirements whose predicate is about **HouseCat's own** behaviour
+  (a job succeeds, a file round-trips, a policy holds), and record those
+  outcomes honestly;
+- run the independent oracles the programme already has — the SDLXLIFF and
+  XLIFF Python oracles, the PO variant validator, the DOCX oracles — because
+  those check the artifact, not the rival;
+- record everything else as `blocked-external` with the reason, which
+  ACCEPTANCE.md explicitly permits and which is an honest terminal state.
+
+What must **not** happen is relabelling a blocked case as matched, or
+substituting HouseCat's own test counts for a comparison that was never run.
+The plan says so in its own words: *"do not substitute feature counts or
+narrative wins."*
+
 This is a fact about the goal, not a reason to stop: everything that is not
 blocked continues.
 
