@@ -5,7 +5,7 @@ use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
 use housecat_core::models::Segment;
 use housecat_core::parser::{
-    BilingualParser, detect_format, parse_file_by_format,
+    BilingualParser, detect_format,
     XliffParser, SdlXliffParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser, ParsedFile,
@@ -206,8 +206,6 @@ impl FileArgs {
                     println!("{}", serde_json::to_string_pretty(&receipt)?);
                     return Ok(());
                 }
-                let parsed = parse_file_by_format(&path, format).map_err(|e| anyhow::anyhow!("{}", e))?;
-
                 let filename = path.file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("unknown")
@@ -217,6 +215,18 @@ impl FileArgs {
                 let project = project_repo.get_project(&project_uuid)
                     .map_err(|e| anyhow::anyhow!("{}", e))?
                     .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
+
+                // The project is loaded first because the segmentation rules
+                // live on it. Same core entry as the desktop shell and the
+                // MCP server; with the default (disabled) settings this is
+                // exactly `parse_file_by_format`.
+                let parsed = housecat_core::services::segmentation::parse_and_segment(
+                    &path,
+                    format,
+                    &project.settings.segmentation,
+                    project.source_lang.as_str(),
+                )
+                .map_err(|e| anyhow::anyhow!("{}: {e}", e.code()))?;
 
                 let project_path = PathBuf::from(&project.path);
                 let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());

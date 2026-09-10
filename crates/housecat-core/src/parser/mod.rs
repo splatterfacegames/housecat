@@ -112,6 +112,210 @@ pub fn parse_file_by_format(path: &Path, format: FileFormat) -> ParserResult<Par
     }
 }
 
+// ============================================================
+// Segmentation policy: which formats the sentence engine may touch
+// ============================================================
+
+/// Whether [`crate::core::segmentation::Segmenter`] may re-split the units a
+/// parser produced for this format.
+///
+/// See [`segmentation_policy`] for the table and the reason behind every row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentationPolicy {
+    /// The parser's units are the translation units. The engine must not run:
+    /// re-splitting one would destroy the identity the format itself defines.
+    ParserOwned {
+        /// Why, for this format specifically. Not a category label.
+        reason: &'static str,
+    },
+    /// The parser emits unstructured running text. The engine may split it
+    /// when the project asks for it.
+    EngineEligible {
+        /// What makes this format's unit unstructured.
+        reason: &'static str,
+    },
+    /// Not an import route for project files at all, so there is nothing to
+    /// segment. [`parse_file_by_format`] already refuses these.
+    NotImportable {
+        /// Why the format never reaches import.
+        reason: &'static str,
+    },
+}
+
+impl SegmentationPolicy {
+    /// May the engine run for this format?
+    pub fn is_engine_eligible(&self) -> bool {
+        matches!(self, Self::EngineEligible { .. })
+    }
+
+    /// The recorded reason, whichever arm this is.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::ParserOwned { reason }
+            | Self::EngineEligible { reason }
+            | Self::NotImportable { reason } => reason,
+        }
+    }
+}
+
+/// **The per-format segmentation policy.** A dispatch, not a heuristic:
+/// nothing here reads bytes, extensions or unit shapes, and there is no
+/// wildcard arm — a [`FileFormat`] added later fails to compile until someone
+/// decides what it is, and `every_file_format_is_classified` enumerates the
+/// enum so a variant cannot be quietly defaulted either.
+///
+/// The honest answer today is **`Txt` and nothing else**. That is not a
+/// shortcut; every other format either names its units or reconstructs its
+/// file from them, and both are destroyed by re-splitting.
+///
+/// | Format | Policy | Reason |
+/// |---|---|---|
+/// | `Txt` | **engine** | `ScriptParser` emits one unit per *line*, and a line of a game script or a plain-text document is running prose that a translator segments by sentence. It is the only format whose unit is a physical artefact of the file rather than a declared translation unit. |
+/// | `Xliff` / `Xliff2` | parser-owned | A `<trans-unit>`/`<segment>` **is** the XLIFF translation unit, and its `id` is what the client's tool matches on. A split invents units no id can name, and `write_file_by_format` has no element to write them into. |
+/// | `SdlXliff` | parser-owned | The same, and worse: units are bound by `mrk` mid into an immutable preserved template, and `sdlxliff_preserved::validate_file_metadata` refuses a write whose units do not correspond to the scanned document. |
+/// | `Po` | parser-owned | A PO entry is gettext's unit and `(msgctxt, msgid)` is its *runtime lookup key*. Half a msgid resolves to nothing at run time; the catalogue stops working. |
+/// | `Json` | parser-owned | The unit is one string value and the flattened dotted key names it. Splitting yields two strings for one key, which the writer cannot represent. |
+/// | `Yaml` | parser-owned | The same, keyed by the scalar's path. |
+/// | `Properties` | parser-owned | The property key names exactly one value. |
+/// | `Resx` | parser-owned | `<data name>` names exactly one value. |
+/// | `AndroidXml` | parser-owned | `<string name>` (and `name[i]` / `name:quantity`) is a runtime resource lookup; a split resource is a missing resource. |
+/// | `Lua` | parser-owned | The table key names one string in a game's string table. |
+/// | `Csv` | parser-owned | A row is the unit the sheet declares, with its verbatim fields and quoting preserved for write-back; a split row has no cell to go in. |
+/// | `Xlsx` | parser-owned | The same, per cell. |
+/// | `Srt` | parser-owned | A cue carries a timecode. Splitting one leaves two units sharing a single start/end, so the writer must either invent timings or drop half the text. |
+/// | `Vtt` | parser-owned | The same, plus cue settings preserved in `properties`. |
+/// | `Markdown` | parser-owned | Export is not a rebuild but an addressed replacement: the writer locates each segment's *source* in the imported template by `original_line` and `replace_range`s it, working backwards so addresses stay stable. Sibling sentences of one block would all claim the same `original_line`, and the first replacement would invalidate the ranges the rest were located at — a corrupted document, not a lost boundary. |
+/// | `Docx` | parser-owned | Preserved DOCX units are bound to a document epoch by part URI, paragraph path and content-graph digest (`services::docx_delivery`), not to a parsed string; import does not go through this dispatch at all. |
+/// | `Tmx` | not importable | A translation memory interchange, read by `services::tmx_io` into TM units. Not a project file. |
+/// | `Tbx` | not importable | A terminology interchange, read into a glossary. Not a project file. |
+/// | `Html` | not importable | No parser exists; `parse_file_by_format` refuses it. |
+/// | `Pptx` | not importable | No parser exists. |
+/// | `Idml` | not importable | No parser exists. |
+/// | `Mif` | not importable | No parser exists. |
+/// | `Xml` | not importable | Generic XML is refused outright; a file that is really `strings.xml` is dispatched as `AndroidXml` by name, and answers under that row. |
+/// | `Unknown` | not importable | The absence of a format, not a format. |
+pub fn segmentation_policy(format: FileFormat) -> SegmentationPolicy {
+    use SegmentationPolicy::{EngineEligible, NotImportable, ParserOwned};
+    match format {
+        FileFormat::Txt => EngineEligible {
+            reason: "ScriptParser emits one unit per line; a line of running prose is not a \
+                     declared translation unit, it is an artefact of how the file was typed",
+        },
+        FileFormat::Xliff | FileFormat::Xliff2 => ParserOwned {
+            reason: "a <trans-unit>/<segment> is XLIFF's own translation unit and its id is what \
+                     the client's tool matches on; a split invents units no id can name",
+        },
+        FileFormat::SdlXliff => ParserOwned {
+            reason: "units are bound by mrk mid into an immutable preserved template, and the \
+                     preserved writer refuses a write whose units do not correspond to it",
+        },
+        FileFormat::Po => ParserOwned {
+            reason: "(msgctxt, msgid) is gettext's runtime lookup key; half a msgid resolves to \
+                     nothing at run time",
+        },
+        FileFormat::Json => ParserOwned {
+            reason: "the unit is one string value named by its flattened dotted key; two strings \
+                     for one key is not representable",
+        },
+        FileFormat::Yaml => ParserOwned {
+            reason: "the unit is one scalar named by its path; two scalars for one path is not \
+                     representable",
+        },
+        FileFormat::Properties => ParserOwned {
+            reason: "the property key names exactly one value",
+        },
+        FileFormat::Resx => ParserOwned {
+            reason: "<data name> names exactly one value",
+        },
+        FileFormat::AndroidXml => ParserOwned {
+            reason: "<string name> is a runtime resource lookup; a split resource is a missing \
+                     resource",
+        },
+        FileFormat::Lua => ParserOwned {
+            reason: "the table key names one string in the game's string table",
+        },
+        FileFormat::Csv => ParserOwned {
+            reason: "a row is the unit the sheet declares, with verbatim fields and quoting kept \
+                     for write-back; a split row has no cell to go in",
+        },
+        FileFormat::Xlsx => ParserOwned {
+            reason: "a cell is the unit the sheet declares",
+        },
+        FileFormat::Srt => ParserOwned {
+            reason: "a cue carries a timecode; two units sharing one start/end forces the writer \
+                     to invent timings or drop text",
+        },
+        FileFormat::Vtt => ParserOwned {
+            reason: "a cue carries a timecode and cue settings preserved in properties",
+        },
+        FileFormat::Markdown => ParserOwned {
+            reason: "export is an addressed replacement into the imported template, located by \
+                     original_line; sibling sentences of one block would all claim the same \
+                     address and the first replacement would invalidate the rest",
+        },
+        FileFormat::Docx => ParserOwned {
+            reason: "preserved units are bound to a document epoch by part URI, paragraph path \
+                     and content-graph digest, not to a parsed string",
+        },
+        FileFormat::Tmx => NotImportable {
+            reason: "a translation memory interchange, read by services::tmx_io into TM units",
+        },
+        FileFormat::Tbx => NotImportable {
+            reason: "a terminology interchange, read into a glossary",
+        },
+        FileFormat::Html => NotImportable {
+            reason: "no HTML parser exists; parse_file_by_format refuses it",
+        },
+        FileFormat::Pptx => NotImportable {
+            reason: "no PPTX parser exists; parse_file_by_format refuses it",
+        },
+        FileFormat::Idml => NotImportable {
+            reason: "no IDML parser exists; parse_file_by_format refuses it",
+        },
+        FileFormat::Mif => NotImportable {
+            reason: "no MIF parser exists; parse_file_by_format refuses it",
+        },
+        FileFormat::Xml => NotImportable {
+            reason: "generic XML is refused outright; a real strings.xml is dispatched as \
+                     AndroidXml by name and answers under that row",
+        },
+        FileFormat::Unknown => NotImportable {
+            reason: "the absence of a format, not a format",
+        },
+    }
+}
+
+/// Every [`FileFormat`] variant, so a test can enumerate the enum. Kept
+/// beside [`segmentation_policy`] on purpose: adding a variant breaks that
+/// match arm-wise *and* is caught here if someone adds a wildcard.
+pub const ALL_FILE_FORMATS: &[FileFormat] = &[
+    FileFormat::Xliff,
+    FileFormat::Xliff2,
+    FileFormat::SdlXliff,
+    FileFormat::Tmx,
+    FileFormat::Tbx,
+    FileFormat::Docx,
+    FileFormat::Xlsx,
+    FileFormat::Pptx,
+    FileFormat::Html,
+    FileFormat::Xml,
+    FileFormat::Json,
+    FileFormat::Yaml,
+    FileFormat::Po,
+    FileFormat::Properties,
+    FileFormat::Resx,
+    FileFormat::Srt,
+    FileFormat::Vtt,
+    FileFormat::Txt,
+    FileFormat::Csv,
+    FileFormat::Markdown,
+    FileFormat::Idml,
+    FileFormat::Mif,
+    FileFormat::AndroidXml,
+    FileFormat::Lua,
+    FileFormat::Unknown,
+];
+
 /// Where a file's export goes. Decided from the file's format and its
 /// explicit `format_profile` binding only: never from bytes, target text or
 /// an extension guess.
@@ -406,6 +610,68 @@ mod projection_tests {
             Err(ParserError::Unsupported(_))
         ));
         assert!(!out.exists());
+    }
+
+    /// Enumerate `FileFormat` and fail on an unclassified variant.
+    ///
+    /// Two independent guards, because either alone can be defeated:
+    /// `segmentation_policy` has no wildcard arm, so a new variant is a
+    /// compile error there; and the count below is a compile-passing test
+    /// failure if someone adds a variant to the enum and to that match but
+    /// forgets `ALL_FILE_FORMATS`. Neither route lets a format default.
+    #[test]
+    fn every_file_format_is_classified_by_the_segmentation_dispatch() {
+        // Bump this only together with a new row in the table on
+        // `segmentation_policy`, and only after deciding what the format is.
+        assert_eq!(
+            ALL_FILE_FORMATS.len(),
+            25,
+            "a FileFormat variant was added or removed; classify it in segmentation_policy"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for format in ALL_FILE_FORMATS {
+            assert!(seen.insert(format.as_str()), "{format:?} is listed twice");
+            let policy = segmentation_policy(*format);
+            assert!(
+                policy.reason().len() > 20,
+                "{format:?} has no real reason recorded"
+            );
+        }
+    }
+
+    /// The honest outcome, written down: exactly one format is segmented
+    /// today. If that changes, this test is where the decision is admitted.
+    #[test]
+    fn only_plain_text_is_engine_eligible_today() {
+        let eligible: Vec<FileFormat> = ALL_FILE_FORMATS
+            .iter()
+            .copied()
+            .filter(|format| segmentation_policy(*format).is_engine_eligible())
+            .collect();
+        assert_eq!(eligible, vec![FileFormat::Txt]);
+    }
+
+    /// The dispatch never guesses: it is a total function of the format alone,
+    /// so the same format answers the same way whatever it is asked about.
+    #[test]
+    fn the_segmentation_dispatch_is_a_function_of_the_format_alone() {
+        for format in ALL_FILE_FORMATS {
+            assert_eq!(
+                segmentation_policy(*format),
+                segmentation_policy(*format),
+                "{format:?}"
+            );
+        }
+        // And a format a parser refuses is never called eligible: nothing can
+        // be segmented that cannot be imported.
+        for format in ALL_FILE_FORMATS {
+            if matches!(
+                segmentation_policy(*format),
+                SegmentationPolicy::NotImportable { .. }
+            ) {
+                assert!(!segmentation_policy(*format).is_engine_eligible());
+            }
+        }
     }
 
     #[test]

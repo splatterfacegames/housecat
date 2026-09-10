@@ -2153,7 +2153,7 @@ impl HousecatMcp {
         use crate::cli::file::{parsed_to_segments, resolve_imported_speakers};
         use housecat_core::db::{ProjectRepository, SegmentRepository};
         use housecat_core::models::{FileStats, ProjectFile};
-        use housecat_core::parser::{detect_format, parse_file_by_format};
+        use housecat_core::parser::detect_format;
 
         let project_id = self.project_id(params, &["project_id"]).await?;
         let path = PathBuf::from(req_str(params, "file_path")?);
@@ -2165,8 +2165,6 @@ impl HousecatMcp {
                 .map_err(internal)?;
             return Self::json_response(serde_json::to_value(receipt).map_err(internal)?);
         }
-        let parsed = parse_file_by_format(&path, format).map_err(parser_error)?;
-
         let filename = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -2178,6 +2176,17 @@ impl HousecatMcp {
             .get_project(&project_id)
             .map_err(internal)?
             .ok_or_else(|| invalid("Project not found"))?;
+
+        // The project is loaded first because the segmentation rules live on
+        // it. Same core entry as the desktop shell and the CLI; with the
+        // default (disabled) settings this is exactly `parse_file_by_format`.
+        let parsed = housecat_core::services::segmentation::parse_and_segment(
+            &path,
+            format,
+            &project.settings.segmentation,
+            project.source_lang.as_str(),
+        )
+        .map_err(internal)?;
 
         // Store the path relative to the project when the file lives inside
         // it, so the project stays relocatable.
