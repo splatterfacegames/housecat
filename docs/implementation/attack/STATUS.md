@@ -1107,3 +1107,52 @@ memories are described by both `project_tm_links` and `ProjectSettings.tm_ids`
 (root decided the table wins — L04-06), and a project's glossaries by both
 `project_glossary_links` and `ProjectSettings.glossary_ids`, where QA reads the
 settings and nothing writes the table. The second is unresolved.
+
+## Highest-priority defect found 2026-09-10: reimport destroys translations
+
+The C3 survey (`waves/C3-survey.md`) found that
+`src-tauri/src/commands/file.rs:259` `reimport_file_inner` deletes every
+segment in a file and reinserts fresh ones with new UUIDs. Targets, presence,
+notes, locks, status, speaker and phase are all destroyed, and because
+`segment_revisions` cascades on `segment_id` (`db/schema.rs:593`) with foreign
+keys enabled, the per-segment history goes with them — **no copy survives
+anywhere**. The delete and the insert are not even one transaction, so a
+failure between them leaves the file with zero segments, and nothing is written
+to the ledger, so the loss is invisible to recovery and cannot be undone.
+
+The product already knew. `refuse_docx_reimport` (`file.rs:237-256`) turns a
+DOCX reimport away with "reimport is L02's reconciliation path, which does not
+exist yet" — someone fenced off the one format where the loss would be most
+visible. Every other format is unfenced.
+
+A translator receiving an updated source file is the most ordinary event in
+this profession. For a lane *named* "No lost work", this outranks everything
+else queued. **L02-11 is frozen**, and it requires the defect witness to be
+committed before the fix, so the fix has something to invert.
+
+## Other C3 findings
+
+- **The segmentation engine is dead code.** `core/segmentation.rs` is 458
+  lines with 12 tests and a bilingual oracle corpus, and `Segmenter::new` has
+  no caller outside its own tests. Import boundaries are whatever each parser
+  chose. The lane's own contract says so at
+  `l09-segmentation-contract.md:29`.
+- **No SRX support at all.** The one SRX artifact on disk is a fixture no code
+  reads, checked only by a PowerShell validator.
+- **No split, merge or resegmentation** of an existing segment — zero hits
+  repo-wide for any spelling of it.
+- **No bitext alignment.** `services/alignment.rs` and `services/reference.rs`,
+  which L09.md says the lane owns, do not exist.
+- **`TmSourceType` is never constructed with a non-`None` value anywhere in
+  Rust**, so the frontend's "Reference TM (read-only)" badge
+  (`TMPanel.tsx:432`) is unreachable in the real app and appears only against
+  mock data. This is the same finding as the Client-TM marking gap, one layer
+  down: the type exists, the UI reads it, and nothing ever sets it.
+- `db/tm_repo.rs:814` maps **any unrecognized tm_type string to
+  `TmType::Reference`**, which is a latent misclassification: an unknown value
+  silently becomes a memory that can never be written to.
+
+Undo, by contrast, is genuinely exact where it exists — the schema-2 snapshot
+carries presence, notes, locks and voice, and restores them precisely — but it
+reverses only the two propagation kinds. A single edit, confirm, lock, note,
+find/replace, pretranslation or import cannot be undone at all.
