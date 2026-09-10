@@ -527,11 +527,28 @@ impl QaEngine {
         }
     }
 
+    /// Counts whitespace **scalars**, not bytes.
+    ///
+    /// The byte version reported "Leading/trailing space mismatch" for one
+    /// ideographic space U+3000 against one ASCII space, because one is three
+    /// bytes and the other is one — a false positive for essentially every
+    /// Japanese target, telling a translator their spacing is wrong when it is
+    /// the spacing their language uses.
+    ///
+    /// Of the two outcomes the packet allows, this rule takes **no finding**
+    /// rather than a finding about which space character was used. Which space
+    /// character a target uses is a typographic property of the target
+    /// language, not an error the translator made; a rule named "leading and
+    /// trailing spaces" is a count rule, and flagging character identity here
+    /// would reintroduce the same false positive under a different message.
     fn check_leading_trailing_spaces(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_leading = segment.source.len() - segment.source.trim_start().len();
-        let source_trailing = segment.source.len() - segment.source.trim_end().len();
-        let target_leading = segment.target.len() - segment.target.trim_start().len();
-        let target_trailing = segment.target.len() - segment.target.trim_end().len();
+        let leading = |text: &str| text.chars().take_while(|c| c.is_whitespace()).count();
+        let trailing = |text: &str| text.chars().rev().take_while(|c| c.is_whitespace()).count();
+
+        let source_leading = leading(&segment.source);
+        let source_trailing = trailing(&segment.source);
+        let target_leading = leading(&segment.target);
+        let target_trailing = trailing(&segment.target);
 
         if source_leading != target_leading || source_trailing != target_trailing {
             Some(QaIssue {
@@ -1727,6 +1744,53 @@ mod tests {
             // Slicing is the assertion: a mid-scalar span panics here.
             assert_eq!(&segment.target[span.start..span.end], expected, "{target:?}");
         }
+    }
+
+    fn has_rule(result: &QaResult, rule_id: &str) -> bool {
+        result.issues.iter().any(|issue| issue.rule_id == rule_id)
+    }
+
+    fn spacing_profile() -> QaProfile {
+        QaProfile {
+            name: "Spacing".to_string(),
+            rules: vec![QaRule {
+                id: "leading_trailing_spaces".to_string(),
+                name: "Leading/Trailing Spaces".to_string(),
+                category: QaCategory::Consistency,
+                severity: QaSeverity::Warning,
+                enabled: true,
+                settings: Default::default(),
+            }],
+            auto_check: true,
+            block_on_error: true,
+            block_on_warning: false,
+        }
+    }
+
+    #[test]
+    fn leading_trailing_spaces_counts_scalars_not_bytes() {
+        let engine = QaEngine::new(spacing_profile());
+
+        // One ideographic space against one ASCII space: three bytes against
+        // one, and the same amount of space. No finding.
+        let japanese = make_segment_with_target(" Hello ", "\u{3000}こんにちは\u{3000}");
+        assert!(
+            !has_rule(&engine.check_segment(&japanese), "leading_trailing_spaces"),
+            "{:?}",
+            engine.check_segment(&japanese).issues
+        );
+
+        // A genuinely different count is still a finding.
+        let dropped = make_segment_with_target(" Hello ", "こんにちは");
+        assert!(has_rule(
+            &engine.check_segment(&dropped),
+            "leading_trailing_spaces"
+        ));
+        let doubled = make_segment_with_target(" Hello ", "\u{3000}\u{3000}こんにちは\u{3000}");
+        assert!(has_rule(
+            &engine.check_segment(&doubled),
+            "leading_trailing_spaces"
+        ));
     }
 
     #[test]
