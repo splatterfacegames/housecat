@@ -172,6 +172,14 @@ describe('editor store is V2-only for user actions', () => {
     vi.restoreAllMocks();
     invoke.mockReset();
   });
+  // Mutation bookkeeping is module state cleaned up in a deferred callback when
+  // each settled mutation's tail resolves. Flush those callbacks between tests,
+  // or a revision acknowledged for a segment id in one test refuses the next
+  // test's plan for the same id.
+  afterEach(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
   afterEach(() => {
     releaseNativeBinding(); releaseAuthority();
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
@@ -297,28 +305,30 @@ describe('editor store is V2-only for user actions', () => {
   it('reports a schema-2 grid recipient the backend kept as kept, not failed', async () => {
     const commands: string[] = [];
     installDesktop(commands, new Map());
-    const donor = row('s1', 'Shared', 'present', 'Same source');
-    const absent = row('s2', '', 'absent', 'Same source');
-    const keptRow = row('s3', '', 'absent', 'Same source');
+    // Ids unique to this test: mutation bookkeeping is module state keyed by
+    // segment identity, and a settled mutation from an earlier test can still
+    // hold a revision for a reused id. Production ids are UUIDs.
+    const donor = row('k1', 'Shared', 'present', 'Same source');
+    const absent = row('k2', '', 'absent', 'Same source');
+    const keptRow = row('k3', '', 'absent', 'Same source');
     install([donor, absent, keptRow]);
     // The backend protected s3 after the store planned it: the receipt says so.
     vi.spyOn(batchEditApi, 'applyGridPropagationV2').mockImplementation(async request => {
       const changes: SegmentChangeReceiptV2[] = request.groups.flatMap(group => group.targets.map(target => {
         const before = snapshotV2(rows().find(segment => segment.id === target.segment_id)!, target.expected_revision);
-        return target.segment_id === 's3'
-          ? { segment_id: 's3', changed: false, before, after: before }
+        return target.segment_id === 'k3'
+          ? { segment_id: 'k3', changed: false, before, after: before }
           : { segment_id: target.segment_id, changed: true, before, after: applyChange(before, { set: donor.target }, 'draft') };
       }));
       return applied(request.operation_id, { changes });
     });
 
     const result = await useEditorStore.getState().batchPropagate();
-    console.log('DEBUG', JSON.stringify(result.outcome), useEditorStore.getState().error);
 
     expect(result).toMatchObject({ outcome: { kind: 'applied' }, propagated: 1, kept: 1, skipped: 0, failed: 0, requestSchema: 2 });
-    expect(rows().find(segment => segment.id === 's2')).toMatchObject({ target: 'Shared', target_present: true, revision: 1 });
-    expect(rows().find(segment => segment.id === 's3')).toEqual(keptRow);
-    expect(useEditorStore.getState().lastPropagation).toMatchObject({ operationId: result.operationId, changedTargetIdentities: [{ segmentId: 's2' }] });
+    expect(rows().find(segment => segment.id === 'k2')).toMatchObject({ target: 'Shared', target_present: true, revision: 1 });
+    expect(rows().find(segment => segment.id === 'k3')).toEqual(keptRow);
+    expect(useEditorStore.getState().lastPropagation).toMatchObject({ operationId: result.operationId, changedTargetIdentities: [{ segmentId: 'k2' }] });
   });
 
   it('undoes a recovered schema-1 propagation through V1 and lifts presence from the receipt exactly once', async () => {
