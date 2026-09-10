@@ -357,8 +357,10 @@ pub struct ProjectGlossaryLink {
     /// same term, the lower-priority number is the one the product presents.
     pub priority: i32,
     /// The glossary's name, so a caller can render the list without a second
-    /// query.
-    pub name: String,
+    /// query. `None` only for a link whose glossary is gone — impossible while
+    /// the foreign key is enforced, and reported by name downstream when it
+    /// is not.
+    pub name: Option<String>,
 }
 
 /// Every glossary linked to `project_id`, in priority order, on the given
@@ -366,6 +368,11 @@ pub struct ProjectGlossaryLink {
 ///
 /// Ordered by `(priority, glossary_id)` so the precedence a caller derives
 /// from this list is deterministic when two links share a priority.
+///
+/// The join is a LEFT join on purpose: the link table is the authority, so a
+/// link row is reported even if the glossary it names has vanished. Dropping
+/// it here would silently narrow a project's terminology scope instead of
+/// letting `services::terminology` refuse the missing glossary by name.
 pub fn list_project_glossary_links(
     conn: &rusqlite::Connection,
     project_id: &Uuid,
@@ -374,7 +381,7 @@ pub fn list_project_glossary_links(
         r#"
         SELECT l.glossary_id, l.priority, g.name
         FROM project_glossary_links l
-        JOIN glossaries g ON g.id = l.glossary_id
+        LEFT JOIN glossaries g ON g.id = l.glossary_id
         WHERE l.project_id = ?
         ORDER BY l.priority, l.glossary_id
         "#,

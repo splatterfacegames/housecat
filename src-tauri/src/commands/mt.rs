@@ -460,6 +460,13 @@ mod tests {
         let mut entry = GlossaryEntry::new(glossary_id, "cat".to_owned(), "chat".to_owned());
         entry.source_synonyms = vec!["feline".to_owned()];
         repo.add_entry(&entry).expect("entry");
+        // `project_glossary_links` is the authority; the fixture writes the
+        // `settings.glossary_ids` mirror the way a pre-L05-04 project does, so
+        // the real one-shot adoption step is what turns it into links.
+        housecat_core::db::migrations::adopt_settings_glossary_links(
+            &db.get().expect("connection"),
+        )
+        .expect("adopt glossary links");
         (db, project_id)
     }
 

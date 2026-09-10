@@ -3850,6 +3850,14 @@ mod tests {
                 "cat".to_owned(),
             ))
             .expect("glossary entry");
+        // `project_glossary_links` is the authority for a project's
+        // glossaries; this fixture writes the `settings.glossary_ids` mirror
+        // the way a pre-L05-04 project does, and adoption is what a real open
+        // makes of it.
+        housecat_core::db::migrations::adopt_settings_glossary_links(
+            &mcp.rt.db.get().expect("connection"),
+        )
+        .expect("adopt glossary links");
 
         let params = json!({"segment_id": segment.id.to_string()})
             .as_object()
@@ -3922,6 +3930,14 @@ mod tests {
             entry.source_synonyms = vec![synonym.to_owned()];
         }
         repo.add_entry(&entry).expect("entry");
+        // `project_glossary_links` is the authority for a project's
+        // glossaries; this fixture writes the `settings.glossary_ids` mirror
+        // the way a pre-L05-04 project does, and adoption is what a real open
+        // makes of it.
+        housecat_core::db::migrations::adopt_settings_glossary_links(
+            &mcp.rt.db.get().expect("connection"),
+        )
+        .expect("adopt glossary links");
         (mcp, project_id)
     }
 

@@ -70,7 +70,13 @@ pub struct GlossarySelection {
     pub source_locale: String,
     /// Canonical ICU locale, as produced by [`canonical_locale`].
     pub target_locale: String,
-    /// Selected glossary IDs, deduplicated and sorted.
+    /// The project's glossaries, in `project_glossary_links` priority order:
+    /// lower priority first.
+    ///
+    /// Priority is **precedence, not membership**. Every linked glossary is
+    /// loaded and every approved term in all of them is recognized. What the
+    /// order decides is which entry the product *presents* when two
+    /// glossaries define the same source term — see [`project_recognition`].
     pub glossary_ids: Vec<Uuid>,
 }
 
@@ -80,6 +86,9 @@ pub struct ProjectTerminology {
     pub source_locale: String,
     pub target_locale: String,
     pub snapshot: GlossarySnapshot,
+    /// The project's glossaries in link priority order, kept so recognition
+    /// can order its entries by precedence.
+    pub glossary_priority: Vec<Uuid>,
 }
 
 /// Recognition for one segment, plus the entries the source hits activated.
@@ -188,7 +197,13 @@ pub fn load_selection(
     let source_locale = stored_column::<String>(row, "source_lang", "project")?;
     let target_locale = stored_column::<String>(row, "target_lang", "project")?;
     let settings = stored_column::<String>(row, "settings", "project settings")?;
-    let glossary_ids = selected_glossary_ids(&settings)?;
+    // The settings blob is *validated*, not read: `settings.glossary_ids` is
+    // now a derived mirror of `project_glossary_links`, written only by
+    // `services::project_resources`. A mirror that is not an array of distinct
+    // UUIDs is corrupt stored data and has always stopped a QA run, so it
+    // still does — but the selection itself comes from the links.
+    let _mirror = selected_glossary_ids(&settings)?;
+    let glossary_ids = linked_glossary_ids(conn, &id)?;
     Ok(GlossarySelection {
         project_id: id,
         source_locale: canonical_locale("project source locale", &source_locale)?,
@@ -197,8 +212,28 @@ pub fn load_selection(
     })
 }
 
-/// Parse `glossary_ids` out of a stored project settings blob, rejecting
-/// duplicates. Sorted so the snapshot identity is stable.
+/// The project's glossaries, from `project_glossary_links`, in priority
+/// order.
+///
+/// **This is the one resolver every terminology reader uses**, through
+/// `services::project_resources::project_glossary_ids`. It is a thin wrapper
+/// only to map the database error into this module's error type.
+pub fn linked_glossary_ids(
+    conn: &Connection,
+    project_id: &Uuid,
+) -> Result<Vec<Uuid>, TerminologyServiceError> {
+    crate::services::project_resources::project_glossary_ids(conn, project_id)
+        .map_err(TerminologyServiceError::Database)
+}
+
+/// Validate the `glossary_ids` mirror in a stored project settings blob,
+/// rejecting duplicates. Sorted, because the value is only ever compared as a
+/// set.
+///
+/// This is **not** how a project's glossaries are resolved any more —
+/// [`linked_glossary_ids`] is. It survives because a malformed mirror is
+/// corrupt stored data, and refusing to run QA over a corrupt settings blob is
+/// behaviour the product has always had.
 pub fn selected_glossary_ids(settings: &str) -> Result<Vec<Uuid>, TerminologyServiceError> {
     let value: serde_json::Value = serde_json::from_str(settings)
         .map_err(|error| corrupt("project settings", error.to_string()))?;
@@ -313,6 +348,7 @@ pub fn build_terminology(
         source_locale: selection.source_locale.clone(),
         target_locale: selection.target_locale.clone(),
         snapshot,
+        glossary_priority: selection.glossary_ids.clone(),
     })
 }
 
@@ -337,13 +373,29 @@ fn project_recognition(
         .iter()
         .map(|hit| hit.entry_id)
         .collect();
-    let entries = terminology
+    // **The precedence rule.** When two of a project's glossaries define the
+    // same source term, both entries are recognized — neither is dropped, and
+    // QA still checks both — but the one from the glossary with the lower
+    // `project_glossary_links.priority` is presented first. That is what the
+    // caller shows the translator, and what
+    // `glossary_hints_for_source` hands the MT provider, so a project can say
+    // "this client's glossary overrides the house one" by ordering its links.
+    // Within one glossary the order is the entry id, as it has always been.
+    let rank = |glossary_id: &Uuid| {
+        terminology
+            .glossary_priority
+            .iter()
+            .position(|id| id == glossary_id)
+            .unwrap_or(usize::MAX)
+    };
+    let mut entries: Vec<GlossaryEntry> = terminology
         .snapshot
         .entries()
         .iter()
         .filter(|entry| active.contains(&entry.id))
         .cloned()
         .collect();
+    entries.sort_by_key(|entry| (rank(&entry.glossary_id), entry.id));
     SegmentTerminology {
         snapshot_id: recognition.snapshot_id,
         comparison_profile_id: recognition.comparison_profile_id,
@@ -382,12 +434,18 @@ fn snapshot_identity(
     selection: &GlossarySelection,
     entries: &[GlossaryEntry],
 ) -> Result<String, TerminologyServiceError> {
+    // Sorted, not in priority order: the snapshot identifies *what* QA checks,
+    // and reordering the links changes which entry is presented first, not
+    // which terms exist. Hashing the priority order would invalidate a
+    // perfectly good snapshot every time somebody reordered a list.
+    let mut glossary_ids = selection.glossary_ids.clone();
+    glossary_ids.sort_unstable();
     let identity = SnapshotIdentity {
         version: SNAPSHOT_ID_VERSION,
         project_id: selection.project_id,
         source_locale: &selection.source_locale,
         target_locale: &selection.target_locale,
-        glossary_ids: &selection.glossary_ids,
+        glossary_ids: &glossary_ids,
         entries: entries
             .iter()
             .map(|entry| SnapshotIdentityEntry {

@@ -57,6 +57,11 @@ fn fixture(source_locale: &str, target_locale: &str, term: &str, synonym: &str) 
     GlossaryRepository::new(&db)
         .add_entry(&entry)
         .expect("add entry");
+    // `project_glossary_links` is the authority for a project's glossaries;
+    // this fixture writes the `settings.glossary_ids` mirror the way a
+    // pre-L05-04 project does, and adoption is what a real open makes of it.
+    housecat_core::db::migrations::adopt_settings_glossary_links(&db.get().expect("connection"))
+        .expect("adopt glossary links");
     db
 }
 
@@ -227,7 +232,7 @@ mod links {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].glossary_id, a);
         assert_eq!(listed[0].priority, 5);
-        assert_eq!(listed[0].name, "A");
+        assert_eq!(listed[0].name.as_deref(), Some("A"));
     }
 
     #[test]

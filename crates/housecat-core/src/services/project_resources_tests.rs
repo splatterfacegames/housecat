@@ -408,7 +408,11 @@ fn linking_a_glossary_without_a_priority_appends() {
         glossary_rows(&fx),
         vec![(first.to_string(), 0), (second.to_string(), 1)]
     );
-    assert_eq!(links[0].name, "First", "the link carries the glossary name");
+    assert_eq!(
+        links[0].name.as_deref(),
+        Some("First"),
+        "the link carries the glossary name"
+    );
 }
 
 #[test]
