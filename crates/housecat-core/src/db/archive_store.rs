@@ -1572,6 +1572,36 @@ impl<'a> PreservedDocumentRepository<'a> {
         )?)
     }
 
+    /// Demote a file's current epoch to historical.
+    ///
+    /// The one writer of that transition. A file may hold at most one current
+    /// epoch, so registering a replacement means the previous one has to be
+    /// retired first; doing it by hand elsewhere is how two currents, or a
+    /// silently overwritten manifest, get created.
+    pub fn retire_current(
+        &self,
+        lease: &AssetCatalogLease<'_>,
+        file_id: Uuid,
+        project_id: Uuid,
+    ) -> ArchiveStoreResult<Option<PreservedDocumentRow>> {
+        require_uuid(file_id, "file_id")?;
+        require_uuid(project_id, "project_id")?;
+        if project_id != lease.owner_project_id() {
+            return Err(validation("the lease is held for a different project"));
+        }
+        let Some(current) = self.current_for_file(file_id)? else {
+            return Ok(None);
+        };
+        if current.project_id != project_id {
+            return Err(validation("the current epoch belongs to another project"));
+        }
+        lease.connection().execute(
+            "UPDATE preserved_documents SET role = 'historical' WHERE record_id = ?",
+            [current.record_id.to_string()],
+        )?;
+        Ok(Some(PreservedDocumentRow { role: AssetRole::Historical, ..current }))
+    }
+
     pub fn insert(&self, lease: &AssetCatalogLease<'_>, record: &PreservedDocumentRow) -> ArchiveStoreResult<()> {
         require_uuid(record.record_id, "record_id")?;
         require_uuid(record.file_id, "file_id")?;

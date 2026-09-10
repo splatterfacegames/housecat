@@ -308,10 +308,8 @@ impl<'a> AssetProducers<'a> {
             }
             let retained_draft_keys = match owner.table {
                 OwnerTable::ProjectFiles => {
-                    tx.execute(
-                        "UPDATE preserved_documents SET role = 'historical' WHERE file_id = ? AND project_id = ? AND role = 'current'",
-                        rusqlite::params![owner.id.to_string(), ctx.project_id.to_string()],
-                    )?;
+                    PreservedDocumentRepository::new(tx)
+                        .retire_current(&ctx.lease, owner.id, ctx.project_id)?;
                     DraftContextRepository::new(tx)
                         .list_for_file(ctx.project_id, owner.id)?
                         .into_iter()
@@ -406,6 +404,27 @@ impl<'a> AssetProducers<'a> {
 /// recorded in `staged` for the caller to discard if it does not commit.
 /// `AssetProducers::register_preserved_original` is this in its own
 /// transaction.
+/// Retire a file's current preserved epoch inside the caller's transaction.
+///
+/// Registering a replacement epoch requires the previous one to be historical
+/// first — a file may hold only one current. Conversion and reimport go
+/// through here so the transition is recorded once, in one place, under the
+/// catalog lease, instead of each caller flipping `role` for itself.
+pub fn retire_current_epoch_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    file_id: Uuid,
+    project_id: Uuid,
+) -> ArchiveStoreResult<Option<PreservedDocumentRow>> {
+    if tx.is_autocommit() {
+        return Err(validation(
+            "a preserved epoch is retired inside the producer's transaction",
+        ));
+    }
+    let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+    PreservedDocumentRepository::new(tx).retire_current(&lease, file_id, project_id)
+}
+
 pub fn register_preserved_original_in_tx(
     tx: &Connection,
     store: &AssetStore,
