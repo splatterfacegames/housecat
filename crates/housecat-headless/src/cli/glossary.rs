@@ -1,7 +1,8 @@
 use clap::{Args, Subcommand};
 use uuid::Uuid;
-use housecat_core::db::GlossaryRepository;
+use housecat_core::db::{Database, GlossaryRepository};
 use housecat_core::models::{Glossary, GlossaryEntry, LanguageCode};
+use housecat_core::services::terminology::{self, SegmentTerminology};
 
 use super::Runtime;
 
@@ -32,12 +33,15 @@ enum GlossaryCommand {
     Delete { id: String },
     /// List entries in a glossary
     Entries { glossary_id: String },
-    /// Find matching terms in text
+    /// Recognize the project's approved terminology in a text
     Match {
-        /// Text to search for glossary terms
+        /// Project UUID; its selected glossaries and locale pair are used
+        project_id: String,
+        /// Source text to recognize terms in
         text: String,
-        /// Comma-separated glossary IDs
-        glossary_ids: String,
+        /// Optional target text, for preferred/admitted/forbidden target hits
+        #[arg(long)]
+        target: Option<String>,
     },
     /// Add an entry to a glossary
     AddEntry {
@@ -47,6 +51,18 @@ enum GlossaryCommand {
     },
     /// Delete a glossary entry
     DeleteEntry { id: String },
+}
+
+/// The CLI reaches recognition through `services::terminology` and nothing
+/// else, so `glossary match` cannot answer differently from the editor or QA.
+pub fn recognize_terms(
+    db: &Database,
+    project_id: &Uuid,
+    text: &str,
+    target: Option<&str>,
+) -> anyhow::Result<SegmentTerminology> {
+    terminology::recognize_project_text(db, project_id, text, target)
+        .map_err(|error| anyhow::anyhow!("{}", error))
 }
 
 impl GlossaryArgs {
@@ -84,13 +100,11 @@ impl GlossaryArgs {
                 let entries = repo.list_entries(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&entries)?);
             }
-            GlossaryCommand::Match { text, glossary_ids } => {
-                let uuids: Vec<Uuid> = glossary_ids.split(',')
-                    .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                    .collect();
-                let entries = repo.find_matching_entries(&uuids, text)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", serde_json::to_string_pretty(&entries)?);
+            GlossaryCommand::Match { project_id, text, target } => {
+                let project_id = Uuid::parse_str(project_id)?;
+                let recognized =
+                    recognize_terms(&rt.db, &project_id, text, target.as_deref())?;
+                println!("{}", serde_json::to_string_pretty(&recognized)?);
             }
             GlossaryCommand::AddEntry { glossary_id, source_term, target_term } => {
                 let g_uuid = Uuid::parse_str(glossary_id)?;

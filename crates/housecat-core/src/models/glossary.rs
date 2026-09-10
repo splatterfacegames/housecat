@@ -121,79 +121,6 @@ impl GlossaryEntry {
         }
     }
 
-    /// Check if a text contains this term
-    pub fn matches_in(&self, text: &str) -> Option<TermMatch> {
-        let search_text = if self.case_sensitive {
-            text.to_string()
-        } else {
-            text.to_lowercase()
-        };
-        
-        let search_term = if self.case_sensitive {
-            self.source_term.clone()
-        } else {
-            self.source_term.to_lowercase()
-        };
-
-        if self.exact_match {
-            if let Some(pos) = find_unicode_bounded_match(&search_text, &search_term) {
-                return Some(TermMatch {
-                    entry_id: self.id,
-                    source_term: self.source_term.clone(),
-                    target_term: self.target_term.clone(),
-                    start: pos,
-                    end: pos + search_term.len(),
-                    is_forbidden: false,
-                });
-            }
-        } else {
-            // Simple substring matching
-            if let Some(pos) = search_text.find(&search_term) {
-                return Some(TermMatch {
-                    entry_id: self.id,
-                    source_term: self.source_term.clone(),
-                    target_term: self.target_term.clone(),
-                    start: pos,
-                    end: pos + search_term.len(),
-                    is_forbidden: false,
-                });
-            }
-        }
-
-        None
-    }
-
-    /// Check if target uses a forbidden term
-    pub fn check_forbidden(&self, target_text: &str) -> Option<TermMatch> {
-        let search_text = target_text.to_lowercase();
-        
-        for forbidden in &self.forbidden_terms {
-            let forbidden_lower = forbidden.to_lowercase();
-            if let Some(pos) = search_text.find(&forbidden_lower) {
-                return Some(TermMatch {
-                    entry_id: self.id,
-                    source_term: self.source_term.clone(),
-                    target_term: forbidden.clone(),
-                    start: pos,
-                    end: pos + forbidden.len(),
-                    is_forbidden: true,
-                });
-            }
-        }
-
-        None
-    }
-}
-
-fn find_unicode_bounded_match(text: &str, term: &str) -> Option<usize> {
-    if term.is_empty() { return None; }
-    text.match_indices(term).find_map(|(start, _)| {
-        let before = text[..start].chars().next_back();
-        let end = start + term.len();
-        let after = text[end..].chars().next();
-        let is_word = |ch: Option<char>| ch.is_some_and(|value| value.is_alphanumeric() || value == '_');
-        (!is_word(before) && !is_word(after)).then_some(start)
-    })
 }
 
 /// Part of speech
@@ -270,7 +197,14 @@ pub enum TermStatus {
 }
 
 
-/// Result of term matching
+/// Result of term matching.
+///
+/// An inert data shape. The matcher that used to build it lived in this module,
+/// searched only `source_term`, ignored synonyms and disagreed with
+/// `core::terminology` — the accepted recognizer. L05-03 deleted it along with
+/// `check_forbidden` and `GlossaryRepository::find_matching_entries`. Nothing may
+/// reintroduce matching logic here: recognition is
+/// `services::terminology::recognize_project_text`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TermMatch {
     /// Entry ID
@@ -305,59 +239,4 @@ pub struct TermInconsistency {
     pub expected_target: String,
     pub actual_target: String,
     pub entry_id: Uuid,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_term_matching() {
-        let entry = GlossaryEntry::new(
-            Uuid::new_v4(),
-            "cloud computing".to_string(),
-            "クラウドコンピューティング".to_string(),
-        );
-
-        let result = entry.matches_in("This is about cloud computing services.");
-        assert!(result.is_some());
-        
-        let m = result.unwrap();
-        assert_eq!(m.source_term, "cloud computing");
-    }
-
-    #[test]
-    fn test_case_insensitive_matching() {
-        let entry = GlossaryEntry::new(
-            Uuid::new_v4(),
-            "API".to_string(),
-            "API".to_string(),
-        );
-
-        let result = entry.matches_in("The api is documented here.");
-        assert!(result.is_some());
-    }
-
-    #[test]
-    fn exact_matching_uses_unicode_boundaries() {
-        let mut entry = GlossaryEntry::new(Uuid::new_v4(), "猫".to_string(), "cat".to_string());
-        entry.exact_match = true;
-        assert!(entry.matches_in("猫").is_some());
-        assert!(entry.matches_in("黒猫").is_none());
-        assert!(entry.matches_in("猫です").is_none());
-    }
-
-    #[test]
-    fn test_forbidden_term_check() {
-        let mut entry = GlossaryEntry::new(
-            Uuid::new_v4(),
-            "server".to_string(),
-            "サーバー".to_string(),
-        );
-        entry.forbidden_terms = vec!["サーバ".to_string()]; // Without prolonged sound mark
-
-        let result = entry.check_forbidden("これはサーバです");
-        assert!(result.is_some());
-        assert!(result.unwrap().is_forbidden);
-    }
 }
