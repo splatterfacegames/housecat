@@ -575,6 +575,11 @@ impl BilingualParser for XliffParser {
             if let Some(ref ctx) = seg.context {
                 tu_start.push_attribute(("resname", ctx.as_str()));
             }
+            // `maxwidth` is read at import and was never written back, so a
+            // length limit the client set survived exactly one direction.
+            if let Some(max_width) = seg.max_length {
+                tu_start.push_attribute(("maxwidth", max_width.to_string().as_str()));
+            }
             writer.write_event(Event::Start(tu_start))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
 
@@ -588,19 +593,25 @@ impl BilingualParser for XliffParser {
             writer.write_event(Event::End(BytesEnd::new("source")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
 
-            // Target
-            let mut target_start = BytesStart::new("target");
-            if let Some(ref state) = seg.state {
-                target_start.push_attribute(("state", state.as_str()));
+            // Target. An *absent* target is written as no element at all:
+            // emitting `<target></target>` puts an empty translation into the
+            // client's document where the source file had none. A target the
+            // translator deliberately left empty (`("", true)`) still writes
+            // the element, as does one carrying a client state.
+            if seg.target_present || !seg.target.is_empty() || seg.state.is_some() {
+                let mut target_start = BytesStart::new("target");
+                if let Some(ref state) = seg.state {
+                    target_start.push_attribute(("state", state.as_str()));
+                }
+                writer.write_event(Event::Start(target_start))
+                    .map_err(|e| ParserError::Xml(e.to_string()))?;
+                writer.write_event(Event::Text(BytesText::from_escaped(
+                    serialize_inline_fragment(&seg.target),
+                )))
+                    .map_err(|e| ParserError::Xml(e.to_string()))?;
+                writer.write_event(Event::End(BytesEnd::new("target")))
+                    .map_err(|e| ParserError::Xml(e.to_string()))?;
             }
-            writer.write_event(Event::Start(target_start))
-                .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::Text(BytesText::from_escaped(
-                serialize_inline_fragment(&seg.target),
-            )))
-                .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::End(BytesEnd::new("target")))
-                .map_err(|e| ParserError::Xml(e.to_string()))?;
 
             // Notes
             for note in &seg.notes {
@@ -893,6 +904,171 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr),
             );
         }
+    }
+
+    /// Item 5: the unit-level metadata the reader collects must come back
+    /// out. `maxwidth` was read at `trans-unit` and never written, so a
+    /// client's length limit survived import and died at export.
+    #[test]
+    fn resname_maxwidth_state_and_notes_survive_a_round_trip() {
+        let input = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="ja" datatype="plaintext" original="ui.resx">
+    <body>
+      <trans-unit id="tu-1" resname="button.save" maxwidth="24">
+        <source>Save</source>
+        <target state="needs-review-translation">保存</target>
+        <note>Fits the button.</note>
+        <note>Second note.</note>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>"#;
+        let parser = XliffParser::new();
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let segment = &parsed.segments[0];
+        assert_eq!(segment.context.as_deref(), Some("button.save"));
+        assert_eq!(segment.max_length, Some(24));
+        assert_eq!(segment.state.as_deref(), Some("needs-review-translation"));
+        assert_eq!(segment.notes.len(), 2);
+
+        let written = write_to_string(&parsed);
+        assert!(written.contains(r#"resname="button.save""#), "{written}");
+        assert!(written.contains(r#"maxwidth="24""#), "{written}");
+        assert!(written.contains(r#"state="needs-review-translation""#), "{written}");
+
+        let again = parser.parse_bytes(written.as_bytes()).unwrap();
+        let round_tripped = &again.segments[0];
+        assert_eq!(round_tripped.context, segment.context);
+        assert_eq!(round_tripped.max_length, segment.max_length);
+        assert_eq!(round_tripped.state, segment.state);
+        assert_eq!(round_tripped.notes, segment.notes);
+    }
+
+    /// Item 5: the presence populations through XLIFF, and the finding.
+    ///
+    /// **Reported, not fixed:** the reader cannot distinguish `<target/>` and
+    /// `<target></target>` from a missing `<target>`. All three lift to
+    /// absent, deliberately (`presence_tests::
+    /// xliff_empty_target_element_lifts_absent_and_state_stays_metadata`
+    /// pins that), so a target the translator deliberately left empty —
+    /// `("", true)` — reimports as `("", false)`. Changing the lift is a
+    /// contract question for the presence work, not this packet's.
+    ///
+    /// What is fixed here is the export direction: an absent target no longer
+    /// becomes an empty `<target>` element in the client's document.
+    #[test]
+    fn presence_populations_through_xliff() {
+        let segment = |id: &str, target: &str, present: bool, state: Option<&str>| ParsedSegment {
+            id: Some(id.into()),
+            source: "S".into(),
+            target: target.into(),
+            target_present: present,
+            state: state.map(str::to_string),
+            notes: Vec::new(),
+            context: None,
+            max_length: None,
+            speaker: None,
+            properties: std::collections::HashMap::new(),
+        };
+        let file = ParsedFile {
+            segments: vec![
+                segment("absent", "", false, None),
+                segment("absent-with-state", "", false, Some("new")),
+                segment("present-empty", "", true, None),
+                segment("present-text", "T", true, Some("translated")),
+            ],
+            source_lang: Some("en".into()),
+            target_lang: Some("ja".into()),
+            format: FileFormat::Xliff,
+            metadata: FileMetadata::default(),
+        };
+        let written = write_to_string(&file);
+        assert!(
+            written.contains(r#"<trans-unit id="absent">"#)
+                && !written.contains("<target></target>\n        <note"),
+            "{written}",
+        );
+        // Absent: no target element at all.
+        let absent_unit = written
+            .split(r#"<trans-unit id="absent">"#)
+            .nth(1)
+            .unwrap()
+            .split("</trans-unit>")
+            .next()
+            .unwrap();
+        assert!(!absent_unit.contains("<target"), "absent wrote a target: {absent_unit}");
+        // Absent but carrying a client state: the state is not thrown away.
+        assert!(written.contains(r#"<target state="new"></target>"#), "{written}");
+        // Present-empty: the element is there.
+        let present_empty = written
+            .split(r#"<trans-unit id="present-empty">"#)
+            .nth(1)
+            .unwrap();
+        assert!(present_empty.contains("<target></target>"), "{written}");
+
+        let reread = XliffParser::new().parse_bytes(written.as_bytes()).unwrap();
+        let pairs: Vec<(&str, bool)> = reread
+            .segments
+            .iter()
+            .map(|s| (s.target.as_str(), s.target_present))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![("", false), ("", false), ("", false), ("T", true)],
+            "FINDING: a deliberately-empty target reimports as absent — the \
+             XLIFF lift cannot tell `<target></target>` from a missing one",
+        );
+    }
+
+    /// Item 1, at the level a file actually travels: the pair a document
+    /// declares is persisted as a file-level property, which is what the
+    /// import adapters store and the database projection restores.
+    #[test]
+    fn the_declared_language_pair_is_persisted_for_the_projection() {
+        let parsed = XliffParser::new()
+            .parse_bytes(XLIFF_12_SAMPLE.as_bytes())
+            .unwrap();
+        assert_eq!(
+            parsed.metadata.properties.get(SOURCE_LANGUAGE_KEY).map(String::as_str),
+            Some("en"),
+        );
+        assert_eq!(
+            parsed.metadata.properties.get(TARGET_LANGUAGE_KEY).map(String::as_str),
+            Some("ja"),
+        );
+        let projected = crate::parser::parsed_file_with_preserved_metadata(
+            parsed.segments.clone(),
+            FileFormat::Xliff,
+            "sample.xlf",
+            &parsed.metadata.properties,
+        )
+        .unwrap();
+        assert_eq!(projected.source_lang.as_deref(), Some("en"));
+        assert_eq!(projected.target_lang.as_deref(), Some("ja"));
+    }
+
+    /// The project fallback covers what the file could not declare, and
+    /// leaves SDLXLIFF alone — its writer refuses a pair that differs from
+    /// the document it scanned.
+    #[test]
+    fn the_project_fallback_fills_only_the_gap_and_skips_sdlxliff() {
+        use crate::parser::apply_project_language_fallback;
+        let mut file = ParsedFile {
+            segments: Vec::new(),
+            source_lang: None,
+            target_lang: Some("ja".into()),
+            format: FileFormat::Xliff,
+            metadata: FileMetadata::default(),
+        };
+        apply_project_language_fallback(&mut file, "en-GB", "de-DE");
+        assert_eq!(file.source_lang.as_deref(), Some("en-GB"));
+        assert_eq!(file.target_lang.as_deref(), Some("ja"), "the file's own pair wins");
+
+        let mut sdl = ParsedFile { format: FileFormat::SdlXliff, source_lang: None, ..file.clone() };
+        sdl.target_lang = None;
+        apply_project_language_fallback(&mut sdl, "en-GB", "de-DE");
+        assert_eq!((sdl.source_lang, sdl.target_lang), (None, None));
     }
 
     #[test]
