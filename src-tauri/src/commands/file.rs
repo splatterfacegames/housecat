@@ -890,6 +890,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "file_reconcile_tests.rs"]
+mod reconcile_tests;
+
+#[cfg(test)]
 mod docx_import_tests {
     //! Packet L00-02, item 2: the desktop import routes `.docx` to the
     //! preserved service and reimport of a DOCX is refused by name.
