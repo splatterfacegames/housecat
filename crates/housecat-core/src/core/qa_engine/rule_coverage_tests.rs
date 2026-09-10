@@ -1,8 +1,10 @@
-//! One positive and one negative fixture for every QA rule, and a generic
-//! assertion that no emitted span can fail to slice its own string.
+//! One positive and one negative fixture for every QA rule, a generic
+//! assertion that no emitted span can fail to slice its own string, and an RTL
+//! fixture set.
 //!
-//! Fifteen of the twenty-six rules had no test at all. Where writing the
-//! negative fixture exposed a defect, the case
+//! Fifteen of the twenty-six rules had no test at all, and neither RTL nor any
+//! bidi content was seeded anywhere despite the lane's match gate naming RTL
+//! explicitly. Where writing the negative fixture exposed a defect, the case
 //! asserts **today's** behaviour and says in its own comment that today's
 //! behaviour is wrong; those are reported, not silently fixed, because they are
 //! outside items 1-6 of this packet.
@@ -294,4 +296,195 @@ fn the_default_profile_still_has_every_category_covered() {
     assert!(categories.contains(&QaCategory::Completeness));
     assert!(categories.contains(&QaCategory::Tags));
     assert!(categories.contains(&QaCategory::Formatting));
+}
+
+// ============================================================
+// RTL fixture set
+// ============================================================
+
+/// An RTL case, with the verdict on the finding it produces.
+struct RtlCase {
+    rule: &'static str,
+    source: &'static str,
+    target: &'static str,
+    /// What the rule does today.
+    reports: bool,
+    /// Whether that is the right answer.
+    verdict: Verdict,
+    note: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Verdict {
+    /// The finding (or its absence) is correct.
+    Correct,
+    /// The rule reports something that is not a defect in the translation.
+    FalsePositive,
+    /// The rule stays silent about something that is a defect.
+    FalseNegative,
+}
+
+const ARABIC: &str = "مرحبا";
+const HEBREW: &str = "שלום";
+
+const RTL_CASES: &[RtlCase] = &[
+    RtlCase {
+        rule: "missing_tags",
+        source: "<b>Hello</b>",
+        target: "<b>مرحبا</b>",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "tags survive an RTL target unchanged",
+    },
+    RtlCase {
+        rule: "tag_order",
+        source: "<b>a</b><i>b</i>",
+        target: "<i>ب</i><b>أ</b>",
+        reports: true,
+        verdict: Verdict::Correct,
+        note: "bidi reordering is a rendering property; the stored logical \
+               order really did change, so reporting it is right",
+    },
+    RtlCase {
+        rule: "placeholder_mismatch",
+        source: "Hello {name}",
+        target: "{name} مرحبا",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "an RTL target legitimately moves a placeholder; the rule \
+               compares sorted sets, so it does not care",
+    },
+    RtlCase {
+        rule: "printf_placeholders",
+        source: "%1$s and %2$s",
+        target: "%2$s و %1$s",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "positional printf arguments swap in RTL and must not be flagged",
+    },
+    RtlCase {
+        rule: "number_mismatch",
+        source: "5 items",
+        target: "٥ عناصر",
+        reports: true,
+        verdict: Verdict::FalsePositive,
+        note: "DEFECT: Arabic-Indic ٥ is the digit five. The number pattern \
+               matches it (regex `\\d` is Unicode-aware) but normalisation \
+               compares code points, so every Arabic target using native \
+               digits is reported as dropping its numbers",
+    },
+    RtlCase {
+        rule: "number_mismatch",
+        source: "1,000 units",
+        target: "1,000 יחידות",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "Western digits in a Hebrew target compare cleanly",
+    },
+    RtlCase {
+        rule: "suspicious_characters",
+        source: "Hello",
+        target: "\u{202B}שלום\u{202C}",
+        reports: true,
+        verdict: Verdict::FalsePositive,
+        note: "DEFECT: RTL embedding and pop-directional-formatting are how a \
+               bidi target controls its own rendering. Flagging them tells \
+               every RTL translator their correct text is suspicious",
+    },
+    RtlCase {
+        rule: "suspicious_characters",
+        source: "Hello",
+        target: "\u{200F}שלום",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "U+200F RIGHT-TO-LEFT MARK is absent from the suspicious list \
+               entirely, which is the right answer here — but note the list \
+               is inconsistent: it flags the embeddings and not the marks",
+    },
+    RtlCase {
+        rule: "capitalization",
+        source: "Hello world",
+        target: "مرحبا بالعالم",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "Arabic is caseless and cannot mismatch",
+    },
+    RtlCase {
+        rule: "ending_punctuation",
+        source: "Really?",
+        target: "حقا؟",
+        reports: true,
+        verdict: Verdict::FalsePositive,
+        note: "DEFECT: U+061F ARABIC QUESTION MARK is a sentence terminator. \
+               `is_sentence_end` knows ASCII and CJK terminators only, so a \
+               correctly punctuated Arabic target is reported as mismatched",
+    },
+    RtlCase {
+        rule: "ending_punctuation",
+        source: "Hello.",
+        target: "שלום.",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "Hebrew uses the ASCII full stop",
+    },
+    RtlCase {
+        rule: "double_spaces",
+        source: "Hello world",
+        target: "مرحبا  بالعالم",
+        reports: true,
+        verdict: Verdict::Correct,
+        note: "a double space is a double space in any direction",
+    },
+    RtlCase {
+        rule: "url_preservation",
+        source: "See https://example.com",
+        target: "انظر https://example.com",
+        reports: false,
+        verdict: Verdict::Correct,
+        note: "a URL embedded in an RTL run is still the same URL",
+    },
+];
+
+#[test]
+fn rtl_fixture_set_records_what_each_rule_does() {
+    assert!(ARABIC.chars().count() == 5 && HEBREW.chars().count() == 4);
+    for rtl in RTL_CASES {
+        let case = Case {
+            rule: rtl.rule,
+            source: rtl.source,
+            target: rtl.target,
+            expect: rtl.reports,
+            present: true,
+            note: rtl.note,
+        };
+        // `ar`/`he` are both dot-decimal locales, so the number cases are
+        // decided by digits, not by separator convention.
+        run(&case, Some(("en", "ar")));
+    }
+}
+
+/// The false positives are a report, not a fix in this slice. This test exists
+/// so that fixing one of them fails loudly here and the report is updated with
+/// it rather than quietly going stale.
+#[test]
+fn rtl_false_positives_are_the_ones_named_in_the_report() {
+    let flagged: Vec<&str> = RTL_CASES
+        .iter()
+        .filter(|rtl| rtl.verdict == Verdict::FalsePositive)
+        .map(|rtl| rtl.rule)
+        .collect();
+    assert_eq!(
+        flagged,
+        vec![
+            "number_mismatch",
+            "suspicious_characters",
+            "ending_punctuation"
+        ]
+    );
+    assert!(
+        !RTL_CASES
+            .iter()
+            .any(|rtl| rtl.verdict == Verdict::FalseNegative),
+        "a false negative was recorded but not listed in the report"
+    );
 }
