@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 use crate::db::TmRepository;
 use crate::models::{LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit};
+use housecat_core::db::tm_repo::ProjectTmLink;
+use housecat_core::services::project_resources;
 use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
 
 use super::AppState;
@@ -185,6 +187,106 @@ pub async fn concordance_search(
         },
     )
     .map_err(|e| e.to_string())
+}
+
+// ============================================================
+// Which memories a project has (L04-06 item 2)
+// ============================================================
+
+/// List a project's memories, in priority order, with `read_only`.
+///
+/// `project_tm_links` is the authority; `ProjectSettings.tm_ids` is a mirror
+/// the same service rewrites. The CLI's `tm links` and the MCP
+/// `project_tm_links` tool call exactly this.
+#[tauri::command]
+pub async fn list_project_tm_links(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<ProjectTmLink>, String> {
+    list_project_tm_links_inner(&state.db, &project_id)
+}
+
+/// Link a memory to a project. Returns the project's links afterwards.
+#[tauri::command]
+pub async fn link_project_tm(
+    state: State<'_, AppState>,
+    project_id: String,
+    tm_id: String,
+    priority: Option<i32>,
+    read_only: Option<bool>,
+) -> Result<Vec<ProjectTmLink>, String> {
+    link_project_tm_inner(&state.db, &project_id, &tm_id, priority, read_only)
+}
+
+/// Unlink a memory from a project. Returns the project's links afterwards.
+#[tauri::command]
+pub async fn unlink_project_tm(
+    state: State<'_, AppState>,
+    project_id: String,
+    tm_id: String,
+) -> Result<Vec<ProjectTmLink>, String> {
+    unlink_project_tm_inner(&state.db, &project_id, &tm_id)
+}
+
+/// Change a link's priority or its read-only flag. An omitted field is left
+/// as it is.
+#[tauri::command]
+pub async fn set_project_tm_link(
+    state: State<'_, AppState>,
+    project_id: String,
+    tm_id: String,
+    priority: Option<i32>,
+    read_only: Option<bool>,
+) -> Result<Vec<ProjectTmLink>, String> {
+    set_project_tm_link_inner(&state.db, &project_id, &tm_id, priority, read_only)
+}
+
+// The command bodies, testable without a Tauri `State`. Each is a wire
+// translation and nothing more: the operation itself lives in
+// `services::project_resources`, which the CLI and MCP call identically.
+
+pub(crate) fn list_project_tm_links_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+) -> Result<Vec<ProjectTmLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    project_resources::list_tm_links(db, &project).map_err(|e| e.to_string())
+}
+
+pub(crate) fn link_project_tm_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+    tm_id: &str,
+    priority: Option<i32>,
+    read_only: Option<bool>,
+) -> Result<Vec<ProjectTmLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let tm = Uuid::parse_str(tm_id).map_err(|e| e.to_string())?;
+    project_resources::link_tm(db, &project, &tm, priority, read_only.unwrap_or(false))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn unlink_project_tm_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+    tm_id: &str,
+) -> Result<Vec<ProjectTmLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let tm = Uuid::parse_str(tm_id).map_err(|e| e.to_string())?;
+    project_resources::unlink_tm(db, &project, &tm).map_err(|e| e.to_string())
+}
+
+pub(crate) fn set_project_tm_link_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+    tm_id: &str,
+    priority: Option<i32>,
+    read_only: Option<bool>,
+) -> Result<Vec<ProjectTmLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let tm = Uuid::parse_str(tm_id).map_err(|e| e.to_string())?;
+    project_resources::set_tm_link(db, &project, &tm, priority, read_only)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -426,5 +528,121 @@ mod tests {
         };
         assert_eq!(strip(&off), strip(&on));
         assert!(!off.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    //! L04-06 item 2: link, unlink and reflag through the desktop command.
+    //!
+    //! The shared script — link A appended, link B read-only at priority 0,
+    //! move A to priority 5, unlink B — is run identically in
+    //! `crates/housecat-headless/src/cli/tm.rs` and in `mcp/server.rs`. All
+    //! three assert these same rows and this same mirror.
+
+    use super::*;
+
+    use housecat_core::db::{Database, ProjectRepository, TmRepository};
+    use housecat_core::models::{LanguageCode, Project, TmType, TranslationMemory};
+
+    fn project(db: &Database) -> Uuid {
+        let project = Project::new(
+            "Links".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            ".".into(),
+        );
+        ProjectRepository::new(db).create_project(&project).unwrap();
+        project.id
+    }
+
+    fn memory(db: &Database, name: &str) -> Uuid {
+        let mut tm = TranslationMemory::new_master(
+            name.to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        tm.tm_type = TmType::Project;
+        TmRepository::new(db).create_tm(&tm).unwrap();
+        tm.id
+    }
+
+    fn rows(db: &Database, project: &Uuid) -> Vec<(String, i32, i64)> {
+        let conn = db.get().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT tm_id, priority, read_only FROM project_tm_links
+                 WHERE project_id = ? ORDER BY priority, tm_id",
+            )
+            .unwrap();
+        let out = stmt
+            .query_map([project.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        out
+    }
+
+    fn mirror(db: &Database, project: &Uuid) -> Vec<String> {
+        let conn = db.get().unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT settings FROM projects WHERE id = ?",
+                [project.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap()["tm_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn desktop_link_unlink_and_relink_write_the_links_and_the_mirror() {
+        let db = Database::in_memory().unwrap();
+        let p = project(&db);
+        let a = memory(&db, "A");
+        let b = memory(&db, "B");
+
+        link_project_tm_inner(&db, &p.to_string(), &a.to_string(), None, None).unwrap();
+        link_project_tm_inner(&db, &p.to_string(), &b.to_string(), Some(0), Some(true)).unwrap();
+        set_project_tm_link_inner(&db, &p.to_string(), &a.to_string(), Some(5), None).unwrap();
+        unlink_project_tm_inner(&db, &p.to_string(), &b.to_string()).unwrap();
+
+        assert_eq!(rows(&db, &p), vec![(a.to_string(), 5, 0)]);
+        assert_eq!(mirror(&db, &p), vec![a.to_string()]);
+
+        let listed = list_project_tm_links_inner(&db, &p.to_string()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].tm_id, a);
+        assert_eq!(listed[0].priority, 5);
+        assert!(!listed[0].read_only);
+    }
+
+    #[test]
+    fn desktop_double_linking_and_unknown_memories_fail_by_name() {
+        let db = Database::in_memory().unwrap();
+        let p = project(&db);
+        let a = memory(&db, "A");
+        link_project_tm_inner(&db, &p.to_string(), &a.to_string(), None, None).unwrap();
+
+        let repeat =
+            link_project_tm_inner(&db, &p.to_string(), &a.to_string(), None, None).unwrap_err();
+        assert!(repeat.contains("already linked"), "{repeat}");
+
+        let ghost = link_project_tm_inner(
+            &db,
+            &p.to_string(),
+            &Uuid::new_v4().to_string(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(ghost.contains("not found"), "{ghost}");
     }
 }

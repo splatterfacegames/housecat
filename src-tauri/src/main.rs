@@ -74,6 +74,10 @@ fn main() {
             housecat_lib::commands::find_tm_matches,
             housecat_lib::commands::add_tu_to_tm,
             housecat_lib::commands::concordance_search,
+            housecat_lib::commands::list_project_tm_links,
+            housecat_lib::commands::link_project_tm,
+            housecat_lib::commands::unlink_project_tm,
+            housecat_lib::commands::set_project_tm_link,
             // Glossary commands
             housecat_lib::commands::create_glossary,
             housecat_lib::commands::get_glossary,

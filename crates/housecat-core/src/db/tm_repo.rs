@@ -577,7 +577,7 @@ pub fn find_tm_link(
 /// discarding `priority` and `read_only`, so no caller outside
 /// `confirm_to_tm_in_tx` could see the read-only flag at all. This is the
 /// adjacent read that can.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectTmLink {
     /// The linked memory.
     pub tm_id: Uuid,
