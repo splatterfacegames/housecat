@@ -624,13 +624,14 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "glossary_match",
-            "Find matching glossary terms in text",
+            "Recognize a project's approved glossary terms in text, with spans",
             schema(
                 json!({
-                    "text": p_str("Text to search"),
-                    "glossary_ids": p_str_array("Glossary UUIDs"),
+                    "text": p_str("Source text to recognize terms in"),
+                    "target": p_str("Optional target text, for target-side hits"),
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
                 }),
-                &["text", "glossary_ids"],
+                &["text"],
             ),
         ),
         Tool::new(
@@ -709,9 +710,12 @@ fn tools() -> Vec<Tool> {
                     "model": p_str("Model name (openai, openai_compatible, ollama)"),
                     "endpoint": p_str("Base URL (openai_compatible, ollama)"),
                     "formality": p_str("formal, informal, or default (DeepL only)"),
+                    "project_id": p_str(
+                        "Project UUID (or the session project). With no `glossary`, its approved terminology is recognized in `text` and sent as hints.",
+                    ),
                     "glossary": json!({
                         "type": "array",
-                        "description": "Glossary hints",
+                        "description": "Glossary hints; supplied hints win over project terminology",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1563,13 +1567,24 @@ impl HousecatMcp {
     }
 
     async fn glossary_match(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::GlossaryRepository;
         let text = req_str(params, "text")?;
-        let ids = parse_uuids(&str_list(params, "glossary_ids"))?;
-        let entries = GlossaryRepository::new(&self.rt.db)
-            .find_matching_entries(&ids, &text)
-            .map_err(internal)?;
-        Self::ok(entries)
+        let target = opt_str(params, "target");
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let db = Arc::clone(&self.rt.db);
+        // The MCP tool is a thin caller of the one recognizer, like the CLI
+        // subcommand and the desktop command.
+        let recognized = tokio::task::spawn_blocking(move || {
+            housecat_core::services::terminology::recognize_project_text(
+                &db,
+                &project_id,
+                &text,
+                target.as_deref(),
+            )
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        Self::ok(recognized)
     }
 
     // -- QA ----------------------------------------------------------------
@@ -1733,10 +1748,35 @@ impl HousecatMcp {
         let model = opt_str(params, "model");
         let endpoint = opt_str(params, "endpoint");
 
-        let glossary_hints: Vec<GlossaryHint> = match params.get("glossary") {
+        let supplied: Vec<GlossaryHint> = match params.get("glossary") {
             Some(value) => serde_json::from_value(value.clone())
                 .map_err(|e| invalid(format!("invalid `glossary`: {e}")))?,
             None => Vec::new(),
+        };
+        // Caller-supplied hints win. With none, the project's own terminology
+        // fills them in through the one recognizer, so an MT provider is told
+        // about exactly the terms QA will check. Without a project either, the
+        // request carries no hints, as before.
+        let glossary_hints = if supplied.is_empty() {
+            match self.project_id(params, &["project_id"]).await {
+                Err(_) => Vec::new(),
+                Ok(project_id) => {
+                    let db = Arc::clone(&self.rt.db);
+                    let source = text.clone();
+                    tokio::task::spawn_blocking(move || {
+                        housecat_core::services::terminology::glossary_hints_for_source(
+                            &db,
+                            &project_id,
+                            &source,
+                        )
+                    })
+                    .await
+                    .map_err(internal)?
+                    .map_err(internal)?
+                }
+            }
+        } else {
+            supplied
         };
 
         let formality = opt_str(params, "formality").map(|f| match f.as_str() {
@@ -3341,6 +3381,146 @@ mod tests {
         assert_eq!(body["issues"][0]["rule_id"], "missing_terminology");
         assert_eq!(body["issues"][0]["severity"], "error");
         assert_eq!(body["issues"][0]["suggestion"], "cat");
+    }
+
+    // -- L05-03: one recognizer, reached by every adapter -------------------
+
+    /// The shared fixture corpus. The desktop adapter runs the same strings in
+    /// `src-tauri/src/commands/glossary/glossary_tests.rs`.
+    const LATIN_CORPUS: &[&str] = &[
+        "the cat sleeps",
+        "the feline sleeps",
+        "a Feline and a CAT",
+        "concatenate",
+        "nothing to see here",
+    ];
+    const JAPANESE_CORPUS: &[&str] = &["猫です", "黒猫", "猫", "黒猫です"];
+
+    fn recognition_fixture(
+        source_locale: &str,
+        target_locale: &str,
+        term: &str,
+        synonym: Option<&str>,
+    ) -> (HousecatMcp, Uuid) {
+        use housecat_core::db::{GlossaryRepository, ProjectRepository};
+        use housecat_core::models::{Glossary, GlossaryEntry, LanguageCode, Project};
+
+        let mcp = HousecatMcp::new(Runtime::in_memory());
+        let glossary_id = Uuid::new_v4();
+        let mut project = Project::new(
+            "Adapter agreement".to_owned(),
+            LanguageCode::new(source_locale).expect("source locale"),
+            LanguageCode::new(target_locale).expect("target locale"),
+            PathBuf::from("adapter-agreement"),
+        );
+        project.settings.glossary_ids = vec![glossary_id];
+        let project_id = project.id;
+        ProjectRepository::new(&mcp.rt.db)
+            .create_project(&project)
+            .expect("project");
+
+        let mut glossary = Glossary::new(
+            "Adapter agreement".to_owned(),
+            LanguageCode::new(source_locale).expect("source locale"),
+            LanguageCode::new(target_locale).expect("target locale"),
+        );
+        glossary.id = glossary_id;
+        let repo = GlossaryRepository::new(&mcp.rt.db);
+        repo.create_glossary(&glossary).expect("glossary");
+        let mut entry =
+            GlossaryEntry::new(glossary_id, term.to_owned(), "target".to_owned());
+        if let Some(synonym) = synonym {
+            entry.source_synonyms = vec![synonym.to_owned()];
+        }
+        repo.add_entry(&entry).expect("entry");
+        (mcp, project_id)
+    }
+
+    async fn mcp_recognition(mcp: &HousecatMcp, project_id: Uuid, text: &str) -> Value {
+        let params = json!({"project_id": project_id.to_string(), "text": text})
+            .as_object()
+            .expect("object")
+            .clone();
+        let response = mcp
+            .dispatch("glossary_match", &params)
+            .await
+            .expect("glossary_match");
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        let wire = serde_json::to_value(result).expect("response JSON");
+        serde_json::from_str(wire["content"][0]["text"].as_str().expect("text")).expect("body")
+    }
+
+    /// The lane's match-gate clause: recognition fixtures agree across
+    /// adapters. Asserted on the whole result, not a summary count.
+    #[tokio::test]
+    async fn cli_mcp_and_core_recognition_agree_on_the_fixture_corpus() {
+        for (source, target, term, synonym, corpus) in [
+            ("en", "fr", "cat", Some("feline"), LATIN_CORPUS),
+            ("ja", "en", "猫", None, JAPANESE_CORPUS),
+        ] {
+            let (mcp, project_id) = recognition_fixture(source, target, term, synonym);
+            for text in corpus {
+                let core = serde_json::to_value(
+                    housecat_core::services::terminology::recognize_project_text(
+                        &mcp.rt.db, &project_id, text, None,
+                    )
+                    .expect("core recognition"),
+                )
+                .expect("core JSON");
+                let cli = serde_json::to_value(
+                    crate::cli::glossary::recognize_terms(&mcp.rt.db, &project_id, text, None)
+                        .expect("cli recognition"),
+                )
+                .expect("cli JSON");
+                let mcp_body = mcp_recognition(&mcp, project_id, text).await;
+                assert_eq!(cli, core, "CLI diverged from the service on {text:?}");
+                assert_eq!(mcp_body, core, "MCP diverged from the service on {text:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_source_synonym_activates_its_entry_through_cli_and_mcp() {
+        let (mcp, project_id) = recognition_fixture("en", "fr", "cat", Some("feline"));
+        let cli = crate::cli::glossary::recognize_terms(
+            &mcp.rt.db,
+            &project_id,
+            "the feline sleeps",
+            None,
+        )
+        .expect("cli recognition");
+        assert_eq!(cli.source_hits.len(), 1);
+        assert_eq!(cli.source_hits[0].matched_text, "feline");
+        assert_eq!(cli.entries.len(), 1);
+
+        let body = mcp_recognition(&mcp, project_id, "the feline sleeps").await;
+        assert_eq!(body["source_hits"][0]["matched_text"], "feline");
+        assert_eq!(body["source_hits"][0]["form"], json!({"synonym": {"index": 0}}));
+    }
+
+    #[tokio::test]
+    async fn japanese_token_boundaries_hold_through_cli_and_mcp() {
+        let (mcp, project_id) = recognition_fixture("ja", "en", "猫", None);
+        let inside = crate::cli::glossary::recognize_terms(&mcp.rt.db, &project_id, "猫です", None)
+            .expect("cli recognition");
+        assert_eq!(inside.source_hits.len(), 1);
+        let compound = crate::cli::glossary::recognize_terms(&mcp.rt.db, &project_id, "黒猫", None)
+            .expect("cli recognition");
+        assert!(compound.source_hits.is_empty());
+
+        assert_eq!(
+            mcp_recognition(&mcp, project_id, "猫です").await["source_hits"]
+                .as_array()
+                .expect("array")
+                .len(),
+            1
+        );
+        assert!(mcp_recognition(&mcp, project_id, "黒猫").await["source_hits"]
+            .as_array()
+            .expect("array")
+            .is_empty());
     }
 
     fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {

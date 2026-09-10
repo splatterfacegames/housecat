@@ -1,23 +1,29 @@
 //! Repository-backed QA orchestration over one immutable SQLite read snapshot.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+#[cfg(test)]
+use std::collections::HashMap;
 
-use icu_locale_core::Locale;
-use rusqlite::{params_from_iter, Connection, OptionalExtension, Row, TransactionBehavior};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::core::terminology::{GlossarySnapshot, RecognitionError};
+use crate::core::terminology::RecognitionError;
 use crate::core::{QaEngine, QaTerminologyContext};
-use crate::db::{parse_datetime_opt, Database, DbError, SegmentRepository};
+use crate::db::{Database, DbError, SegmentRepository};
 use crate::models::{
-    BatchQaResult, GlossaryEntry, MatchInfo, PartOfSpeech, QaProfile, QaResult, Segment,
-    SegmentMetadata, SegmentNote, TermStatus,
+    BatchQaResult, GlossaryEntry, MatchInfo, QaProfile, QaResult, Segment, SegmentMetadata,
+    SegmentNote,
 };
+use crate::services::terminology::{
+    self, GlossarySelection, ProjectTerminology, TerminologyServiceError,
+};
+use crate::core::terminology::GlossarySnapshot;
 
-const SNAPSHOT_ID_VERSION: &str = "housecat-project-terminology-v1";
+/// Re-exported so the QA tests keep naming the identity version they assert on;
+/// `services::terminology` now owns it.
+#[cfg(test)]
+pub(crate) use crate::services::terminology::SNAPSHOT_ID_VERSION;
 
 #[derive(Debug, Error)]
 pub enum QaServiceError {
@@ -54,6 +60,38 @@ pub enum QaServiceError {
     },
     #[error("terminology recognition failed: {0}")]
     Recognition(#[from] RecognitionError),
+}
+
+/// The glossary snapshot is assembled by `services::terminology`, the one
+/// provider every adapter uses. Its failures keep the QA variant names the
+/// QA wire and tests already expose.
+impl From<TerminologyServiceError> for QaServiceError {
+    fn from(error: TerminologyServiceError) -> Self {
+        match error {
+            TerminologyServiceError::Database(error) => Self::Database(error),
+            TerminologyServiceError::MissingProject(id) => Self::MissingProject(id),
+            TerminologyServiceError::CorruptStoredData { entity, detail } => {
+                Self::CorruptStoredData { entity, detail }
+            }
+            TerminologyServiceError::MissingSelectedGlossary(id) => {
+                Self::MissingSelectedGlossary(id)
+            }
+            TerminologyServiceError::IncompatibleSelectedGlossary {
+                glossary_id,
+                expected_source,
+                expected_target,
+                actual_source,
+                actual_target,
+            } => Self::IncompatibleSelectedGlossary {
+                glossary_id,
+                expected_source,
+                expected_target,
+                actual_source,
+                actual_target,
+            },
+            TerminologyServiceError::Recognition(error) => Self::Recognition(error),
+        }
+    }
 }
 
 /// Run QA for one stored segment using its project's immutable settings and resources.
@@ -100,6 +138,22 @@ struct PreparedQa {
     snapshot: Option<GlossarySnapshot>,
 }
 
+/// The project-scoped inputs `services::terminology` builds a snapshot from.
+fn glossary_selection(project: &StoredProjectQa) -> Result<GlossarySelection, QaServiceError> {
+    Ok(GlossarySelection {
+        project_id: project.id,
+        source_locale: terminology::canonical_locale(
+            "project source locale",
+            &project.source_locale,
+        )?,
+        target_locale: terminology::canonical_locale(
+            "project target locale",
+            &project.target_locale,
+        )?,
+        glossary_ids: project.glossary_ids.clone(),
+    })
+}
+
 fn prepare_segment_qa<F>(
     db: &Database,
     segment_id: &Uuid,
@@ -124,7 +178,7 @@ where
         load_segment(&tx, segment_id)?.ok_or(QaServiceError::MissingSegment(*segment_id))?;
     validate_segment_scope(&segment, &project.id, &file_ids)?;
     let entries = if terminology_enabled {
-        load_selected_glossaries(&tx, &project)?
+        terminology::load_selected_entries(&tx, &glossary_selection(&project)?)?
     } else {
         Vec::new()
     };
@@ -164,7 +218,7 @@ where
         validate_segment_scope(segment, &project.id, &file_ids)?;
     }
     let entries = if terminology_enabled {
-        load_selected_glossaries(&tx, &project)?
+        terminology::load_selected_entries(&tx, &glossary_selection(&project)?)?
     } else {
         Vec::new()
     };
@@ -181,7 +235,7 @@ where
     prepare_owned(loaded)
 }
 
-fn prepare_owned(mut loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
+fn prepare_owned(loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
     if !loaded.terminology_enabled {
         return Ok(PreparedQa {
             profile: loaded.profile,
@@ -192,19 +246,12 @@ fn prepare_owned(mut loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
         });
     }
 
-    let source_locale = canonical_locale("project source locale", &loaded.project.source_locale)?;
-    let target_locale = canonical_locale("project target locale", &loaded.project.target_locale)?;
-    loaded
-        .entries
-        .sort_by_key(|entry| (entry.glossary_id, entry.id));
-    let identity = snapshot_identity(
-        loaded.project.id,
-        &source_locale,
-        &target_locale,
-        &loaded.project.glossary_ids,
-        &loaded.entries,
-    )?;
-    let snapshot = GlossarySnapshot::new(identity, loaded.entries)?;
+    let selection = glossary_selection(&loaded.project)?;
+    let ProjectTerminology {
+        source_locale,
+        target_locale,
+        snapshot,
+    } = terminology::build_terminology(&selection, loaded.entries)?;
 
     Ok(PreparedQa {
         profile: loaded.profile,
@@ -288,32 +335,14 @@ fn load_project(
 }
 
 fn parse_settings(raw: &str) -> Result<(Vec<Uuid>, QaProfile), QaServiceError> {
+    // Glossary selection is parsed by the terminology service, so QA and every
+    // other recognition caller read the same field with the same rules.
+    let glossary_ids = terminology::selected_glossary_ids(raw)?;
     let value: serde_json::Value = serde_json::from_str(raw)
         .map_err(|error| corrupt("project settings", error.to_string()))?;
     let object = value
         .as_object()
         .ok_or_else(|| corrupt("project settings", "expected a JSON object"))?;
-
-    let mut glossary_ids: Vec<Uuid> = match object.get("glossary_ids") {
-        None => Vec::new(),
-        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
-            corrupt(
-                "project settings glossary_ids",
-                format!("expected an array of UUIDs: {error}"),
-            )
-        })?,
-    };
-    let mut unique = HashSet::new();
-    for glossary_id in &glossary_ids {
-        if !unique.insert(*glossary_id) {
-            return Err(corrupt(
-                "project settings glossary_ids",
-                format!("duplicate selected glossary {glossary_id}"),
-            ));
-        }
-    }
-    glossary_ids.sort_unstable();
-
     let stored_profile = match object.get("qa_profile") {
         None => QaProfile::default(),
         Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
@@ -488,281 +517,6 @@ fn validate_segment_scope(
         });
     }
     Ok(())
-}
-
-fn load_selected_glossaries(
-    conn: &Connection,
-    project: &StoredProjectQa,
-) -> Result<Vec<GlossaryEntry>, QaServiceError> {
-    let project_source = canonical_locale("project source locale", &project.source_locale)?;
-    let project_target = canonical_locale("project target locale", &project.target_locale)?;
-    if project.glossary_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let placeholders = std::iter::repeat_n("?", project.glossary_ids.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let selected = project
-        .glossary_ids
-        .iter()
-        .map(Uuid::to_string)
-        .collect::<Vec<_>>();
-    let sql_text = format!(
-        "SELECT id, source_lang, target_lang FROM glossaries WHERE id IN ({placeholders}) ORDER BY id"
-    );
-    let mut stmt = sql(conn.prepare(&sql_text))?;
-    let mut rows = sql(stmt.query(params_from_iter(selected.iter())))?;
-    let mut glossaries = HashMap::new();
-    while let Some(row) = sql(rows.next())? {
-        let id = parse_uuid(
-            "glossary id",
-            &stored_column::<String>(row, "id", "glossary")?,
-        )?;
-        let source = stored_column::<String>(row, "source_lang", "glossary")?;
-        let target = stored_column::<String>(row, "target_lang", "glossary")?;
-        glossaries.insert(id, (source, target));
-    }
-    drop(rows);
-    drop(stmt);
-
-    for glossary_id in &project.glossary_ids {
-        let Some((source, target)) = glossaries.get(glossary_id) else {
-            return Err(QaServiceError::MissingSelectedGlossary(*glossary_id));
-        };
-        let source = canonical_locale("glossary source locale", source)?;
-        let target = canonical_locale("glossary target locale", target)?;
-        if source != project_source || target != project_target {
-            return Err(QaServiceError::IncompatibleSelectedGlossary {
-                glossary_id: *glossary_id,
-                expected_source: project_source.clone(),
-                expected_target: project_target.clone(),
-                actual_source: source,
-                actual_target: target,
-            });
-        }
-    }
-
-    let sql_text = format!(
-        "SELECT id, glossary_id, source_term, target_term, pos, status, source_definition, \
-         target_definition, source_example, target_example, forbidden_terms, source_synonyms, \
-         target_synonyms, subject, notes, case_sensitive, exact_match, created_at, modified_at \
-         FROM glossary_entries WHERE glossary_id IN ({placeholders}) ORDER BY glossary_id, id"
-    );
-    let mut stmt = sql(conn.prepare(&sql_text))?;
-    let mut rows = sql(stmt.query(params_from_iter(selected.iter())))?;
-    let selected_ids = project.glossary_ids.iter().copied().collect::<HashSet<_>>();
-    let mut entries = Vec::new();
-    while let Some(row) = sql(rows.next())? {
-        if let Some(entry) = strict_approved_entry(row, &selected_ids)? {
-            entries.push(entry);
-        }
-    }
-    entries.sort_by_key(|entry| (entry.glossary_id, entry.id));
-    Ok(entries)
-}
-
-fn strict_approved_entry(
-    row: &Row<'_>,
-    selected_ids: &HashSet<Uuid>,
-) -> Result<Option<GlossaryEntry>, QaServiceError> {
-    let status = stored_column::<String>(row, "status", "glossary entry")?;
-    let status = parse_term_status(&status)?;
-    if status != TermStatus::Approved {
-        return Ok(None);
-    }
-
-    let id = parse_uuid(
-        "glossary entry id",
-        &stored_column::<String>(row, "id", "glossary entry")?,
-    )?;
-    let glossary_id = parse_uuid(
-        "glossary entry parent id",
-        &stored_column::<String>(row, "glossary_id", "glossary entry")?,
-    )?;
-    if !selected_ids.contains(&glossary_id) {
-        return Err(corrupt(
-            "glossary entry",
-            format!("{id} references unselected parent {glossary_id}"),
-        ));
-    }
-    let pos = parse_part_of_speech(stored_column(row, "pos", "glossary entry")?)?;
-    let forbidden_terms = strict_string_list(row, "forbidden_terms", id)?;
-    let source_synonyms = strict_string_list(row, "source_synonyms", id)?;
-    let target_synonyms = strict_string_list(row, "target_synonyms", id)?;
-    let case_sensitive = strict_entry_boolean(row, "case_sensitive", id)?;
-    let exact_match = strict_entry_boolean(row, "exact_match", id)?;
-    let created_at = strict_timestamp(row, "created_at", id)?;
-    let modified_at = strict_timestamp(row, "modified_at", id)?;
-
-    Ok(Some(GlossaryEntry {
-        id,
-        glossary_id,
-        source_term: stored_column(row, "source_term", "glossary entry")?,
-        target_term: stored_column(row, "target_term", "glossary entry")?,
-        pos,
-        status,
-        source_definition: stored_column(row, "source_definition", "glossary entry")?,
-        target_definition: stored_column(row, "target_definition", "glossary entry")?,
-        source_example: stored_column(row, "source_example", "glossary entry")?,
-        target_example: stored_column(row, "target_example", "glossary entry")?,
-        forbidden_terms,
-        source_synonyms,
-        target_synonyms,
-        subject: stored_column(row, "subject", "glossary entry")?,
-        notes: stored_column(row, "notes", "glossary entry")?,
-        case_sensitive,
-        exact_match,
-        created_at,
-        modified_at,
-    }))
-}
-
-fn parse_term_status(raw: &str) -> Result<TermStatus, QaServiceError> {
-    match raw {
-        "approved" => Ok(TermStatus::Approved),
-        "pending" => Ok(TermStatus::Pending),
-        "deprecated" => Ok(TermStatus::Deprecated),
-        "forbidden" => Ok(TermStatus::Forbidden),
-        _ => Err(corrupt(
-            "glossary entry status",
-            format!("unknown status {raw:?}"),
-        )),
-    }
-}
-
-fn parse_part_of_speech(raw: Option<String>) -> Result<Option<PartOfSpeech>, QaServiceError> {
-    raw.map(|raw| match raw.as_str() {
-        "noun" => Ok(PartOfSpeech::Noun),
-        "verb" => Ok(PartOfSpeech::Verb),
-        "adjective" => Ok(PartOfSpeech::Adjective),
-        "adverb" => Ok(PartOfSpeech::Adverb),
-        "pronoun" => Ok(PartOfSpeech::Pronoun),
-        "preposition" => Ok(PartOfSpeech::Preposition),
-        "conjunction" => Ok(PartOfSpeech::Conjunction),
-        "interjection" => Ok(PartOfSpeech::Interjection),
-        "article" => Ok(PartOfSpeech::Article),
-        "determiner" => Ok(PartOfSpeech::Determiner),
-        "abbreviation" => Ok(PartOfSpeech::Abbreviation),
-        "phrase" => Ok(PartOfSpeech::Phrase),
-        "other" => Ok(PartOfSpeech::Other),
-        _ => Err(corrupt(
-            "glossary entry part of speech",
-            format!("unknown value {raw:?}"),
-        )),
-    })
-    .transpose()
-}
-
-fn strict_string_list(
-    row: &Row<'_>,
-    column: &'static str,
-    id: Uuid,
-) -> Result<Vec<String>, QaServiceError> {
-    let raw = stored_column::<Option<String>>(row, column, "glossary entry")?;
-    raw.map(|raw| {
-        serde_json::from_str(&raw).map_err(|error| {
-            corrupt(
-                "glossary entry",
-                format!("{id} has malformed {column} JSON: {error}"),
-            )
-        })
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
-}
-
-fn strict_entry_boolean(
-    row: &Row<'_>,
-    column: &'static str,
-    id: Uuid,
-) -> Result<bool, QaServiceError> {
-    let value = stored_column::<i64>(row, column, "glossary entry")?;
-    match value {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(corrupt(
-            "glossary entry",
-            format!("{id} has invalid {column} boolean {value}"),
-        )),
-    }
-}
-
-fn strict_timestamp(
-    row: &Row<'_>,
-    column: &'static str,
-    id: Uuid,
-) -> Result<chrono::DateTime<chrono::Utc>, QaServiceError> {
-    let raw = stored_column::<String>(row, column, "glossary entry")?;
-    parse_datetime_opt(Some(&raw)).ok_or_else(|| {
-        corrupt(
-            "glossary entry",
-            format!("{id} has invalid {column} timestamp {raw:?}"),
-        )
-    })
-}
-
-fn canonical_locale(entity: &'static str, raw: &str) -> Result<String, QaServiceError> {
-    Locale::try_from_str(raw.trim())
-        .map(|locale| locale.to_string())
-        .map_err(|_| corrupt(entity, format!("invalid ICU locale {raw:?}")))
-}
-
-#[derive(Serialize)]
-struct SnapshotIdentity<'a> {
-    version: &'static str,
-    project_id: Uuid,
-    source_locale: &'a str,
-    target_locale: &'a str,
-    glossary_ids: &'a [Uuid],
-    entries: Vec<SnapshotIdentityEntry<'a>>,
-}
-
-#[derive(Serialize)]
-struct SnapshotIdentityEntry<'a> {
-    id: Uuid,
-    glossary_id: Uuid,
-    source_term: &'a str,
-    target_term: &'a str,
-    source_synonyms: &'a [String],
-    target_synonyms: &'a [String],
-    forbidden_terms: &'a [String],
-    case_sensitive: bool,
-    exact_match: bool,
-}
-
-fn snapshot_identity(
-    project_id: Uuid,
-    source_locale: &str,
-    target_locale: &str,
-    glossary_ids: &[Uuid],
-    entries: &[GlossaryEntry],
-) -> Result<String, QaServiceError> {
-    let identity = SnapshotIdentity {
-        version: SNAPSHOT_ID_VERSION,
-        project_id,
-        source_locale,
-        target_locale,
-        glossary_ids,
-        entries: entries
-            .iter()
-            .map(|entry| SnapshotIdentityEntry {
-                id: entry.id,
-                glossary_id: entry.glossary_id,
-                source_term: &entry.source_term,
-                target_term: &entry.target_term,
-                source_synonyms: &entry.source_synonyms,
-                target_synonyms: &entry.target_synonyms,
-                forbidden_terms: &entry.forbidden_terms,
-                case_sensitive: entry.case_sensitive,
-                exact_match: entry.exact_match,
-            })
-            .collect(),
-    };
-    let canonical = serde_json::to_vec(&identity)
-        .map_err(|error| corrupt("terminology snapshot", error.to_string()))?;
-    let digest = Sha256::digest(canonical);
-    Ok(format!("{SNAPSHOT_ID_VERSION}:{}", hex::encode(digest)))
 }
 
 fn parse_uuid(entity: &'static str, raw: &str) -> Result<Uuid, QaServiceError> {

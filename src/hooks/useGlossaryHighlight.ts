@@ -1,13 +1,15 @@
 /**
  * useGlossaryHighlight Hook
- * 
- * Fetches matching glossary terms for the current segment source text.
- * Used to highlight terms in the editor.
+ *
+ * Carries one backend recognition result for the current segment: the entries
+ * it activated and the occurrences it found, with UTF-16 offsets already
+ * converted at the IPC boundary. Nothing downstream matches text.
  */
 
 import { useState, useLayoutEffect, useRef } from 'react';
 import { glossaryApi } from '../lib/api';
-import type { GlossaryEntry } from '../types';
+import { useProjectStore } from '../stores/projectStore';
+import type { GlossaryEntry, GlossaryTermHit } from '../types';
 
 interface UseGlossaryHighlightOptions {
   /** Enable/disable fetching */
@@ -17,8 +19,10 @@ interface UseGlossaryHighlightOptions {
 }
 
 interface UseGlossaryHighlightResult {
-  /** Matching glossary terms */
+  /** Entries the source text activated */
   terms: GlossaryEntry[];
+  /** Recognized occurrences, in UTF-16 offsets */
+  hits: GlossaryTermHit[];
   /** Whether terms are being fetched */
   isLoading: boolean;
   /** Any error that occurred */
@@ -26,7 +30,12 @@ interface UseGlossaryHighlightResult {
 }
 
 /**
- * Hook to fetch glossary terms for highlighting in source text
+ * Hook to fetch recognized glossary terms for the current source text.
+ *
+ * `glossaryIds` is the project's selection. It is not passed to the backend —
+ * recognition is project-scoped, so the project's own settings decide the
+ * snapshot, exactly as QA sees it — but a change to it must still refetch, and
+ * an empty selection still means there is nothing to look up.
  */
 export function useGlossaryHighlight(
   sourceText: string | undefined,
@@ -34,11 +43,13 @@ export function useGlossaryHighlight(
   options: UseGlossaryHighlightOptions = {}
 ): UseGlossaryHighlightResult {
   const { enabled = true, debounceMs = 150 } = options;
-  
+  const projectId = useProjectStore(state => state.currentProject?.id);
+
   const [terms, setTerms] = useState<GlossaryEntry[]>([]);
+  const [hits, setHits] = useState<GlossaryTermHit[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  
+
   // Track request to avoid race conditions
   const requestIdRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -53,14 +64,16 @@ export function useGlossaryHighlight(
     }
 
     // Skip if disabled or no data
-    if (!enabled || !sourceText?.trim() || !glossaryIds?.length) {
+    if (!enabled || !projectId || !sourceText?.trim() || !glossaryIds?.length) {
       setTerms([]);
+      setHits([]);
       setError(null);
       setIsLoading(false);
       return;
     }
 
     setTerms([]);
+    setHits([]);
     setError(null);
 
     // Debounce the request
@@ -70,16 +83,18 @@ export function useGlossaryHighlight(
       setError(null);
 
       try {
-        const result = await glossaryApi.findMatchingTerms(sourceText, glossaryIds);
-        
+        const result = await glossaryApi.recognizeTerms(projectId, sourceText);
+
         // Only update if this is the latest request
         if (currentRequestId === requestIdRef.current) {
-          setTerms(result);
+          setTerms(result.entries);
+          setHits(result.sourceHits);
         }
       } catch (err) {
         if (currentRequestId === requestIdRef.current) {
           setError(err instanceof Error ? err.message : 'Failed to fetch glossary terms');
           setTerms([]);
+          setHits([]);
         }
       } finally {
         if (currentRequestId === requestIdRef.current) {
@@ -93,9 +108,9 @@ export function useGlossaryHighlight(
         clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [sourceText, glossaryIds, enabled, debounceMs]);
+  }, [projectId, sourceText, glossaryIds, enabled, debounceMs]);
 
-  return { terms, isLoading, error };
+  return { terms, hits, isLoading, error };
 }
 
 export default useGlossaryHighlight;

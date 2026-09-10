@@ -15,7 +15,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useGlossaryHighlight } from '../../hooks/useGlossaryHighlight';
 import { SegmentRow } from './SegmentRow';
 import { COMPACT_SEGMENT_GRID_WIDTH, SEGMENT_GRID_COLUMNS } from './segmentGridLayout';
-import type { Segment, GlossaryEntry } from '../../types';
+import type { Segment, GlossaryTermHit } from '../../types';
 import { getPropagationUndoCandidate, invokePropagationUndo } from '../../lib/propagationUndo';
 
 // MUI Icons
@@ -33,7 +33,7 @@ interface RowData {
   currentSegmentIndex: number;
   selectSegment: (index: number) => void;
   measureRow: (index: number, height: number) => void;
-  glossaryTerms: GlossaryEntry[];
+  glossaryHits: GlossaryTermHit[];
   compactColumns: boolean;
 }
 
@@ -41,7 +41,7 @@ interface RowData {
  * Virtual row renderer for react-window
  */
 function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
-  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryTerms, compactColumns } = data;
+  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryHits, compactColumns } = data;
   const segment = segments[index];
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = index === currentSegmentIndex;
@@ -64,7 +64,7 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     observer?.observe(row);
     return () => { observing = false; observer?.disconnect(); };
-  }, [index, measureRow, segment, isSelected, glossaryTerms, compactColumns]);
+  }, [index, measureRow, segment, isSelected, glossaryHits, compactColumns]);
 
   if (!segment) return null;
 
@@ -77,7 +77,7 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
           displayIndex={index + 1}
           isSelected={isSelected}
           onSelect={() => selectSegment(index)}
-          glossaryTerms={isSelected ? glossaryTerms : undefined}
+          glossaryHits={isSelected ? glossaryHits : undefined}
           compactColumns={compactColumns}
         />
       </div>
@@ -381,7 +381,7 @@ export function SegmentGrid() {
   const currentSegment = currentSegmentIndex >= 0 ? filteredSegments[currentSegmentIndex] : null;
 
   // Fetch glossary terms for the selected segment
-  const { terms: glossaryTerms } = useGlossaryHighlight(
+  const { hits: glossaryHits } = useGlossaryHighlight(
     currentSegment?.source,
     currentProject?.settings?.glossary_ids,
     { enabled: !!currentSegment && !!currentProject?.settings?.glossary_ids?.length }
@@ -471,7 +471,7 @@ export function SegmentGrid() {
     currentSegmentIndex,
     selectSegment,
     measureRow,
-    glossaryTerms,
+    glossaryHits,
     compactColumns,
   };
 

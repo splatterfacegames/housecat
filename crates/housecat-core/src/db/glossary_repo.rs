@@ -223,40 +223,6 @@ impl<'a> GlossaryRepository<'a> {
         Ok(entries)
     }
 
-    /// Find entries that match in a text
-    pub fn find_matching_entries(
-        &self,
-        glossary_ids: &[Uuid],
-        text: &str,
-    ) -> DbResult<Vec<GlossaryEntry>> {
-        if glossary_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // Get all entries and filter in Rust for complex matching logic
-        let conn = self.db.get()?;
-        let placeholders = glossary_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let sql = format!(
-            "SELECT * FROM glossary_entries WHERE glossary_id IN ({placeholders}) AND status = 'approved'"
-        );
-
-        let mut stmt = conn.prepare(&sql)?;
-        let params: Vec<String> = glossary_ids.iter().map(|id| id.to_string()).collect();
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
-        
-        let entries = stmt
-            .query_map(param_refs.as_slice(), Self::row_to_entry)?
-            .collect::<Result<Vec<_>, _>>()?;
-        
-        // Filter to entries that match in text
-        let matching: Vec<GlossaryEntry> = entries
-            .into_iter()
-            .filter(|entry| entry.matches_in(text).is_some())
-            .collect();
-        
-        Ok(matching)
-    }
-
     /// Update entry
     pub fn update_entry(&self, entry: &GlossaryEntry) -> DbResult<()> {
         let conn = self.db.get()?;
