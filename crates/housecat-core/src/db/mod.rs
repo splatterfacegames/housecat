@@ -19,6 +19,7 @@ pub mod revision_repo;
 pub mod schema;
 pub mod segment_repo;
 pub mod tm_repo;
+pub mod variant_repo;
 pub mod voice_repo;
 pub mod workspace_snapshot_v1;
 
@@ -44,6 +45,7 @@ pub use project_repo::ProjectRepository;
 pub use schema::*;
 pub use segment_repo::SegmentRepository;
 pub use tm_repo::TmRepository;
+pub use variant_repo::NewVariant;
 
 /// Run database migrations
 pub fn run_migrations(db: &Database) -> Result<(), migrations::MigrationError> {
