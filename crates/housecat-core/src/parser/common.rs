@@ -172,8 +172,10 @@ pub struct ParsedTermEntry {
     pub target_term: String,
     /// Part of speech
     pub pos: Option<String>,
-    /// Definition
+    /// Definition attached to the source-language term
     pub definition: Option<String>,
+    /// Definition attached to the target-language term
+    pub target_definition: Option<String>,
     /// Subject/domain
     pub subject: Option<String>,
     /// Notes

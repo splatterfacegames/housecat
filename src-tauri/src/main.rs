@@ -82,6 +82,8 @@ fn main() {
             housecat_lib::commands::update_glossary_entry,
             housecat_lib::commands::delete_glossary_entry,
             housecat_lib::commands::find_matching_terms,
+            housecat_lib::commands::import_glossary,
+            housecat_lib::commands::export_glossary,
             // Character card commands
             housecat_lib::commands::list_character_cards,
             housecat_lib::commands::get_character_card,

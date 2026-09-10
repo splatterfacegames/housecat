@@ -151,7 +151,8 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'list_tms', 'delete_tm', 'find_tm_matches', 'add_tu_to_tm', 'concordance_search',
   'create_glossary', 'get_glossary', 'list_glossaries', 'delete_glossary',
   'add_glossary_entry', 'list_glossary_entries', 'update_glossary_entry',
-  'delete_glossary_entry', 'find_matching_terms', 'list_character_cards',
+  'delete_glossary_entry', 'find_matching_terms', 'import_glossary',
+  'export_glossary', 'list_character_cards',
   'get_character_card', 'create_character_card', 'save_character_card',
   'unlink_character_card', 'delete_character_card_globally', 'list_character_card_revisions',
   'import_character_card', 'export_character_card', 'read_character_avatar',
@@ -1095,6 +1096,23 @@ export const glossaryApi = {
     return mockGlossaryEntries.filter(e =>
       glossaryIds.includes(e.glossary_id) && e.status === 'approved' && glossaryEntryMatchesText(e, text)
     );
+  },
+
+  /** Import a local TBX file into a glossary. Returns the entries inserted. */
+  importTbx: async (glossaryId: string, filePath: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke('import_glossary', { glossaryId, filePath }, { notification: 'interactive' });
+    }
+    await delay(1000);
+    return 0; // Mock: no file access in the browser
+  },
+
+  /** Export a glossary to a local TBX file. */
+  exportTbx: async (glossaryId: string, outputPath: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('export_glossary', { glossaryId, outputPath }, { notification: 'interactive' });
+    }
+    await delay(500);
   },
 };
 

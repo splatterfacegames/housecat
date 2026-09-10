@@ -161,6 +161,65 @@ impl<'a> GlossaryRepository<'a> {
         Ok(())
     }
 
+    /// Insert many entries into one glossary in a single transaction.
+    ///
+    /// A validation or late insertion failure rolls the whole batch back —
+    /// an import must not leave a seemingly successful partial glossary.
+    /// Every entry must belong to the same glossary.
+    pub fn bulk_add_entries(&self, entries: &[GlossaryEntry]) -> DbResult<usize> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+
+        {
+            let mut stmt = tx.prepare(
+                r#"
+                INSERT INTO glossary_entries
+                (id, glossary_id, source_term, target_term, pos, status, source_definition, target_definition,
+                 source_example, target_example, forbidden_terms, source_synonyms, target_synonyms,
+                 subject, notes, case_sensitive, exact_match, created_at, modified_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "#,
+            )?;
+
+            for entry in entries {
+                stmt.execute(params![
+                    entry.id.to_string(),
+                    entry.glossary_id.to_string(),
+                    entry.source_term,
+                    entry.target_term,
+                    entry.pos.map(|p| pos_to_str(&p)),
+                    status_to_str(&entry.status),
+                    entry.source_definition,
+                    entry.target_definition,
+                    entry.source_example,
+                    entry.target_example,
+                    serde_json::to_string(&entry.forbidden_terms).ok(),
+                    serde_json::to_string(&entry.source_synonyms).ok(),
+                    serde_json::to_string(&entry.target_synonyms).ok(),
+                    entry.subject,
+                    entry.notes,
+                    entry.case_sensitive,
+                    entry.exact_match,
+                    entry.created_at.to_rfc3339(),
+                    entry.modified_at.to_rfc3339(),
+                ])?;
+            }
+        }
+
+        let glossary_id = entries[0].glossary_id.to_string();
+        tx.execute(
+            "UPDATE glossaries SET entry_count = entry_count + ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+            params![entries.len() as i64, glossary_id],
+        )?;
+
+        tx.commit()?;
+        Ok(entries.len())
+    }
+
     /// Get entry by ID
     pub fn get_entry(&self, id: &Uuid) -> DbResult<Option<GlossaryEntry>> {
         let conn = self.db.get()?;
@@ -372,7 +431,7 @@ impl<'a> GlossaryRepository<'a> {
     }
 }
 
-fn pos_to_str(pos: &PartOfSpeech) -> &'static str {
+pub(crate) fn pos_to_str(pos: &PartOfSpeech) -> &'static str {
     match pos {
         PartOfSpeech::Noun => "noun",
         PartOfSpeech::Verb => "verb",
@@ -390,7 +449,7 @@ fn pos_to_str(pos: &PartOfSpeech) -> &'static str {
     }
 }
 
-fn str_to_pos(s: &str) -> PartOfSpeech {
+pub(crate) fn str_to_pos(s: &str) -> PartOfSpeech {
     match s {
         "noun" => PartOfSpeech::Noun,
         "verb" => PartOfSpeech::Verb,

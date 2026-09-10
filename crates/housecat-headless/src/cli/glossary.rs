@@ -47,6 +47,16 @@ enum GlossaryCommand {
     },
     /// Delete a glossary entry
     DeleteEntry { id: String },
+    /// Import a local TBX file into a glossary
+    Import {
+        glossary_id: String,
+        file: String,
+    },
+    /// Export a glossary to a local TBX file
+    Export {
+        glossary_id: String,
+        output: String,
+    },
 }
 
 impl GlossaryArgs {
@@ -102,6 +112,26 @@ impl GlossaryArgs {
                 let uuid = Uuid::parse_str(id)?;
                 repo.delete_entry(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::json!({ "deleted": id }));
+            }
+            GlossaryCommand::Import { glossary_id, file } => {
+                let uuid = Uuid::parse_str(glossary_id)?;
+                let imported = housecat_core::services::glossary_io::import_tbx(
+                    &rt.db,
+                    uuid,
+                    std::path::Path::new(file),
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::json!({ "glossary_id": glossary_id, "imported": imported }));
+            }
+            GlossaryCommand::Export { glossary_id, output } => {
+                let uuid = Uuid::parse_str(glossary_id)?;
+                housecat_core::services::glossary_io::export_tbx(
+                    &rt.db,
+                    uuid,
+                    std::path::Path::new(output),
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::json!({ "glossary_id": glossary_id, "exported": output }));
             }
         }
         Ok(())
