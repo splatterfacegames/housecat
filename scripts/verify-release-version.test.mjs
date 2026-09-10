@@ -29,7 +29,7 @@ test('CI authentication is required and scoped only to the private shared-stack 
     env.HOUSECAT_SHARED_STACK_READ_TOKEN = 'fixture-read-token';
     execFileSync(bash, [script], { cwd: fixture, env, stdio: 'pipe' });
     for (const suffix of ['', '.git']) {
-      const header = execFileSync('git', ['config', '--get-urlmatch', 'http.extraheader', `https://github.com/jethac/tools-frontend-stack${suffix}`], { cwd: fixture, env, encoding: 'utf8' });
+      const header = execFileSync('git', ['config', '--get-urlmatch', 'http.extraheader', `https://github.com/splatterfacegames/jethaforge${suffix}`], { cwd: fixture, env, encoding: 'utf8' });
       assert.equal(header.trim(), `AUTHORIZATION: basic ${Buffer.from('x-access-token:fixture-read-token').toString('base64')}`);
     }
     const unrelated = spawnSync('git', ['config', '--get-urlmatch', 'http.extraheader', 'https://github.com/another/repository'], { cwd: fixture, env, encoding: 'utf8' });
@@ -45,8 +45,8 @@ test('CI authentication is required and scoped only to the private shared-stack 
     assert.match(sshConfig, /IdentitiesOnly=yes/);
     assert.doesNotMatch(sshConfig, /fixture-private-key/);
     assert.equal(fs.readFileSync(path.join(fixture, 'housecat-shared-stack', 'id_ed25519'), 'utf8'), 'fixture-private-key\n');
-    const rewritten = execFileSync('git', ['config', '--global', '--get', 'url.ssh://git@github.com/jethac/tools-frontend-stack.insteadOf'], { cwd: fixture, env, encoding: 'utf8' });
-    assert.equal(rewritten.trim(), 'https://github.com/jethac/tools-frontend-stack');
+    const rewritten = execFileSync('git', ['config', '--global', '--get', 'url.ssh://git@github.com/splatterfacegames/jethaforge.insteadOf'], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(rewritten.trim(), 'https://github.com/splatterfacegames/jethaforge');
   } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
 });
 

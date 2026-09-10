@@ -12,20 +12,20 @@ if [[ -n "${HOUSECAT_SHARED_STACK_DEPLOY_KEY:-}" ]]; then
   # GitHub's published Ed25519 key, verified through https://api.github.com/meta.
   printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$key_dir/known_hosts"
   printf "GIT_SSH_COMMAND=ssh -i '%s/id_ed25519' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='%s/known_hosts'\n" "$key_dir" "$key_dir" >> "${GITHUB_ENV:?GITHUB_ENV is required}"
-  git config --global url.ssh://git@github.com/jethac/tools-frontend-stack.insteadOf \
-    https://github.com/jethac/tools-frontend-stack
+  git config --global url.ssh://git@github.com/splatterfacegames/jethaforge.insteadOf \
+    https://github.com/splatterfacegames/jethaforge
   exit 0
 fi
 
 if [[ -z "${HOUSECAT_SHARED_STACK_READ_TOKEN:-}" ]]; then
-  echo '::error::Set HOUSECAT_SHARED_STACK_DEPLOY_KEY to a read-only shared-stack deploy key, or HOUSECAT_SHARED_STACK_READ_TOKEN to a credential with Contents: read access to jethac/tools-frontend-stack.'
+  echo '::error::Set HOUSECAT_SHARED_STACK_DEPLOY_KEY to a read-only shared-stack deploy key, or HOUSECAT_SHARED_STACK_READ_TOKEN to a credential with Contents: read access to splatterfacegames/jethaforge.'
   exit 1
 fi
 
 authorization=$(printf 'x-access-token:%s' "$HOUSECAT_SHARED_STACK_READ_TOKEN" | base64 | tr -d '\r\n')
 echo "::add-mask::$authorization"
-for repository in https://github.com/jethac/tools-frontend-stack https://github.com/jethac/tools-frontend-stack.git; do
+for repository in https://github.com/splatterfacegames/jethaforge https://github.com/splatterfacegames/jethaforge.git; do
   git config --global "http.$repository.extraheader" "AUTHORIZATION: basic $authorization"
 done
-git config --global url.https://github.com/jethac/tools-frontend-stack.git.insteadOf \
-  ssh://git@github.com/jethac/tools-frontend-stack.git
+git config --global url.https://github.com/splatterfacegames/jethaforge.git.insteadOf \
+  ssh://git@github.com/splatterfacegames/jethaforge.git

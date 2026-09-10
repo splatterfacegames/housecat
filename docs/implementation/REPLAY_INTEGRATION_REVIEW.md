@@ -97,12 +97,12 @@ and macOS CI jobs. No release has been published by this reconciliation.
 
 ## Remote integration gate
 
-PR #20 targets master: https://github.com/jethac/housecat/pull/20.
+PR #20 targets master: https://github.com/splatterfacegames/housecat/pull/20.
 The first GitHub Actions run failed before compilation because the private
 shared-stack dependency could not be authenticated. HouseCat had no Actions
 secrets configured. CI and release workflows now accept the
 `HOUSECAT_SHARED_STACK_READ_TOKEN` secret, scoped to Contents: read on
-`jethac/tools-frontend-stack`; setup is documented in `docs/releasing.md`.
+`splatterfacegames/jethaforge`; setup is documented in `docs/releasing.md`.
 A fixture test verifies that missing credentials fail clearly and that the
 configured header does not apply to another repository. No personal credential
 was copied into Actions.

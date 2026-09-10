@@ -1,7 +1,7 @@
 # Shared session adoption — 2026-09-08
 
 Shared-library PR #32 is merged:
-https://github.com/jethac/tools-frontend-stack/pull/32.
+https://github.com/splatterfacegames/jethaforge/pull/32.
 Both npm and Cargo use its merge commit
 `a1c75dcc2127453443f25007a966428fb526f9d0`.
 

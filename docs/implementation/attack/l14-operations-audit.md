@@ -9,7 +9,7 @@ Both consumer pins name the same merged shared-stack commit:
 
 | Consumer | Actual pin | Evidence |
 | --- | --- | --- |
-| npm | `github:jethac/tools-frontend-stack#a1c75dcc2127453443f25007a966428fb526f9d0` | `package.json`, `package-lock.json` root and `node_modules` resolution entry |
+| npm | `github:splatterfacegames/jethaforge#a1c75dcc2127453443f25007a966428fb526f9d0` | `package.json`, `package-lock.json` root and `node_modules` resolution entry |
 | Cargo | `tools-frontend-host-tauri` Git `rev = "a1c75dcc2127453443f25007a966428fb526f9d0"` | `src-tauri/Cargo.toml`; `Cargo.lock` packages at lines 5013 and 5023 |
 
 `docs/implementation/SHARED_SESSION_ADOPTION.md` identifies the merged upstream surface: `createHandoffGuard`, `createPendingWrites`, `createEditAuthority`, `createWindowCommands`, and `createOwnerSession`. The HouseCat call path is concrete:
@@ -24,7 +24,7 @@ The actual input/output boundary needs no new L00 contract: `createHousecatWindo
 
 ## Clean install and release evidence
 
-`.github/workflows/ci.yml` and `.github/workflows/release.yml` run `scripts/configure-shared-stack-auth.sh` before `npm ci`. That helper accepts either a read-only deploy key or repository-scoped read token, pins GitHub host verification for the deploy-key route, and scopes the HTTP authorization header to only `jethac/tools-frontend-stack`; no value was inspected or printed here. The workflows use immutable action commits, Node 24.15.0, Rust 1.88.0, locked Cargo checks, and the release workflow produces a draft release with per-platform checksum files.
+`.github/workflows/ci.yml` and `.github/workflows/release.yml` run `scripts/configure-shared-stack-auth.sh` before `npm ci`. That helper accepts either a read-only deploy key or repository-scoped read token, pins GitHub host verification for the deploy-key route, and scopes the HTTP authorization header to only `splatterfacegames/jethaforge`; no value was inspected or printed here. The workflows use immutable action commits, Node 24.15.0, Rust 1.88.0, locked Cargo checks, and the release workflow produces a draft release with per-platform checksum files.
 
 `npm run test:release` exited **0** at this commit: 15 Node tests passed. It verifies strict tag/manifests, checksum output, scoped credential configuration using fixture values, MSRV workflow alignment, and immutable Actions pins. It is release-script coverage, not a signed installer acceptance.
 
@@ -64,7 +64,7 @@ For an eventual independent installed-product acceptance run, use new empty appl
 
 No reusable defect is assigned yet. L11-01 itself says that its owner must select one actual native layout defect and route only a generic Button/dock issue to L14. The packet supplies no such defect, and the historical shared-library checkout is on a separately owned `housecat-ui-adoption` branch with an unrelated untracked PR-body file. This audit did not modify, reopen, merge, package, or test that checkout.
 
-Once L11 supplies a reproducible generic defect, the library worktree fixture must be a minimal second application with (1) only public `@jethac/tools-frontend-stack/ui` or `/host` imports, (2) one explicit input state, (3) a DOM/native-independent expected observable, (4) a focused test command, and (5) no HouseCat segment/project concepts. Proposed generic inputs are shared control props (`ButtonProps`) or `DockingRegistration`/`DockPanel` entries; output must be the documented shared DOM/layout or callback result, with invalid layout/host state failing through the existing error callback or disabled action. L14 may then request an upstream PR only after this reproduces the same defect in the second app, and L00 must make the HouseCat adoption plus both npm/Cargo pins and lockfiles in one integration request. Final consumer acceptance must use the merged Git commit.
+Once L11 supplies a reproducible generic defect, the library worktree fixture must be a minimal second application with (1) only public `@splatterfacegames/jethaforge/ui` or `/host` imports, (2) one explicit input state, (3) a DOM/native-independent expected observable, (4) a focused test command, and (5) no HouseCat segment/project concepts. Proposed generic inputs are shared control props (`ButtonProps`) or `DockingRegistration`/`DockPanel` entries; output must be the documented shared DOM/layout or callback result, with invalid layout/host state failing through the existing error callback or disabled action. L14 may then request an upstream PR only after this reproduces the same defect in the second app, and L00 must make the HouseCat adoption plus both npm/Cargo pins and lockfiles in one integration request. Final consumer acceptance must use the merged Git commit.
 
 ## Decisions and next slice
 
