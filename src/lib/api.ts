@@ -552,7 +552,9 @@ export const segmentApi = {
    * With `presence` as well, the write goes through the schema-2 command and
    * states the target explicitly: `Set(target)` when present, `Unset` when
    * absent. The acknowledged segment then carries `target_present` from the
-   * receipt. Calls without `presence` keep the V1 command and bytes.
+   * receipt. Calls without `presence` keep the V1 command and bytes; the
+   * editor store never makes one (see `updateTargetState`), they remain for
+   * callers outside it.
    */
   updateTarget: async (
     id: string,
@@ -605,13 +607,11 @@ export const segmentApi = {
   /**
    * Write the complete target state the editor holds.
    *
-   * An empty target is where the two meanings diverge, so every empty target
-   * is stated explicitly on the V2 wire: `Set("")` when present, `Unset` when
-   * absent. A target with text keeps the byte-identical V1 write it has
-   * always had; Rust lifts that with `TargetState::from_legacy`, which reads a
-   * nonempty string as present. Its V1 acknowledgement carries no
-   * `target_present`; the caller holds the pair it sent. Presence itself is
-   * state — it is never computed from the text here or anywhere else.
+   * Every target is stated explicitly on the schema-2 wire against the
+   * revision the caller read: `Set(text)`, `Set("")` when present and empty,
+   * `Unset` when absent. The acknowledged segment carries `target_present`
+   * from the receipt. Presence itself is state — it is never computed from
+   * the text here or anywhere else.
    *
    * Returns the underlying promise directly: the editor's save queue counts
    * on the write starting synchronously and settling in one hop.
@@ -621,27 +621,49 @@ export const segmentApi = {
     state: { target: string; present: boolean },
     status: SegmentStatus,
     options: ApiInvokeOptions = { notification: 'interactive' },
-    expectedRevision?: number
+    expectedRevision: number
   ): Promise<Segment | null> => {
-    if (state.target !== '') {
-      return segmentApi.updateTarget(id, state.target, status, options, expectedRevision);
-    }
     return segmentApi.updateTarget(id, state.target, status, options, expectedRevision, state.present ? 'present' : 'absent');
   },
 
+  /**
+   * A status change that leaves the target exactly as it is: schema 2 with
+   * `target: "keep"`, revision-checked. The row's text and presence are the
+   * backend's to keep, so nothing about them travels.
+   */
+  updateStatus: async (
+    id: string,
+    status: SegmentStatus,
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision: number
+  ): Promise<Segment | null> => {
+    if (isTauri()) {
+      const response = await segmentApi.applyEditV2({
+        operation_id: crypto.randomUUID(), segment_id: id,
+        expected_revision: expectedRevision, patch: { target: 'keep', status: { set: status } },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return acknowledgedSnapshotV2(response.outcome.applied.value.segment);
+    }
+    await delay(50);
+    const current = mockSegments.find(s => s.id === id);
+    mockState.updateSegment(id, current?.target ?? '', status);
+    return null;
+  },
+
+  /**
+   * Confirm (mark reviewed) against the revision the caller read. The target
+   * is kept, never restated: a confirmation is a status change.
+   */
   confirm: async (
     id: string,
     options: ApiInvokeOptions = { notification: 'interactive' },
     expectedRevision?: number
   ): Promise<Segment | void> => {
     if (isTauri() && expectedRevision !== undefined) {
-      const response = await segmentApi.applyEdit({
-        operation_id: crypto.randomUUID(), segment_id: id,
-        expected_revision: expectedRevision, patch: { status: { set: 'reviewed' } },
-      }, options);
-      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
-      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
-      return response.outcome.applied.value.segment as unknown as Segment;
+      const acknowledged = await segmentApi.updateStatus(id, 'reviewed', options, expectedRevision);
+      return acknowledged ?? undefined;
     }
     if (isTauri()) {
       return invoke('confirm_segment', { id }, options);

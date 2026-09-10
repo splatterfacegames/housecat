@@ -6,7 +6,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { segmentApi } from '../lib/api';
 import { batchEditApi } from '../lib/batchEditApi';
 import { registerEditorAuthority } from '../lib/editorAuthority';
 import type { Segment } from '../types';
@@ -314,6 +313,7 @@ describe('editor store is V2-only for user actions', () => {
     });
 
     const result = await useEditorStore.getState().batchPropagate();
+    console.log('DEBUG', JSON.stringify(result.outcome), useEditorStore.getState().error);
 
     expect(result).toMatchObject({ outcome: { kind: 'applied' }, propagated: 1, kept: 1, skipped: 0, failed: 0, requestSchema: 2 });
     expect(rows().find(segment => segment.id === 's2')).toMatchObject({ target: 'Shared', target_present: true, revision: 1 });
@@ -356,12 +356,12 @@ describe('editor store is V2-only for user actions', () => {
       // 1. No presence-valued field takes its value from a text test.
       const assignments = [...STORE_SOURCE.matchAll(/\b(target_present|editingTargetPresent|present)\s*:\s*([^,\n}]+)/g)];
       expect(assignments.length).toBeGreaterThan(10);
-      const derived = assignments.filter(([, , value]) => TEXT_TEST.test(value)).map(([match]) => match);
+      const derived = assignments.filter(([, , value]) => TEXT_TEST.test(value ?? '')).map(([match]) => match);
       expect(derived).toEqual([]);
 
       // 2. No function returns a text test as a presence value, except the lift.
       const returns = [...STORE_SOURCE.matchAll(/^[ \t]*return\s+([^;\n]+)/gm)]
-        .filter(([, expression]) => TEXT_TEST.test(expression) && !/target_present/.test(expression));
+        .filter(([, expression]) => TEXT_TEST.test(expression ?? '') && !/target_present/.test(expression ?? ''));
       const lift = STORE_SOURCE.match(/function liftLegacySnapshotPresence[\s\S]*?\n}/)?.[0];
       expect(lift).toBeDefined();
       expect(returns.map(([match]) => match.trim())).toEqual([

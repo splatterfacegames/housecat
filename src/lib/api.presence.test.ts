@@ -108,14 +108,37 @@ describe('target presence IPC bindings', () => {
       ]);
     });
 
-    it('keeps the byte-identical V1 write for a target with text', async () => {
-      // Rust lifts the V1 string with `TargetState::from_legacy`: text is
-      // present. The V1 acknowledgement is passed through untouched; the
-      // caller holds the pair it sent.
-      const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ target: 'hello', revision: 3 } as never);
+    it('states a target with text over V2 as Set(text) and passes the acknowledged pair through', async () => {
+      // Re-targeted under root authority (L02-10): this pinned the
+      // byte-identical V1 write for text. Every save is schema 2 now; the
+      // acknowledgement carries the pair from the receipt.
+      const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ target: 'hello', target_present: true, revision: 3 } as never);
       const acknowledged = await segmentApi.updateTargetState('s1', { target: 'hello', present: true }, 'draft', { notification: 'interactive' }, 2);
-      expect(update.mock.calls).toEqual([['s1', 'hello', 'draft', { notification: 'interactive' }, 2]]);
-      expect(acknowledged).toEqual({ target: 'hello', revision: 3 });
+      expect(update.mock.calls).toEqual([['s1', 'hello', 'draft', { notification: 'interactive' }, 2, 'present']]);
+      expect(acknowledged).toEqual({ target: 'hello', target_present: true, revision: 3 });
+    });
+  });
+
+  describe('updateStatus', () => {
+    it('changes only the status over V2 with the target kept, against the supplied revision', async () => {
+      desktop();
+      tauriInvoke.mockResolvedValue({ operation_id: 'op', outcome: { applied: { operation_id: 'op', value: { changed: true, segment: { ...snapshot('', true), status: 'reviewed' } } } } });
+      const acknowledged = await segmentApi.updateStatus('s1', 'reviewed', { notification: 'interactive' }, 7);
+      expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit_v2', { request: {
+        operation_id: expect.any(String), segment_id: 's1', expected_revision: 7,
+        patch: { target: 'keep', status: { set: 'reviewed' } },
+      } });
+      expect(acknowledged).toMatchObject({ target: '', target_present: true, status: 'reviewed', revision: 8 });
+    });
+
+    it('presents a conflict as a SegmentRevisionConflict and refuses a receipt without presence', async () => {
+      desktop();
+      tauriInvoke.mockResolvedValueOnce({ operation_id: 'op', outcome: { conflict: { entity_ids: ['s1'] } } });
+      await expect(segmentApi.updateStatus('s1', 'reviewed', { notification: 'interactive' }, 7))
+        .rejects.toMatchObject({ name: 'SegmentRevisionConflict' });
+      const { target_present: _dropped, ...legacy } = snapshot('hello', true);
+      tauriInvoke.mockResolvedValueOnce({ operation_id: 'op', outcome: { applied: { operation_id: 'op', value: { changed: true, segment: legacy } } } });
+      await expect(segmentApi.updateStatus('s1', 'reviewed', { notification: 'interactive' }, 7)).rejects.toThrow('presence');
     });
   });
 });
