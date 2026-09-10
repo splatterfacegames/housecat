@@ -792,6 +792,109 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn bilingual_fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("tests/acceptance/competitive/bilingual")
+            .join(name)
+    }
+
+    fn run_oracle(args: &[&std::path::Path], mode: &str) -> std::process::Output {
+        let mut command = std::process::Command::new("python");
+        command.arg(bilingual_fixture("xliff12_oracle.py")).arg(mode);
+        for arg in args {
+            command.arg(arg);
+        }
+        command
+            .output()
+            .expect("Python standard-library oracle is available")
+    }
+
+    /// Item 4: an oracle that never imports HouseCat code accepts the
+    /// product's output — **and rejects mutations of it**. An oracle that has
+    /// not been shown to reject anything has not been shown to check anything;
+    /// the programme has a recorded incident where a DOCX oracle accepted a
+    /// wrong-namespace mutation.
+    #[test]
+    fn python_oracle_accepts_the_export_and_rejects_mutations_of_it() {
+        let fixture = bilingual_fixture("xliff12-inline-v1.xlf");
+        let parser = XliffParser::new();
+        let parsed = parser.parse_file(&fixture).expect("the fixture parses");
+
+        let directory = tempfile::tempdir().unwrap();
+        let candidate = directory.path().join("housecat-export.xlf");
+        parser.write_file(&candidate, &parsed).expect("the export writes");
+
+        let schema = run_oracle(&[candidate.as_path()], "schema");
+        assert!(
+            schema.status.success(),
+            "oracle rejected the product's own output:\n{}",
+            String::from_utf8_lossy(&schema.stderr),
+        );
+        let noop = run_oracle(&[fixture.as_path(), candidate.as_path()], "noop");
+        assert!(
+            noop.status.success(),
+            "oracle found the no-op lossy:\n{}",
+            String::from_utf8_lossy(&noop.stderr),
+        );
+
+        // Negative mutations. Each is well-formed XML, so only the oracle's
+        // own rules can catch it.
+        let written = std::fs::read_to_string(&candidate).unwrap();
+        let mutations: [(&str, String, &str); 5] = [
+            (
+                "the required source-language is dropped",
+                written.replace(r#" source-language="en-US""#, ""),
+                "schema",
+            ),
+            (
+                "the root namespace is wrong (the recorded DOCX incident)",
+                written.replace(
+                    "urn:oasis:names:tc:xliff:document:1.2",
+                    "urn:oasis:names:tc:xliff:document:2.0",
+                ),
+                "schema",
+            ),
+            (
+                "an inline code is delivered as escaped text",
+                written.replace(
+                    r#"<g id="1">Save</g>"#,
+                    r#"&lt;g id="1"&gt;Save&lt;/g&gt;"#,
+                ),
+                "schema",
+            ),
+            (
+                "an inline attribute value is changed",
+                written.replace("x-name-a&quot;b&amp;c", "x-name-abc"),
+                "noop",
+            ),
+            (
+                "a target's text is silently altered",
+                written.replace("保存を押すと", "保存を押したら"),
+                "noop",
+            ),
+        ];
+        for (what, mutated, mode) in mutations {
+            assert_ne!(mutated, written, "the mutation `{what}` did not apply");
+            let path = directory.path().join("mutated.xlf");
+            std::fs::write(&path, &mutated).unwrap();
+            let output = match mode {
+                "schema" => run_oracle(&[path.as_path()], "schema"),
+                _ => run_oracle(&[fixture.as_path(), path.as_path()], "noop"),
+            };
+            assert!(
+                !output.status.success(),
+                "the oracle ACCEPTED a mutation it must reject — {what}:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stderr).starts_with("FAIL:"),
+                "the oracle failed for the wrong reason — {what}:\n{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+    }
+
     #[test]
     fn test_parse_xliff_12() {
         let parser = XliffParser::new();
@@ -804,3 +907,4 @@ mod tests {
         assert_eq!(result.segments[0].target, "こんにちは世界");
     }
 }
+
