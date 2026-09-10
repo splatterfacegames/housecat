@@ -145,21 +145,26 @@ pub(crate) fn import_file_inner(
         metadata: parsed.metadata.properties.clone(),
     };
 
-    // Save project file, replacing any earlier import of the same path
+    // An earlier import of the same relative path is a *reimport*, not a
+    // replacement. This loop used to delete the file's segments and its row,
+    // which is the same destruction `reimport_file` performed and the reason
+    // a translator lost work by dragging an updated file in again rather than
+    // pressing reimport. It reconciles now, through the same service.
     let project_repo = ProjectRepository::new(db);
-    let segment_repo = SegmentRepository::new(db);
-    for existing in project_repo
+    if let Some(existing) = project_repo
         .list_files(&project_uuid)
         .map_err(|e| e.to_string())?
-        .iter()
-        .filter(|f| f.relative_path == project_file.relative_path)
+        .into_iter()
+        .find(|f| f.relative_path == project_file.relative_path)
     {
-        segment_repo
-            .delete_segments_by_file(&existing.id)
-            .map_err(|e| e.to_string())?;
-        project_repo
-            .delete_file(&existing.id)
-            .map_err(|e| e.to_string())?;
+        if existing.format != format {
+            return Err(format!(
+                "format_changed: {} was imported as {:?} and this file parses as {:?}; \
+                 remove the file from the project before importing a different format",
+                existing.filename, existing.format, format
+            ));
+        }
+        return reimport_file_inner(db, &existing.id.to_string());
     }
     project_repo
         .add_file(&project_file)
@@ -174,7 +179,7 @@ pub(crate) fn import_file_inner(
         .collect();
 
     // Save segments
-    segment_repo
+    SegmentRepository::new(db)
         .bulk_insert_segments(&segments)
         .map_err(|e| e.to_string())?;
 
@@ -230,92 +235,55 @@ pub async fn reimport_file(
     reimport_file_inner(&state.db, &file_id)
 }
 
-/// Refuse to reimport a DOCX file. A preserved file's second import is a new
-/// epoch and belongs to L02's reconciliation, which does not exist yet, so
-/// it is refused naming the current epoch; a legacy DOCX file is refused
-/// naming the explicit conversion entry. Nothing is written either way.
-pub(crate) fn refuse_docx_reimport(
-    db: &housecat_core::Database,
-    file_id: Uuid,
-) -> Result<(), String> {
-    use housecat_core::services::docx_delivery::{
-        docx_file_binding, DocxFileBinding, LEGACY_CONVERSION_ENTRY,
-    };
-
-    match docx_file_binding(db, file_id).map_err(|error| format!("{}: {error}", error.code()))? {
-        DocxFileBinding::Preserved { document_epoch, .. } => Err(format!(
-            "docx_reimport_unavailable: file {file_id} is a preserved DOCX at current epoch {document_epoch}; \
-             reimport is L02's reconciliation path, which does not exist yet"
-        )),
-        DocxFileBinding::Legacy => Err(format!(
-            "docx_reimport_unavailable: file {file_id} is a legacy DOCX project; the legacy parser is not an \
-             import route any more, run {LEGACY_CONVERSION_ENTRY} first"
-        )),
-        DocxFileBinding::Inconsistent { reason } => Err(format!("inconsistent: {reason}")),
-    }
-}
+// `refuse_docx_reimport` used to live here (packet L02-11, item 8). Its
+// message said reimport "is L02's reconciliation path, which does not exist
+// yet". Reconciliation exists now, so that sentence had to go — and a
+// preserved DOCX is still refused, by `services::reconcile::
+// refuse_preserved_docx`, for a reason that is actually true: a second import
+// of a preserved document is a new *document epoch*, and reconciliation
+// neither registers nor retires one. A preserved unit is identified by its
+// part URI, paragraph path and content-graph digest, not by a parsed unit id,
+// so this service has nothing to match on. Routing DOCX through it would need
+// the epoch machinery (`services::assets::retire_current_epoch_in_tx` and the
+// preserved import's rebinding), which this slice does not touch.
 
 /// The body of `reimport_file`, testable without a Tauri `State`.
+///
+/// This used to be the whole operation, and the operation was: delete every
+/// segment in the file and insert freshly minted ones. It is now a thin
+/// caller of `services::reconcile::reconcile_file`, which the CLI subcommand
+/// and the MCP tool call identically — so there is no second reimport to
+/// drift, and the headless surfaces can reimport at all, which they could
+/// not before.
+///
+/// The command's return type is unchanged, so the frontend binding is
+/// untouched. The richer [`ReconcileReceipt`](housecat_core::services::reconcile::ReconcileReceipt)
+/// — how many units were preserved, flagged, added or retained — is what the
+/// headless adapters print.
 pub(crate) fn reimport_file_inner(
     db: &housecat_core::Database,
     file_id: &str,
 ) -> Result<ImportResult, String> {
+    use housecat_core::models::{ActorId, OperationId};
+    use housecat_core::services::reconcile::{reconcile_file, ReconcileRequest};
+
     let file_uuid = Uuid::parse_str(file_id).map_err(|e| e.to_string())?;
-    // Get file info
-    let project_repo = ProjectRepository::new(db);
-    let file_info = project_repo
-        .get_file(&file_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("File not found")?;
-    if file_info.format == FileFormat::Docx {
-        refuse_docx_reimport(db, file_uuid)?;
-    }
-
-    // Get project to find absolute path
-    let project = project_repo
-        .get_project(&file_info.project_id)
-        .map_err(|e| e.to_string())?
-        .ok_or("Project not found")?;
-
-    // Construct absolute path - join handles both relative and absolute paths
-    // If relative_path is absolute, join returns it as-is
-    let project_path = PathBuf::from(&project.path);
-    let file_path = project_path.join(&file_info.relative_path);
-    if !file_path.exists() {
-        return Err("Imported file is unavailable".to_string());
-    }
-
-    // Parse file
-    let parsed = parse_file_by_format(&file_path, file_info.format)?;
-
-    // Delete existing segments for this file
-    let segment_repo = SegmentRepository::new(db);
-    segment_repo
-        .delete_segments_by_file(&file_uuid)
-        .map_err(|e| e.to_string())?;
-
-    // Create new segments
-    let segments: Vec<Segment> = parsed
-        .segments
-        .iter()
-        .enumerate()
-        .map(|(i, s)| parsed_segment_to_model(file_uuid, file_info.project_id, i as u32, s))
-        .collect();
-
-    // Save segments
-    segment_repo
-        .bulk_insert_segments(&segments)
-        .map_err(|e| e.to_string())?;
-    project_repo
-        .update_file_metadata(&file_uuid, &parsed.metadata.properties)
-        .map_err(|e| e.to_string())?;
+    let receipt = reconcile_file(
+        db,
+        &ReconcileRequest {
+            file_id: file_uuid,
+            actor_id: ActorId("desktop:reimport".to_string()),
+            operation_id: OperationId(Uuid::new_v4()),
+        },
+    )
+    .map_err(|error| format!("{}: {error}", error.code()))?;
 
     Ok(ImportResult {
-        file_id: file_uuid.to_string(),
-        filename: file_info.filename,
-        segment_count: segments.len(),
-        source_lang: parsed.source_lang,
-        target_lang: parsed.target_lang,
+        file_id: receipt.file_id.to_string(),
+        filename: receipt.filename,
+        segment_count: receipt.segment_count,
+        source_lang: receipt.source_lang,
+        target_lang: receipt.target_lang,
     })
 }
 
@@ -888,6 +856,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), EDITED);
     }
 }
+
+#[cfg(test)]
+#[path = "file_reconcile_tests.rs"]
+mod reconcile_tests;
 
 #[cfg(test)]
 mod docx_import_tests {

@@ -889,6 +889,16 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "file_reimport",
+            "Reimport a project file from disk, reconciling it against the stored segments              instead of replacing them. Incoming units are matched by the parser-supplied              external id where the format gives a stable one, then by exact source text, then by              position; an unchanged unit keeps its identity, target presence pair, status, notes,              lock, speaker, phase and revision history; a unit whose source changed keeps its              translation and is flagged `rejected` for review; a unit that left the source and              carried work is retained in the operation ledger. One transaction, one ledger              operation. A preserved DOCX is refused: a second import is a new document epoch.",
+            schema(
+                json!({
+                    "file_id": p_str("Project file UUID"),
+                }),
+                &["file_id"],
+            ),
+        ),
+        Tool::new(
             "file_export_preserved",
             "Export a preserved DOCX through the accepted engine: the translated package is              rendered from the committed target pairs of every segment under an export lease              and published atomically; an untouched import exports byte-identical to the              original. Refuses a legacy DOCX project (no preserved epoch) with              `legacy_project`, naming its explicit conversion entry. Never falls back to the              string writer.",
             schema(
@@ -1195,6 +1205,7 @@ impl HousecatMcp {
             "mt_translate" => self.mt_translate(params).await,
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
+            "file_reimport" => self.file_reimport(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
             "project_backup" => self.project_backup(params).await,
             "project_restore" => self.project_restore(params).await,
@@ -2290,6 +2301,16 @@ impl HousecatMcp {
         }))
     }
 
+    /// L02-11: the third adapter over `services::reconcile`. Before this,
+    /// neither headless surface could reimport at all.
+    async fn file_reimport(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
+        // The same body the CLI subcommand runs; the service does the work.
+        let receipt =
+            crate::cli::file::reconcile(&self.rt.db, file_id, "mcp:reimport").map_err(internal)?;
+        Self::json_response(serde_json::to_value(receipt).map_err(internal)?)
+    }
+
     async fn file_export_preserved(
         &self,
         params: &JsonObject,
@@ -2791,6 +2812,8 @@ mod tests {
         "mt_translate",
         "file_import",
         "file_export",
+        // L02-11: source reconciliation, reachable headlessly at last.
+        "file_reimport",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
         "project_backup",
@@ -2835,11 +2858,11 @@ mod tests {
     /// four archive tools: 49; L04-05 added `segment_confirm` and
     /// `tm_import_bilingual`: 51; L04-06 added the four project-TM link
     /// operations: 55; L05-04 added the four project-glossary link
-    /// operations: 59.
+    /// operations: 59; L02-11 added `file_reimport`: 60.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 59);
-        assert_eq!(EXPECTED.len(), 59);
+        assert_eq!(tools().len(), 60);
+        assert_eq!(EXPECTED.len(), 60);
     }
 
     #[test]
@@ -4239,6 +4262,81 @@ mod tests {
                 && written.contains("00:00:05.500 --> 00:00:07.000"),
             "the export invented timings instead of using the file's own:\n{written}",
         );
+    }
+
+    /// `file_reimport` reaches the reconciliation service, and reconciles the
+    /// same way the desktop command does: same service, same fixture, same
+    /// outcome. Before L02-11 no headless surface could reimport at all.
+    #[tokio::test]
+    async fn file_reimport_reaches_the_reconciliation_service_and_preserves_work() {
+        use housecat_core::db::{ProjectRepository, SegmentRepository};
+        use housecat_core::models::{SegmentStatus, TargetState};
+
+        const V1: &str = "msgid \"\"\nmsgstr \"\"\n\n\
+msgctxt \"key.a\"\nmsgid \"Alpha\"\nmsgstr \"\"\n\n\
+msgctxt \"key.b\"\nmsgid \"Bravo\"\nmsgstr \"\"\n";
+        const V2: &str = "msgid \"\"\nmsgstr \"\"\n\n\
+msgctxt \"key.b\"\nmsgid \"Bravo\"\nmsgstr \"\"\n\n\
+msgctxt \"key.a\"\nmsgid \"Alpha\"\nmsgstr \"\"\n\n\
+msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
+
+        let tmp = TempDir::new("mcp-reimport");
+        let (mcp, project_id) = server_with_project(tmp.path());
+        let source = tmp.path().join("strings.po");
+        std::fs::write(&source, V1).unwrap();
+        mcp.dispatch("file_import", &import_params(&project_id, &source))
+            .await
+            .expect("file_import");
+
+        let file_id = ProjectRepository::new(&mcp.rt.db)
+            .list_files(&project_id)
+            .unwrap()[0]
+            .id;
+        let segments = SegmentRepository::new(&mcp.rt.db);
+        let a = segments
+            .list_segments_by_file(&file_id)
+            .unwrap()
+            .into_iter()
+            .find(|segment| segment.metadata.original_id.as_deref() == Some("key.a"))
+            .expect("key.a");
+        segments
+            .update_segment_target_state(
+                &a.id,
+                &TargetState::present("アルファ".into()),
+                SegmentStatus::Approved,
+            )
+            .unwrap();
+
+        // The source is reordered and gains a unit.
+        std::fs::write(&source, V2).unwrap();
+        let mut params = JsonObject::new();
+        params.insert("file_id".into(), json!(file_id.to_string()));
+        let response = mcp.dispatch("file_reimport", &params).await.expect("file_reimport");
+        let receipt = successful_body(response);
+        assert_eq!(receipt["preserved"], 2);
+        assert_eq!(receipt["added"], 1);
+        assert_eq!(receipt["changed_source"], 0);
+        assert_eq!(receipt["removed_retained"], 0);
+
+        let after = segments
+            .list_segments_by_file(&file_id)
+            .unwrap()
+            .into_iter()
+            .find(|segment| segment.metadata.original_id.as_deref() == Some("key.a"))
+            .expect("key.a survives");
+        assert_eq!(after.id, a.id, "the segment id survives a headless reimport");
+        assert_eq!(after.target, "アルファ");
+        assert!(after.target_present);
+        assert_eq!(after.status, SegmentStatus::Approved);
+        assert_eq!(after.index, 1, "and it followed its key");
+
+        // An unknown file is the service's file_not_found, not a panic; a
+        // missing argument is invalid params, before the service.
+        let mut unknown = JsonObject::new();
+        unknown.insert("file_id".into(), json!(Uuid::new_v4().to_string()));
+        let error = mcp.dispatch("file_reimport", &unknown).await.unwrap_err();
+        assert!(error.message.starts_with("file_not_found: "), "{}", error.message);
+        assert!(mcp.dispatch("file_reimport", &JsonObject::new()).await.is_err());
     }
 
     /// `file_export_preserved` reaches the service: a legacy DOCX import is
