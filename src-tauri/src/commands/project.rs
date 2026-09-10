@@ -6,6 +6,8 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::core::segmentation::word_count;
+use housecat_core::db::archive_store::AssetStore;
+use housecat_core::services::archive::backup_project_v3;
 use crate::db::{backup_project as write_project_backup, project_backup::restore_project_to, restore_project as restore_project_backup};
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
@@ -86,7 +88,46 @@ pub async fn backup_project(
     destination: String,
 ) -> Result<(), String> {
     let id = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
-    write_project_backup(&state.db, id, &PathBuf::from(destination)).map_err(|e| e.to_string())
+    // Format 3 is what a backup writes now: the complete-history archive. The
+    // format-2 writer stays in the tree only because format-2 archives must
+    // still restore.
+    let store = AssetStore::for_database(&state.db);
+    backup_project_v3(&state.db, &store, id, &PathBuf::from(destination))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Capture the whole workspace: every table, asset and journal, activating
+/// none of it. The honest keep-everything path when a project archive cannot
+/// admit something.
+#[tauri::command]
+pub async fn snapshot_workspace(
+    state: State<'_, AppState>,
+    destination: String,
+) -> Result<(), String> {
+    let store = AssetStore::for_database(&state.db);
+    housecat_core::services::workspace_snapshot::snapshot_workspace(
+        &state.db,
+        &store,
+        &PathBuf::from(destination),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Restore a workspace snapshot into a fresh directory. It never activates the
+/// restored workspace, enables a provider, or replays an operation.
+#[tauri::command]
+pub async fn restore_workspace_snapshot(
+    archive: String,
+    workspace_dir: String,
+) -> Result<(), String> {
+    housecat_core::services::workspace_snapshot::restore_workspace_snapshot(
+        &PathBuf::from(archive),
+        &PathBuf::from(workspace_dir),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Restore a project archive into the local database.
@@ -95,7 +136,17 @@ pub async fn restore_project(
     state: State<'_, AppState>,
     archive: String,
 ) -> Result<String, String> {
-    restore_project_backup(&state.db, &PathBuf::from(archive))
+    // Dispatch on the archive's own manifest: a format-3 archive reaches the
+    // successor reader, every older one the reader it was written for.
+    let path = PathBuf::from(archive);
+    if housecat_core::services::archive::is_successor_archive(&path).map_err(|e| e.to_string())? {
+        let store = AssetStore::for_database(&state.db);
+        let root = state.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        return housecat_core::services::archive::restore_project_v3(&state.db, &store, &path, &root)
+            .map(|receipt| receipt.project_id.to_string())
+            .map_err(|e| e.to_string());
+    }
+    restore_project_backup(&state.db, &path)
         .map(|id| id.to_string())
         .map_err(|e| e.to_string())
 }

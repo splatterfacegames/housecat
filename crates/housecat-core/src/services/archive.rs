@@ -2719,6 +2719,33 @@ fn sync_tree(path: &Path) -> std::io::Result<()> {
 /// admission": exclusive admission, catalog leases, one IMMEDIATE
 /// insertion transaction that also records the journal and pending
 /// admission, then promotion, durability, verification and activation.
+/// Whether this archive declares the successor format.
+///
+/// Adapters dispatch on the archive's own manifest rather than on a caller's
+/// claim: a format-3 archive reaches the successor reader, every older one the
+/// reader it was written for. A file that is not a readable archive at all is
+/// reported as such rather than guessed at.
+pub fn is_successor_archive(archive: &Path) -> ArchiveResult<bool> {
+    let file = std::fs::File::open(archive)
+        .map_err(|error| ArchiveError::Invalid(format!("cannot open the archive: {error}")))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|error| ArchiveError::Invalid(format!("not a readable archive: {error}")))?;
+    let mut entry = match zip.by_name("manifest.json") {
+        Ok(entry) => entry,
+        Err(_) => return Ok(false),
+    };
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut bytes)
+        .map_err(|error| ArchiveError::Invalid(format!("cannot read the manifest: {error}")))?;
+    #[derive(serde::Deserialize)]
+    struct DeclaredFormat {
+        format: u32,
+    }
+    let declared: DeclaredFormat = serde_json::from_slice(&bytes)
+        .map_err(|_| ArchiveError::Invalid("manifest is corrupt".into()))?;
+    Ok(declared.format == crate::db::project_archive_v3::ARCHIVE_FORMAT)
+}
+
 pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, destination_root: &Path) -> ArchiveResult<RestoreReceipt> {
     let read = read_archive(archive, &ARCHIVE_LIMITS)?;
     validate_archive_semantics(&read)?;

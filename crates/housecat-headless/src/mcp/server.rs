@@ -760,6 +760,32 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "project_backup",
+            "Write a complete-history project archive (format 3) to a local path: every attributable row, asset generation, owner and share event, preserved epoch and provenance decision, or an explicit failure naming what could not be attributed. Local file operation.",
+            schema(json!({
+                    "project_id": p_str("Project UUID; the session project is used when omitted"),
+                    "destination": p_str("Local path to write the archive to"),
+                }), &["destination"]),
+        ),
+        Tool::new(
+            "project_restore",
+            "Restore a project archive into this database. The archive's own manifest decides the reader: a format-3 archive reaches the successor reader, an older one the reader it was written for. Local file operation.",
+            schema(json!({ "archive": p_str("Local path to the archive") }), &["archive"]),
+        ),
+        Tool::new(
+            "workspace_snapshot",
+            "Capture the whole workspace - every table including unknown ones, settings and stored credentials as bytes, FTS state, every owned asset generation and every journal - activating none of it. Local file operation.",
+            schema(json!({ "destination": p_str("Local path to write the snapshot to") }), &["destination"]),
+        ),
+        Tool::new(
+            "workspace_restore",
+            "Restore a workspace snapshot into a fresh directory. Nothing is activated: no provider is enabled, no operation is replayed, and unresolved journals stay quarantined with their bytes intact. Local file operation.",
+            schema(json!({
+                    "archive": p_str("Local path to the snapshot"),
+                    "workspace_dir": p_str("Fresh directory to restore into"),
+                }), &["archive", "workspace_dir"]),
+        ),
+        Tool::new(
             "git_checkpoint_create",
             "Commit all current changes in a project's git repository",
             schema(
@@ -1020,6 +1046,10 @@ impl HousecatMcp {
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
+            "project_backup" => self.project_backup(params).await,
+            "project_restore" => self.project_restore(params).await,
+            "workspace_snapshot" => self.workspace_snapshot(params).await,
+            "workspace_restore" => self.workspace_restore(params).await,
             "git_checkpoint_create" => self.git_checkpoint_create(params).await,
             "voice_list_characters" => self.voice_list_characters(params).await,
             "voice_create_character" => self.voice_create_character(params).await,
@@ -1921,6 +1951,48 @@ impl HousecatMcp {
         Self::json_response(serde_json::to_value(receipt).map_err(internal)?)
     }
 
+    // -- archives ----------------------------------------------------------
+
+    async fn project_backup(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let destination = PathBuf::from(req_str(params, "destination")?);
+        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
+        let receipt = housecat_core::services::archive::backup_project_v3(&self.rt.db, &store, project_id, &destination).map_err(internal)?;
+        Self::json_response(json!({
+            "project_id": project_id.to_string(),
+            "destination": destination.to_string_lossy(),
+            "snapshot_id": receipt.snapshot_id.to_string(),
+            "members": receipt.members.len(),
+        }))
+    }
+
+    async fn project_restore(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let archive = PathBuf::from(req_str(params, "archive")?);
+        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
+        // The archive's manifest decides the reader, never the caller.
+        let project_id = if housecat_core::services::archive::is_successor_archive(&archive).map_err(internal)? {
+            let root = self.rt.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+            housecat_core::services::archive::restore_project_v3(&self.rt.db, &store, &archive, &root).map_err(internal)?.project_id
+        } else {
+            housecat_core::db::restore_project(&self.rt.db, &archive).map_err(internal)?
+        };
+        Self::json_response(json!({ "project_id": project_id.to_string(), "archive": archive.to_string_lossy() }))
+    }
+
+    async fn workspace_snapshot(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let destination = PathBuf::from(req_str(params, "destination")?);
+        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
+        housecat_core::services::workspace_snapshot::snapshot_workspace(&self.rt.db, &store, &destination).map_err(internal)?;
+        Self::json_response(json!({ "destination": destination.to_string_lossy() }))
+    }
+
+    async fn workspace_restore(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let archive = PathBuf::from(req_str(params, "archive")?);
+        let workspace_dir = PathBuf::from(req_str(params, "workspace_dir")?);
+        housecat_core::services::workspace_snapshot::restore_workspace_snapshot(&archive, &workspace_dir).map_err(internal)?;
+        Self::json_response(json!({ "archive": archive.to_string_lossy(), "workspace_dir": workspace_dir.to_string_lossy(), "activated": false }))
+    }
+
     // -- git ---------------------------------------------------------------
 
     async fn git_checkpoint_create(
@@ -2369,6 +2441,10 @@ mod tests {
         "file_export",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
+        "project_backup",
+        "project_restore",
+        "workspace_snapshot",
+        "workspace_restore",
         "git_checkpoint_create",
         "voice_list_characters",
         "voice_create_character",
@@ -2391,11 +2467,12 @@ mod tests {
 
     /// The catalogue count is recorded here on purpose so a tool added or
     /// dropped by accident is a visible change. L02-08 raised it from 39 to
-    /// 44; L07-03 added `file_export_preserved`: 45.
+    /// 44; L07-03 added `file_export_preserved`: 45; L00-02 item 10 added the
+    /// four archive tools: 49.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 45);
-        assert_eq!(EXPECTED.len(), 45);
+        assert_eq!(tools().len(), 49);
+        assert_eq!(EXPECTED.len(), 49);
     }
 
     #[test]
