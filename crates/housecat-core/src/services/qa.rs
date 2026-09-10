@@ -1,8 +1,6 @@
 //! Repository-backed QA orchestration over one immutable SQLite read snapshot.
 
-use std::collections::HashSet;
-#[cfg(test)]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior};
 use thiserror::Error;
@@ -13,11 +11,12 @@ use crate::core::{QaEngine, QaTerminologyContext};
 use crate::db::{Database, DbError, SegmentRepository};
 use crate::models::{
     BatchQaResult, GlossaryEntry, MatchInfo, QaProfile, QaResult, Segment, SegmentMetadata,
-    SegmentNote,
+    SegmentNote, VoiceScope,
 };
 use crate::services::terminology::{
     self, GlossarySelection, ProjectTerminology, TerminologyServiceError,
 };
+use crate::services::voice::{self, VoiceError};
 use crate::core::terminology::GlossarySnapshot;
 
 /// Re-exported so the QA tests keep naming the identity version they assert on;
@@ -60,6 +59,21 @@ pub enum QaServiceError {
     },
     #[error("terminology recognition failed: {0}")]
     Recognition(#[from] RecognitionError),
+    #[error("voice scope resolution failed: {0}")]
+    Voice(String),
+}
+
+/// Voice scope resolution reads two rows and validates nothing, so a repository
+/// failure is the only error it can really produce; the second arm keeps any
+/// variant added to `VoiceError` later visible with its own message instead of
+/// silently swallowing it.
+impl From<VoiceError> for QaServiceError {
+    fn from(error: VoiceError) -> Self {
+        match error {
+            VoiceError::Database(error) => Self::Database(error),
+            other => Self::Voice(other.to_string()),
+        }
+    }
 }
 
 /// The glossary snapshot is assembled by `services::terminology`, the one
@@ -111,7 +125,8 @@ pub fn run_project_qa(
     profile: Option<QaProfile>,
 ) -> Result<BatchQaResult, QaServiceError> {
     let prepared = prepare_project_qa(db, project_id, profile, || {})?;
-    run_prepared_project(prepared)
+    let voice_scopes = resolve_voice_scopes(db, &prepared)?;
+    run_prepared_project(prepared, voice_scopes)
 }
 
 struct StoredProjectQa {
@@ -120,6 +135,10 @@ struct StoredProjectQa {
     target_locale: String,
     glossary_ids: Vec<Uuid>,
     stored_profile: QaProfile,
+    /// `ProjectSettings.voice.enabled`. While it is false, no scope is
+    /// resolved and no batch rule sees a voice, which is what makes the
+    /// voice-disabled path byte-identical to the pre-voice one.
+    voice_enabled: bool,
 }
 
 struct LoadedQa {
@@ -136,6 +155,7 @@ struct PreparedQa {
     target_locale: String,
     segments: Vec<Segment>,
     snapshot: Option<GlossarySnapshot>,
+    voice_enabled: bool,
 }
 
 /// The project-scoped inputs `services::terminology` builds a snapshot from.
@@ -236,6 +256,7 @@ where
 }
 
 fn prepare_owned(loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
+    let voice_enabled = loaded.project.voice_enabled;
     if !loaded.terminology_enabled {
         return Ok(PreparedQa {
             profile: loaded.profile,
@@ -243,6 +264,7 @@ fn prepare_owned(loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
             target_locale: loaded.project.target_locale,
             segments: loaded.segments,
             snapshot: None,
+            voice_enabled,
         });
     }
 
@@ -259,6 +281,7 @@ fn prepare_owned(loaded: LoadedQa) -> Result<PreparedQa, QaServiceError> {
         target_locale,
         segments: loaded.segments,
         snapshot: Some(snapshot),
+        voice_enabled,
     })
 }
 
@@ -267,7 +290,10 @@ fn run_prepared_segment(mut prepared: PreparedQa) -> Result<QaResult, QaServiceE
         .segments
         .pop()
         .ok_or_else(|| corrupt("QA preparation", "segment input is missing".to_owned()))?;
-    let engine = QaEngine::new(prepared.profile);
+    // The locale-sensitive rules get the locales the service already resolved,
+    // rather than guessing whether `,` is a decimal point.
+    let engine = QaEngine::new(prepared.profile)
+        .with_locales(&prepared.source_locale, &prepared.target_locale);
     match prepared.snapshot.as_ref() {
         Some(snapshot) => {
             let context = QaTerminologyContext {
@@ -281,8 +307,58 @@ fn run_prepared_segment(mut prepared: PreparedQa) -> Result<QaResult, QaServiceE
     }
 }
 
-fn run_prepared_project(prepared: PreparedQa) -> Result<BatchQaResult, QaServiceError> {
-    let engine = QaEngine::new(prepared.profile);
+/// The voice scope of every segment in the batch, or `None` when the project
+/// has voice disabled — in which case nothing is read and the batch rules
+/// behave exactly as they did before the voice model existed.
+///
+/// Resolution happens after the QA read snapshot has been committed and its
+/// connection released: `voice::scope_for_segment` takes the `Database`, and
+/// the pool is one connection wide for an in-memory database, so calling it
+/// while the snapshot transaction is open would deadlock. The keys it reads
+/// belong to the cast, not to the segments, so reading them just after the
+/// snapshot rather than inside it costs nothing QA depends on.
+///
+/// The cache is keyed on `(speaker_id, phase_id)` — the pair that actually
+/// determines the answer — so the query count is a function of the cast, not
+/// of the script length.
+fn resolve_voice_scopes(
+    db: &Database,
+    prepared: &PreparedQa,
+) -> Result<Option<HashMap<Uuid, VoiceScope>>, QaServiceError> {
+    if !prepared.voice_enabled {
+        return Ok(None);
+    }
+
+    let mut cache: HashMap<(Uuid, Option<Uuid>), VoiceScope> = HashMap::new();
+    let mut scopes = HashMap::new();
+    for segment in &prepared.segments {
+        let Some(speaker_id) = segment.speaker_id else {
+            continue;
+        };
+        let key = (speaker_id, segment.phase_id);
+        let scope = match cache.get(&key) {
+            Some(cached) => cached.clone(),
+            None => {
+                // The one definition of the rule, borrowed rather than copied.
+                let scope = voice::scope_for_segment(db, segment)?;
+                cache.insert(key, scope.clone());
+                scope
+            }
+        };
+        scopes.insert(segment.id, scope);
+    }
+    Ok(Some(scopes))
+}
+
+fn run_prepared_project(
+    prepared: PreparedQa,
+    voice_scopes: Option<HashMap<Uuid, VoiceScope>>,
+) -> Result<BatchQaResult, QaServiceError> {
+    let mut engine = QaEngine::new(prepared.profile)
+        .with_locales(&prepared.source_locale, &prepared.target_locale);
+    if let Some(scopes) = voice_scopes {
+        engine = engine.with_voice_scopes(scopes);
+    }
     match prepared.snapshot.as_ref() {
         Some(snapshot) => {
             let context = QaTerminologyContext {
@@ -324,17 +400,18 @@ fn load_project(
     let source_locale = stored_column(row, "source_lang", "project")?;
     let target_locale = stored_column(row, "target_lang", "project")?;
     let settings = stored_column::<String>(row, "settings", "project settings")?;
-    let (glossary_ids, stored_profile) = parse_settings(&settings)?;
+    let (glossary_ids, stored_profile, voice_enabled) = parse_settings(&settings)?;
     Ok(Some(StoredProjectQa {
         id,
         source_locale,
         target_locale,
         glossary_ids,
         stored_profile,
+        voice_enabled,
     }))
 }
 
-fn parse_settings(raw: &str) -> Result<(Vec<Uuid>, QaProfile), QaServiceError> {
+fn parse_settings(raw: &str) -> Result<(Vec<Uuid>, QaProfile, bool), QaServiceError> {
     // Glossary selection is parsed by the terminology service, so QA and every
     // other recognition caller read the same field with the same rules.
     let glossary_ids = terminology::selected_glossary_ids(raw)?;
@@ -352,7 +429,14 @@ fn parse_settings(raw: &str) -> Result<(Vec<Uuid>, QaProfile), QaServiceError> {
             )
         })?,
     };
-    Ok((glossary_ids, stored_profile))
+    // Voice is off unless the project says otherwise, and a settings blob that
+    // predates the voice model has no `voice` key at all.
+    let voice_enabled = object
+        .get("voice")
+        .and_then(|voice| voice.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok((glossary_ids, stored_profile, voice_enabled))
 }
 
 fn load_segment_identity(
