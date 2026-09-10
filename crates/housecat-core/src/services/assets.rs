@@ -259,35 +259,10 @@ impl<'a> AssetProducers<'a> {
         edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
     ) -> ArchiveStoreResult<ProducerReceipt> {
         self.transact(|tx, _| {
-            let ctx = OwnerContext::open(tx, self.store, owner)?;
-            ctx.require_chain()?;
             if !hold.is_zero() {
                 std::thread::sleep(hold);
             }
-            edit(tx)?;
-            let events = AssetOwnerEventRepository::new(tx);
-            let after = events.capture_owner_row(owner.table, owner.id)?;
-            let asset = ctx.before_asset();
-            let owner_event = events.append(
-                &ctx.lease,
-                NewOwnerEvent {
-                    project_id: ctx.project_id,
-                    owner_table: owner.table,
-                    owner_row_id: owner.id,
-                    action: EventAction::Update,
-                    before: Some(ctx.before.clone()),
-                    after: Some(after.clone()),
-                    before_asset: asset.clone(),
-                    after_asset: asset.clone(),
-                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
-                    membership_before: None,
-                    retained_draft_keys: vec![],
-                    evidence_origin: EvidenceOrigin::Service,
-                    evidence: vec![],
-                },
-            )?;
-            let linked_events = ctx.fan_out(tx, self.store, EventAction::Update, Some(after), asset)?;
-            Ok(ProducerReceipt { owner_event, linked_events, version: None })
+            update_owner_in_tx(tx, self.store, owner, edit)
         })
     }
 
@@ -299,51 +274,7 @@ impl<'a> AssetProducers<'a> {
     /// its source evidence). A file's current preserved epoch becomes
     /// historical, since a current epoch requires its live file.
     pub fn delete(&self, owner: OwnerRef) -> ArchiveStoreResult<ProducerReceipt> {
-        self.transact(|tx, _| {
-            let ctx = OwnerContext::open(tx, self.store, owner)?;
-            ctx.require_chain()?;
-            let versions = AssetVersionRepository::new(tx);
-            if let Some(current) = &ctx.current {
-                versions.retire(&ctx.lease, &current.key())?;
-            }
-            let retained_draft_keys = match owner.table {
-                OwnerTable::ProjectFiles => {
-                    PreservedDocumentRepository::new(tx)
-                        .retire_current(&ctx.lease, owner.id, ctx.project_id)?;
-                    DraftContextRepository::new(tx)
-                        .list_for_file(ctx.project_id, owner.id)?
-                        .into_iter()
-                        .map(|context| context.key)
-                        .collect()
-                }
-                OwnerTable::CharacterCards => vec![],
-            };
-            tx.execute(
-                &format!("DELETE FROM {} WHERE id = ?", owner.table.as_str()),
-                [owner.id.to_string()],
-            )?;
-            let events = AssetOwnerEventRepository::new(tx);
-            let owner_event = events.append(
-                &ctx.lease,
-                NewOwnerEvent {
-                    project_id: ctx.project_id,
-                    owner_table: owner.table,
-                    owner_row_id: owner.id,
-                    action: EventAction::Delete,
-                    before: Some(ctx.before.clone()),
-                    after: None,
-                    before_asset: ctx.before_asset(),
-                    after_asset: None,
-                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
-                    membership_before: None,
-                    retained_draft_keys,
-                    evidence_origin: EvidenceOrigin::Service,
-                    evidence: vec![],
-                },
-            )?;
-            let linked_events = ctx.fan_out(tx, self.store, EventAction::Delete, None, None)?;
-            Ok(ProducerReceipt { owner_event, linked_events, version: None })
-        })
+        self.transact(|tx, _| delete_owner_in_tx(tx, self.store, owner))
     }
 
     // -----------------------------------------------------------------
@@ -530,6 +461,152 @@ target={target}"
     drop(lease);
     tx.commit()?;
     Ok(report)
+}
+
+/// Delete an owner row inside the caller's transaction.
+///
+/// The in-transaction core of [`AssetProducers::delete`], for repositories
+/// that already own a transaction. Generations and draft contexts are
+/// retained exactly as the producer retains them.
+pub fn delete_owner_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    owner: OwnerRef,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    if tx.is_autocommit() {
+        return Err(validation("an owner is deleted inside the caller's transaction"));
+    }
+        let ctx = OwnerContext::open(tx, store, owner)?;
+        ctx.require_chain()?;
+        let versions = AssetVersionRepository::new(tx);
+        if let Some(current) = &ctx.current {
+            versions.retire(&ctx.lease, &current.key())?;
+        }
+        let retained_draft_keys = match owner.table {
+            OwnerTable::ProjectFiles => {
+                PreservedDocumentRepository::new(tx)
+                    .retire_current(&ctx.lease, owner.id, ctx.project_id)?;
+                DraftContextRepository::new(tx)
+                    .list_for_file(ctx.project_id, owner.id)?
+                    .into_iter()
+                    .map(|context| context.key)
+                    .collect()
+            }
+            OwnerTable::CharacterCards => vec![],
+        };
+        tx.execute(
+            &format!("DELETE FROM {} WHERE id = ?", owner.table.as_str()),
+            [owner.id.to_string()],
+        )?;
+        let events = AssetOwnerEventRepository::new(tx);
+        let owner_event = events.append(
+            &ctx.lease,
+            NewOwnerEvent {
+                project_id: ctx.project_id,
+                owner_table: owner.table,
+                owner_row_id: owner.id,
+                action: EventAction::Delete,
+                before: Some(ctx.before.clone()),
+                after: None,
+                before_asset: ctx.before_asset(),
+                after_asset: None,
+                witness: ProjectWitness::Direct { project_id: ctx.project_id },
+                membership_before: None,
+                retained_draft_keys,
+                evidence_origin: EvidenceOrigin::Service,
+                evidence: vec![],
+            },
+        )?;
+        let linked_events = ctx.fan_out(tx, store, EventAction::Delete, None, None)?;
+        Ok(ProducerReceipt { owner_event, linked_events, version: None })
+
+}
+
+/// Open an owner's chain inside the caller's transaction, if it has none.
+///
+/// Rows that predate the asset catalog have no chain, and every producer
+/// requires one. Adopting at the moment such a row is first edited records
+/// its pre-edit state as the chain's opening fact, which is the same rule
+/// [`transfer_card_in_tx`] applies to a link that predates the catalog.
+/// Returns whether a chain was opened.
+pub fn adopt_owner_if_new_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    owner: OwnerRef,
+) -> ArchiveStoreResult<bool> {
+    if tx.is_autocommit() {
+        return Err(validation("an owner is adopted inside the caller's transaction"));
+    }
+    let ctx = OwnerContext::open(tx, store, owner)?;
+    if ctx.has_chain {
+        return Ok(false);
+    }
+    let events = AssetOwnerEventRepository::new(tx);
+    let after = events.capture_owner_row(owner.table, owner.id)?;
+    let asset = ctx.before_asset();
+    events.append(
+        &ctx.lease,
+        NewOwnerEvent {
+            project_id: ctx.project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action: EventAction::Adopt,
+            before: None,
+            after: Some(after.clone()),
+            before_asset: None,
+            after_asset: asset.clone(),
+            witness: ProjectWitness::Direct { project_id: ctx.project_id },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    ctx.fan_out(tx, store, EventAction::Adopt, Some(after), asset)?;
+    Ok(true)
+}
+
+/// Record an owner-row edit inside the caller's transaction.
+///
+/// The in-transaction core of [`AssetProducers::update`], for repositories
+/// that already own a transaction and must not open a second one. An owner
+/// edited outside the producers leaves a gap in its chain that every later
+/// producer has to reconcile, so the ordinary edit paths record themselves.
+pub fn update_owner_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    owner: OwnerRef,
+    edit: impl FnOnce(&Connection) -> ArchiveStoreResult<()>,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    if tx.is_autocommit() {
+        return Err(validation("an owner edit is recorded inside the caller's transaction"));
+    }
+    let ctx = OwnerContext::open(tx, store, owner)?;
+    ctx.require_chain()?;
+    edit(tx)?;
+    let events = AssetOwnerEventRepository::new(tx);
+    let after = events.capture_owner_row(owner.table, owner.id)?;
+    let asset = ctx.before_asset();
+    let owner_event = events.append(
+        &ctx.lease,
+        NewOwnerEvent {
+            project_id: ctx.project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action: EventAction::Update,
+            before: Some(ctx.before.clone()),
+            after: Some(after.clone()),
+            before_asset: asset.clone(),
+            after_asset: asset.clone(),
+            witness: ProjectWitness::Direct { project_id: ctx.project_id },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    let linked_events = ctx.fan_out(tx, store, EventAction::Update, Some(after), asset)?;
+    Ok(ProducerReceipt { owner_event, linked_events, version: None })
 }
 
 /// Retire a file's current preserved epoch inside the caller's transaction.
