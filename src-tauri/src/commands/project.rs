@@ -8,7 +8,10 @@ use uuid::Uuid;
 use crate::core::segmentation::word_count;
 use housecat_core::db::archive_store::AssetStore;
 use housecat_core::services::archive::backup_project_v3;
-use crate::db::{backup_project as write_project_backup, project_backup::restore_project_to, restore_project as restore_project_backup};
+// The legacy writer is gone from this adapter: `backup_project` always writes
+// format 3 now. The legacy *readers* stay, because a translator's older archive
+// must still restore.
+use crate::db::{project_backup::restore_project_to, restore_project as restore_project_backup};
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::{LanguageCode, Project, ProjectFile, ProjectStats};
