@@ -48,6 +48,10 @@ impl QaEngine {
     pub fn check_segment(&self, segment: &Segment) -> QaResult {
         let mut issues = Vec::new();
 
+        if target_is_decided_empty(segment) {
+            return QaResult::with_issues(segment.id, issues);
+        }
+
         for rule in &self.profile.rules {
             if !rule.enabled {
                 continue;
@@ -67,8 +71,12 @@ impl QaEngine {
         segment: &Segment,
         context: &QaTerminologyContext<'_>,
     ) -> Result<QaResult, RecognitionError> {
-        let recognition = self.recognize_terminology(segment, context)?;
         let mut issues = Vec::new();
+        if target_is_decided_empty(segment) {
+            return Ok(QaResult::with_issues(segment.id, issues));
+        }
+
+        let recognition = self.recognize_terminology(segment, context)?;
 
         for rule in &self.profile.rules {
             if !rule.enabled {
@@ -174,7 +182,13 @@ impl QaEngine {
 
         TerminologyRecognizer::recognize(TerminologyRecognitionRequest {
             source: &segment.source,
-            target: Some(&segment.target),
+            // Presence audit: an absent target is not an empty target, it is the
+            // absence of one. `Some("")` asserted a target that does not exist;
+            // `None` says what is true. The recognizer produces no target hits
+            // for either, so no finding changes — only the claim does.
+            target: segment
+                .target_present
+                .then_some(segment.target.as_str()),
             source_locale: context.source_locale,
             target_locale: context.target_locale,
             snapshot: context.snapshot,
@@ -308,10 +322,17 @@ impl QaEngine {
                 continue;
             }
 
-            // Get unique non-empty translations
+            // Presence audit: **presence-gated, and deliberately still
+            // text-filtered**. Only a present target can be a translation
+            // variant at all. A present-empty target is a decision that this
+            // source renders as nothing, and comparing "nothing" against a
+            // rendering as if the two were rival wordings would report a
+            // consistency defect that does not exist — so it stays out of the
+            // variant set, exactly as it did before, but now because it has no
+            // content rather than because emptiness was read as absence.
             let translations: Vec<&str> = group
                 .iter()
-                .filter(|s| !s.target.trim().is_empty())
+                .filter(|s| s.target_present && !s.target.trim().is_empty())
                 .map(|s| s.target.trim())
                 .collect();
 
@@ -352,8 +373,10 @@ impl QaEngine {
                 );
 
                 // Mark all segments in this group with the issue
+                // Presence audit: the same gate as the variant set above, so a
+                // segment is only ever accused of an inconsistency it is part of.
                 for segment in &group {
-                    if !segment.target.trim().is_empty() {
+                    if segment.target_present && !segment.target.trim().is_empty() {
                         issues.insert(
                             segment.id,
                             QaIssue {
@@ -415,8 +438,16 @@ impl QaEngine {
     // Individual checks
     // =========================================================
 
+    /// Presence audit: **decided on the pair**.
+    ///
+    /// `("", 0)` is an absent target — nobody has translated this segment — and
+    /// remains the blocking Error it always was. `("", 1)` is a present target
+    /// that is deliberately empty, and is never this Error: it is a decision,
+    /// not an omission. A present target that is non-empty but whitespace-only
+    /// is also not this rule's business; presence is the whole test, so the
+    /// verdict can never be re-derived from the text.
     fn check_empty_target(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        if segment.target.trim().is_empty() && !segment.source.trim().is_empty() {
+        if !segment.target_present && !segment.source.trim().is_empty() {
             Some(QaIssue {
                 rule_id: rule.id.clone(),
                 rule_name: rule.name.clone(),
@@ -433,8 +464,18 @@ impl QaEngine {
         }
     }
 
+    /// Presence audit: **presence-gated, then text-compared**.
+    ///
+    /// The rule is about two texts being the same, so it needs text on both
+    /// sides; the `!target.is_empty()` guard is that requirement, not a presence
+    /// test. The presence conjunct is stated explicitly so the rule never reads
+    /// emptiness as absence: an absent target is empty, so the added conjunct
+    /// changes no outcome, and a present-empty target never reaches here.
     fn check_untranslated(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        if !segment.target.is_empty() && segment.source.trim() == segment.target.trim() {
+        if segment.target_present
+            && !segment.target.is_empty()
+            && segment.source.trim() == segment.target.trim()
+        {
             Some(QaIssue {
                 rule_id: rule.id.clone(),
                 rule_name: rule.name.clone(),
@@ -1365,6 +1406,21 @@ impl QaEngine {
     }
 }
 
+/// A target that is present and empty — the pair `("", 1)`.
+///
+/// This is a finished decision: the correct rendering of this source is nothing.
+/// Every QA rule is a statement about target *content* measured against source
+/// content, and there is no target content here, so every one of them would be
+/// asserting something false — that a tag is missing from a translation that
+/// deliberately has no text, that a number was dropped, that a URL was lost.
+/// The pair is the only thing that can tell this apart from an untranslated
+/// segment, which is why presence may never be re-derived from emptiness.
+///
+/// An **absent** target `("", 0)` is not this, and is checked exactly as before.
+fn target_is_decided_empty(segment: &Segment) -> bool {
+    segment.target_present && segment.target.is_empty()
+}
+
 /// Bracket variants that are considered interchangeable between languages, so a
 /// Japanese target using `（）` still matches an English source using `()`.
 const BRACKET_CLASSES: &[(&[char], &[char])] = &[
@@ -1431,10 +1487,23 @@ mod tests {
         Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, source.to_string())
     }
 
+    /// A **present** target carrying `target`. Presence is stated, never
+    /// derived: `make_segment_with_target(src, "")` is the present-empty pair
+    /// `("", 1)`, which the old helper could not express at all.
     fn make_segment_with_target(source: &str, target: &str) -> Segment {
+        make_segment_with_pair(source, target, true)
+    }
+
+    /// The explicit pair. `present = false` requires an empty target, which is
+    /// the only absent state the model allows.
+    fn make_segment_with_pair(source: &str, target: &str, present: bool) -> Segment {
+        assert!(
+            present || target.is_empty(),
+            "an absent target must be empty"
+        );
         let mut seg = Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, source.to_string());
         seg.target = target.to_string();
-        seg.target_present = !target.is_empty();
+        seg.target_present = present;
         seg
     }
 
@@ -1469,6 +1538,72 @@ mod tests {
         let segment = make_segment("Hello");
         let result = engine.check_segment(&segment);
         assert!(result.has_errors());
+    }
+
+    #[test]
+    fn absent_target_is_a_missing_translation_and_present_empty_is_not() {
+        let engine = QaEngine::new(QaProfile::default());
+
+        let absent = make_segment_with_pair("Hello", "", false);
+        let absent_result = engine.check_segment(&absent);
+        assert!(
+            absent_result
+                .issues
+                .iter()
+                .any(|i| i.rule_id == "empty_target" && i.severity == QaSeverity::Error),
+            "{:?}",
+            absent_result.issues
+        );
+
+        let present_empty = make_segment_with_pair("Hello", "", true);
+        let present_result = engine.check_segment(&present_empty);
+        assert!(
+            present_result.issues.is_empty(),
+            "a deliberately empty target is a decision, not a defect: {:?}",
+            present_result.issues
+        );
+        assert!(present_result.passed);
+    }
+
+    #[test]
+    fn present_empty_target_silences_every_content_rule() {
+        let engine = QaEngine::new(QaProfile::default());
+        // A source rich enough to trip tags, placeholders, numbers, URLs,
+        // emails, dates, currency, measurement and spacing all at once.
+        let source = " <b>Visit</b> https://example.com or mail a@b.com about \
+                      {count} items on 2024-01-15 for $12.00 over 10 km. ";
+
+        let present_empty = engine.check_segment(&make_segment_with_pair(source, "", true));
+        assert!(
+            present_empty.issues.is_empty(),
+            "{:?}",
+            present_empty.issues
+        );
+
+        // The same source with an absent target still reports, so the silence
+        // above is presence, not a disabled rule set.
+        let absent = engine.check_segment(&make_segment_with_pair(source, "", false));
+        assert!(!absent.issues.is_empty());
+    }
+
+    #[test]
+    fn present_empty_target_is_not_an_inconsistency_variant() {
+        let engine = QaEngine::new(inconsistency_profile(true));
+        let segments = vec![
+            make_segment_with_target("Same source", "rendered"),
+            make_segment_with_pair("Same source", "", true),
+            make_segment_with_pair("Same source", "", false),
+        ];
+
+        let batch = engine.check_batch(&segments);
+        assert!(
+            batch
+                .results
+                .iter()
+                .all(|result| result.issues.is_empty()),
+            "{:?}",
+            batch.results
+        );
     }
 
     #[test]

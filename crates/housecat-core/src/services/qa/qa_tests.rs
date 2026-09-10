@@ -97,10 +97,36 @@ fn create_segment(
     source: &str,
     target: &str,
 ) {
+    // An empty target here means the absent pair `("", 0)`, which is what every
+    // pre-existing test in this file meant. `create_segment_with_pair` states
+    // the present-empty case, which cannot be derived from the text.
+    create_segment_with_pair(
+        db,
+        id,
+        file_id,
+        project_id,
+        index,
+        source,
+        target,
+        !target.is_empty(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_segment_with_pair(
+    db: &Database,
+    id: Uuid,
+    file_id: Uuid,
+    project_id: Uuid,
+    index: u32,
+    source: &str,
+    target: &str,
+    target_present: bool,
+) {
     let mut segment = Segment::new(file_id, project_id, index, source.to_owned());
     segment.id = id;
     segment.target = target.to_owned();
-    segment.target_present = !target.is_empty();
+    segment.target_present = target_present;
     SegmentRepository::new(db)
         .create_segment(&segment)
         .expect("create segment");
@@ -157,6 +183,46 @@ fn assert_corrupt(error: QaServiceError) {
         matches!(error, QaServiceError::CorruptStoredData { .. }),
         "unexpected error: {error:?}"
     );
+}
+
+/// The presence invariant, through the service rather than the engine: the
+/// pair is what `row_to_segment` loads and what QA must decide on.
+#[test]
+fn absent_target_errors_and_present_empty_target_does_not_through_the_service() {
+    for (present, expect_error) in [(false, true), (true, false)] {
+        let db = Database::in_memory().expect("database");
+        create_project(
+            &db,
+            PROJECT_ID,
+            "en",
+            "fr",
+            profile(vec![rule("empty_target", QaSeverity::Error, true)]),
+            Vec::new(),
+        );
+        create_file(&db, FILE_ID, PROJECT_ID);
+        create_segment_with_pair(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "", present);
+
+        let result = run_segment_qa(&db, &SEGMENT_ID, None).expect("QA succeeds");
+        assert_eq!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "empty_target"),
+            expect_error,
+            "target_present={present}: {:?}",
+            result.issues
+        );
+
+        let batch = run_project_qa(&db, &PROJECT_ID, None).expect("project QA succeeds");
+        assert_eq!(batch.results.len(), 1);
+        assert_eq!(
+            batch.results[0]
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "empty_target"),
+            expect_error,
+        );
+    }
 }
 
 #[test]
