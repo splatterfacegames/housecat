@@ -345,6 +345,17 @@ pub async fn export_file(
     // Convert to ParsedFile
     let mut parsed =
         parsed_file_from_database(&file_info, &segments).map_err(|error| error.to_string())?;
+    // A file imported before languages were persisted, or exported to a
+    // different format (which drops the source format's properties), still
+    // has a language pair to declare: the project's. Non-fatal by design —
+    // a missing project row must not turn an export into an error here.
+    if let Ok(Some(project)) = project_repo.get_project(&file_info.project_id) {
+        crate::parser::apply_project_language_fallback(
+            &mut parsed,
+            project.source_lang.as_str(),
+            project.target_lang.as_str(),
+        );
+    }
     // Formats that rewrite strings in place need the imported file as a template,
     // so untranslated lines and non-translatable fields survive the export.
     if format_needs_source_template(&format) {

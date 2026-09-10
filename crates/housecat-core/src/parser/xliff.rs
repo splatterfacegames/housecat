@@ -10,7 +10,25 @@ use quick_xml::writer::Writer;
 use crate::models::FileFormat;
 use super::{
     BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult,
+    SOURCE_LANGUAGE_KEY, TARGET_LANGUAGE_KEY,
 };
+
+/// Record the language pair a document declared into the file-level property
+/// map, so the import adapters persist it and the database projection can
+/// hand it back to the writer. XLIFF 1.2 requires `source-language` on
+/// `<file>`; without this the pair was read, shown to the caller and dropped.
+fn persist_language_pair(
+    metadata: &mut FileMetadata,
+    source_lang: Option<&String>,
+    target_lang: Option<&String>,
+) {
+    if let Some(lang) = source_lang {
+        metadata.properties.insert(SOURCE_LANGUAGE_KEY.to_string(), lang.clone());
+    }
+    if let Some(lang) = target_lang {
+        metadata.properties.insert(TARGET_LANGUAGE_KEY.to_string(), lang.clone());
+    }
+}
 
 /// XLIFF parser supporting both 1.2 and 2.0
 pub struct XliffParser {
@@ -209,6 +227,7 @@ impl XliffParser {
             buf.clear();
         }
 
+        persist_language_pair(&mut metadata, source_lang.as_ref(), target_lang.as_ref());
         Ok(ParsedFile {
             segments,
             source_lang,
@@ -222,7 +241,7 @@ impl XliffParser {
         let mut segments = Vec::new();
         let mut source_lang = None;
         let mut target_lang = None;
-        let metadata = FileMetadata::default();
+        let mut metadata = FileMetadata::default();
         
         let mut buf = Vec::new();
         let mut current_segment: Option<ParsedSegment> = None;
@@ -332,6 +351,7 @@ impl XliffParser {
             buf.clear();
         }
 
+        persist_language_pair(&mut metadata, source_lang.as_ref(), target_lang.as_ref());
         Ok(ParsedFile {
             segments,
             source_lang,
@@ -364,6 +384,19 @@ impl BilingualParser for XliffParser {
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        // XLIFF 1.2 makes `source-language` required on `<file>`. Emitting the
+        // document without it produces a deliverable a client's tool is
+        // entitled to refuse, and silence is the defect: fail by name, before
+        // anything is created, so no invalid artifact is left behind.
+        let source_lang = file.source_lang.as_deref().filter(|lang| !lang.is_empty()).ok_or_else(|| {
+            ParserError::InvalidFormat(
+                "XLIFF export requires a source language: XLIFF 1.2 makes source-language a \
+                 required attribute of <file>. The file declared none at import and the \
+                 project has none to fall back on."
+                    .to_string(),
+            )
+        })?;
+
         let mut output = File::create(path)?;
         let mut writer = Writer::new_with_indent(&mut output, b' ', 2);
 
@@ -380,9 +413,7 @@ impl BilingualParser for XliffParser {
 
         // File element
         let mut file_start = BytesStart::new("file");
-        if let Some(ref lang) = file.source_lang {
-            file_start.push_attribute(("source-language", lang.as_str()));
-        }
+        file_start.push_attribute(("source-language", source_lang));
         if let Some(ref lang) = file.target_lang {
             file_start.push_attribute(("target-language", lang.as_str()));
         }

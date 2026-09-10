@@ -258,9 +258,19 @@ impl FileArgs {
                 } else {
                     Default::default()
                 };
-                let parsed = housecat_core::parser::segments_to_parsed_file(
+                let mut parsed = housecat_core::parser::segments_to_parsed_file(
                     &segments, file_info.format, &file_info.filename, &template,
                 )?;
+                // Same fallback the desktop export uses: a file that never
+                // persisted a language pair still belongs to a project that
+                // declares one. Non-fatal if the project row is gone.
+                if let Ok(Some(project)) = project_repo.get_project(&file_info.project_id) {
+                    housecat_core::parser::apply_project_language_fallback(
+                        &mut parsed,
+                        project.source_lang.as_str(),
+                        project.target_lang.as_str(),
+                    );
+                }
 
                 match format.as_str() {
                     "xliff" => XliffParser::new().write_file(&path, &parsed),
@@ -325,9 +335,14 @@ impl FileArgs {
                     let result: anyhow::Result<()> = (|| {
                         let segments = segment_repo.list_segments_by_file(&file_info.id)
                             .map_err(|e| anyhow::anyhow!("reading segments: {}", e))?;
-                        let parsed = housecat_core::parser::segments_to_parsed_file(
+                        let mut parsed = housecat_core::parser::segments_to_parsed_file(
                             &segments, file_info.format, &file_info.filename, &file_info.metadata,
                         ).map_err(|e| anyhow::anyhow!("projecting segments: {}", e))?;
+                        housecat_core::parser::apply_project_language_fallback(
+                            &mut parsed,
+                            project.source_lang.as_str(),
+                            project.target_lang.as_str(),
+                        );
                         housecat_core::parser::write_file_by_format(&full_path, &parsed)
                             .map_err(|e| anyhow::anyhow!("writing file: {}", e))?;
                         Ok(())
