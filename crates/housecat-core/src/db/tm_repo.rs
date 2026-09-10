@@ -611,6 +611,60 @@ pub fn find_tm_link(
     Ok(link)
 }
 
+/// One `project_tm_links` row together with the type of the memory it points
+/// at — everything a caller needs to decide whether the project may *write*
+/// to that memory.
+///
+/// [`super::ProjectRepository::get_linked_tm_ids`] returns only the ids,
+/// discarding `priority` and `read_only`, so no caller outside
+/// `confirm_to_tm_in_tx` could see the read-only flag at all. This is the
+/// adjacent read that can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTmLink {
+    /// The linked memory.
+    pub tm_id: Uuid,
+    /// Search priority; lower sorts first.
+    pub priority: i32,
+    /// The project may read this memory but must not write to it.
+    pub read_only: bool,
+    /// What kind of memory it is. A Master or Reference memory is never a
+    /// write destination however the link is flagged.
+    pub tm_type: TmType,
+}
+
+/// Every memory linked to `project_id`, in priority order, with its type and
+/// its read-only flag, on the given connection.
+///
+/// Ordered by `(priority, tm_id)` so the choice a caller makes from this list
+/// is deterministic when two links share a priority.
+pub fn list_project_tm_links(
+    conn: &Connection,
+    project_id: &Uuid,
+) -> DbResult<Vec<ProjectTmLink>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT l.tm_id, l.priority, l.read_only, m.tm_type
+        FROM project_tm_links l
+        JOIN translation_memories m ON m.id = l.tm_id
+        WHERE l.project_id = ?
+        ORDER BY l.priority, l.tm_id
+        "#,
+    )?;
+    let links = stmt
+        .query_map([project_id.to_string()], |row| {
+            let tm_id: String = row.get(0)?;
+            let tm_type: String = row.get(3)?;
+            Ok(ProjectTmLink {
+                tm_id: Uuid::parse_str(&tm_id).unwrap_or_else(|_| Uuid::nil()),
+                priority: row.get(1)?,
+                read_only: row.get::<_, i64>(2)? != 0,
+                tm_type: str_to_tm_type(&tm_type),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links)
+}
+
 /// Insert one unit and bump its memory's entry count, on the given
 /// connection. [`TmRepository::add_tu`] is this on a pooled connection.
 pub fn insert_tu(conn: &Connection, tu: &TranslationUnit) -> DbResult<()> {

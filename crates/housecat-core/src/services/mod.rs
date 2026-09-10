@@ -7,6 +7,7 @@
 pub mod archive;
 pub mod assets;
 pub mod character;
+pub mod confirm;
 pub mod docx_delivery;
 pub mod edit;
 pub mod find_replace;
