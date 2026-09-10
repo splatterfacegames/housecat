@@ -119,6 +119,14 @@ pub(crate) fn serialize_inline_fragment(text: &str) -> String {
     out
 }
 
+/// File-level property naming the XLIFF version a document declared.
+///
+/// It exists because `ProjectFile::format` cannot carry it: a 2.x document
+/// named `.xlf` is detected from its extension as [`FileFormat::Xliff`], so
+/// the stored format says 1.2 while the reader parsed 2.0. Without this the
+/// export had no way to know it was about to downgrade a document.
+pub const XLIFF_VERSION_KEY: &str = "housecat:xliff-version";
+
 /// Record the language pair a document declared into the file-level property
 /// map, so the import adapters persist it and the database projection can
 /// hand it back to the writer. XLIFF 1.2 requires `source-language` on
@@ -166,10 +174,20 @@ impl XliffParser {
         let mut in_note = false;
         let mut current_text = String::new();
 
+        let mut version = None;
+
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(ref e)) => {
                     match e.name().as_ref() {
+                        b"xliff" => {
+                            for attr in e.attributes().flatten() {
+                                if attr.key.as_ref() == b"version" {
+                                    version =
+                                        Some(String::from_utf8_lossy(&attr.value).to_string());
+                                }
+                            }
+                        }
                         b"file" => {
                             // Extract source-language and target-language
                             for attr in e.attributes().flatten() {
@@ -316,6 +334,10 @@ impl XliffParser {
         }
 
         persist_language_pair(&mut metadata, source_lang.as_ref(), target_lang.as_ref());
+        metadata.properties.insert(
+            XLIFF_VERSION_KEY.to_string(),
+            version.unwrap_or_else(|| "1.2".to_string()),
+        );
         Ok(ParsedFile {
             segments,
             source_lang,
@@ -334,6 +356,7 @@ impl XliffParser {
         let mut buf = Vec::new();
         let mut current_segment: Option<ParsedSegment> = None;
         let mut current_unit_id: Option<String> = None;
+        let mut version = None;
         let mut in_source = false;
         let mut in_target = false;
         let mut current_text = String::new();
@@ -345,6 +368,10 @@ impl XliffParser {
                         b"xliff" => {
                             for attr in e.attributes().flatten() {
                                 match attr.key.as_ref() {
+                                    b"version" => {
+                                        version =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    }
                                     b"srcLang" => {
                                         source_lang = Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
@@ -440,6 +467,10 @@ impl XliffParser {
         }
 
         persist_language_pair(&mut metadata, source_lang.as_ref(), target_lang.as_ref());
+        metadata.properties.insert(
+            XLIFF_VERSION_KEY.to_string(),
+            version.unwrap_or_else(|| "2.0".to_string()),
+        );
         Ok(ParsedFile {
             segments,
             source_lang,
@@ -472,6 +503,28 @@ impl BilingualParser for XliffParser {
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        // This writer emits XLIFF 1.2 and only 1.2. A 2.x document must not
+        // leave under its own filename as a 1.2 file as though nothing had
+        // happened — refusing by name is honest; downgrading in silence is
+        // not. The stored format cannot be trusted for this (a 2.x file named
+        // `.xlf` is detected as `Xliff`), so the version the reader recorded
+        // decides.
+        let declared_version = file
+            .metadata
+            .properties
+            .get(XLIFF_VERSION_KEY)
+            .map(String::as_str);
+        if file.format == FileFormat::Xliff2
+            || declared_version.is_some_and(|version| version.starts_with('2'))
+        {
+            return Err(ParserError::Unsupported(format!(
+                "this XLIFF was read as version {} and HouseCat can only write XLIFF 1.2; \
+                 writing it would silently downgrade the client's document. Export it to a \
+                 different format, or re-import it as 1.2.",
+                declared_version.unwrap_or("2.0"),
+            )));
+        }
+
         // XLIFF 1.2 makes `source-language` required on `<file>`. Emitting the
         // document without it produces a deliverable a client's tool is
         // entitled to refuse, and silence is the defect: fail by name, before
@@ -687,6 +740,56 @@ mod tests {
         assert_eq!(serialize_inline_fragment("<b>bold</b>"), "&lt;b&gt;bold&lt;/b&gt;");
         assert_eq!(serialize_inline_fragment("<gone>"), "&lt;gone&gt;");
         assert_eq!(serialize_inline_fragment(r#"<g id="1">x</g>"#), r#"<g id="1">x</g>"#);
+    }
+
+    const XLIFF_20_SAMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ja">
+  <file id="f1" original="test.txt">
+    <unit id="u1">
+      <segment>
+        <source>Hello World</source>
+        <target>こんにちは世界</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>"#;
+
+    /// Item 3: a 2.x document does not leave as a 1.2 document in silence.
+    #[test]
+    fn an_xliff_2_0_document_is_refused_rather_than_downgraded() {
+        let parser = XliffParser::new();
+        let parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
+        assert_eq!(parsed.format, FileFormat::Xliff2);
+        assert_eq!(parsed.source_lang.as_deref(), Some("en"));
+        assert_eq!(
+            parsed.metadata.properties.get(XLIFF_VERSION_KEY).map(String::as_str),
+            Some("2.0"),
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("downgraded.xlf");
+        let error = parser
+            .write_file(&path, &parsed)
+            .expect_err("a 2.0 document must not be written as 1.2");
+        assert!(error.to_string().contains("downgrade"), "{error}");
+        assert!(!path.exists(), "a refused export left an artifact behind");
+
+        // And the version the reader recorded survives the database
+        // projection, which is the path that actually loses the format: a 2.x
+        // file named `.xlf` is stored as `FileFormat::Xliff`.
+        let projected = crate::parser::parsed_file_with_preserved_metadata(
+            parsed.segments.clone(),
+            FileFormat::Xliff,
+            "downgraded.xlf",
+            &parsed.metadata.properties,
+        )
+        .unwrap();
+        assert_eq!(projected.format, FileFormat::Xliff);
+        let error = parser.write_file(&path, &projected).expect_err(
+            "the stored format says 1.2; only the recorded version prevents the downgrade",
+        );
+        assert!(error.to_string().contains("downgrade"), "{error}");
+        assert!(!path.exists());
     }
 
     #[test]
