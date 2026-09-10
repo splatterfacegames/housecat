@@ -28,7 +28,7 @@ use crate::db::archive_store::{
     NewOwnerEvent, Phase, PreservedReference,
     NewProvenanceDecision, OperationProvenanceRepository, OwnerTable, PreservedDocumentRepository,
     PreservedDocumentRow, ProjectWitness, ProvenanceClassification, ProvenanceDecisionRow,
-    RetainedManifestVerifier, SharedCardLink, DOCX_PRESERVED_V1,
+    EvidenceKind, RetainedManifestVerifier, SharedCardLink, DOCX_PRESERVED_V1,
 };
 use crate::db::Database;
 use crate::models::operation_v2::TargetState;
@@ -404,6 +404,134 @@ impl<'a> AssetProducers<'a> {
 /// recorded in `staged` for the caller to discard if it does not commit.
 /// `AssetProducers::register_preserved_original` is this in its own
 /// transaction.
+/// What an adoption pass did, per draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftAdoptionReport {
+    /// Drafts that now have a retained context.
+    pub adopted: Vec<DraftContextKey>,
+    /// Drafts that could not be adopted, each with the reason. These still
+    /// refuse a project backup by name; adoption never invents a witness for
+    /// a draft whose segment or file is gone.
+    pub unadoptable: Vec<(DraftContextKey, String)>,
+}
+
+/// Give pre-cutover drafts the source context the archive requires.
+///
+/// Drafts written before draft contexts existed have no `draft_source_contexts`
+/// row, and a project backup refuses each of them by name rather than dropping
+/// a translator's unsaved text. This pass supplies the one thing that is
+/// missing, from facts the draft row itself already carries.
+///
+/// The evidence is derived, never asserted: the digest witnesses the draft's
+/// own durable key, base revision and target pair, so re-running the pass over
+/// an unchanged row reproduces the same reference. Where the file still has a
+/// preserved epoch or an adopted source generation, the producer binds to that
+/// instead and the evidence is unused — adoption never downgrades a bindable
+/// draft to `legacy_unbound`.
+///
+/// A draft whose segment is gone is reported, not adopted. There is nothing
+/// left to witness, and inventing a binding would be the silent loss this
+/// whole path exists to prevent.
+pub fn adopt_legacy_draft_contexts(
+    db: &Database,
+    store: &AssetStore,
+    project_id: Uuid,
+) -> ArchiveStoreResult<DraftAdoptionReport> {
+    let mut conn = db.get().map_err(|error| validation(error.to_string()))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Held for the whole pass: adoption must not interleave with a producer
+    // retiring the very generation a context is about to reference.
+    let lease = AssetCatalogLease::acquire(&tx, store, project_id)?;
+    let mut report = DraftAdoptionReport { adopted: Vec::new(), unadoptable: Vec::new() };
+    let drafts: Vec<(String, Uuid, i64, i64, String, bool)> = {
+        let mut statement = tx.prepare(
+            "SELECT client_id, segment_id, generation, base_revision, latest_target, latest_target_present
+             FROM edit_drafts WHERE project_id = ? ORDER BY client_id, segment_id",
+        )?;
+        let rows = statement.query_map([project_id.to_string()], |row| {
+            let segment: String = row.get(1)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                segment,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)? != 0,
+            ))
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            let (client_id, segment, generation, base_revision, target, present) = row?;
+            let segment_id = Uuid::parse_str(&segment)
+                .map_err(|_| validation("edit_drafts holds a non-canonical segment id"))?;
+            collected.push((client_id, segment_id, generation, base_revision, target, present));
+        }
+        collected
+    };
+
+    let contexts = DraftContextRepository::new(&tx);
+    for (client_id, segment_id, generation, base_revision, target, present) in drafts {
+        let key = DraftContextKey { client_id: client_id.clone(), project_id, segment_id, generation };
+        if contexts.find(&key)?.is_some() {
+            continue;
+        }
+        // A draft context witnesses a live segment. The producer treats a
+        // missing one as a hard error; for an adoption pass over rows nobody
+        // is editing, it is a fact to report rather than a reason to abort
+        // every other draft in the project.
+        let segment_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM segments WHERE id = ? AND project_id = ?)",
+            rusqlite::params![segment_id.to_string(), project_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !segment_exists {
+            report.unadoptable.push((
+                key,
+                "the draft's segment no longer exists; there is nothing left to witness".to_string(),
+            ));
+            continue;
+        }
+        let latest_target = TargetState::try_new(target.clone(), present)
+            .map_err(|error| validation(format!("draft holds an impossible target pair: {error}")))?;
+        let witness = format!(
+            "housecat.draft-adoption.v1
+client={client_id}
+project={project_id}
+segment={segment_id}
+generation={generation}
+base_revision={base_revision}
+present={present}
+target={target}"
+        );
+        let request = DraftContextRequest {
+            client_id,
+            project_id,
+            segment_id,
+            generation,
+            base_revision,
+            latest_target,
+            legacy_evidence: Some(LegacyAdoptionEvidence {
+                origin: EvidenceOrigin::VerifiedLegacyEvidence,
+                references: vec![EvidenceReference {
+                    evidence_id: Uuid::new_v4(),
+                    artifact_sha256: sha256_hex(witness.as_bytes()),
+                    kind: EvidenceKind::RetainedScopeRecord,
+                }],
+            }),
+        };
+        match capture_draft_context_in_tx(&tx, &request)? {
+            DraftContextOutcome::Captured(row) => report.adopted.push(row.key),
+            DraftContextOutcome::Unbindable { file_id, reason } => {
+                report.unadoptable.push((key, format!("file {file_id}: {reason}")));
+            }
+        }
+    }
+    drop(contexts);
+    drop(lease);
+    tx.commit()?;
+    Ok(report)
+}
+
 /// Retire a file's current preserved epoch inside the caller's transaction.
 ///
 /// Registering a replacement epoch requires the previous one to be historical

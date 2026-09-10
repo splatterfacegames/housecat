@@ -506,6 +506,47 @@ fn a_restored_archive_whose_draft_context_was_removed_or_altered_is_refused_with
 // Pre-cutover drafts: no implicit legacy_unbound, refusal stays by name
 // ---------------------------------------------------------------------------
 
+/// Packet L00-02, item 6: adoption gives a pre-cutover draft the context the
+/// archive requires, so a backup stops refusing it — without inventing a
+/// binding for a draft there is nothing left to witness.
+#[test]
+fn adopting_legacy_draft_contexts_unblocks_backup_and_reports_what_it_cannot_bind() {
+    let ws = workspace();
+    let seed = seed_project(&ws);
+    let conn = ws.db.get().unwrap();
+    let fixture = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/archive-v3/drafts/pre-cutover-draft.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&fixture.replace("@PROJECT@", &seed.p.to_string()).replace("@SEGMENT@", &seed.segments[2].to_string())).unwrap();
+    // A second draft whose segment no longer exists: nothing to witness.
+    let orphan = Uuid::new_v4();
+    insert_draft(&conn, "orphan-client", seed.p, orphan, 0, 3, ("lost", 1), None);
+    assert_eq!(context_rows(&conn, seed.p).len(), 0);
+    drop(conn);
+
+    let report = crate::services::assets::adopt_legacy_draft_contexts(&ws.db, &ws.store, seed.p).unwrap();
+    assert_eq!(report.adopted.len(), 1, "{report:?}");
+    assert_eq!(report.adopted[0].segment_id, seed.segments[2]);
+    assert_eq!(report.adopted[0].generation, 5);
+    assert_eq!(report.unadoptable.len(), 1, "{report:?}");
+    assert_eq!(report.unadoptable[0].0.segment_id, orphan);
+
+    // The adopted draft now backs up; the orphan still refuses by name.
+    let conn = ws.db.get().unwrap();
+    assert_eq!(context_rows(&conn, seed.p).len(), 1);
+    conn.execute("DELETE FROM edit_drafts WHERE client_id = 'orphan-client'", []).unwrap();
+    drop(conn);
+    let destination = backup_path(&ws, "adopted.housecat");
+    backup_project_v3(&ws.db, &ws.store, seed.p, &destination).expect("the adopted draft no longer blocks backup");
+    assert!(destination.exists());
+
+    // Re-running the pass is a no-op: the context is already retained.
+    let again = crate::services::assets::adopt_legacy_draft_contexts(&ws.db, &ws.store, seed.p).unwrap();
+    assert!(again.adopted.is_empty() && again.unadoptable.is_empty(), "{again:?}");
+    assert_eq!(context_rows(&ws.db.get().unwrap(), seed.p).len(), 1);
+}
+
 #[test]
 fn a_pre_cutover_draft_without_a_context_still_fails_backup_naming_it() {
     let ws = workspace();
