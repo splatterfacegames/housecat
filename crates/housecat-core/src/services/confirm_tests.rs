@@ -541,6 +541,109 @@ fn a_revised_target_confirmed_again_is_a_second_unit() {
 }
 
 // =========================================================
+// L04-06: the end-to-end assertion L04-05 could not make
+// =========================================================
+
+/// A project exactly as it exists in the wild before this slice: its memories
+/// named only in `settings.tm_ids`, no `project_tm_links` row anywhere.
+/// Returns `(memory id, segment)` after adoption has run.
+pub(crate) fn adopted_legacy_project(fx: &Fixture) -> (Uuid, Segment) {
+    let mut tm = TranslationMemory::new_master(
+        "Legacy project memory".to_string(),
+        LanguageCode::new_unchecked("ja-JP"),
+        LanguageCode::new_unchecked("en-US"),
+    );
+    tm.tm_type = TmType::Project;
+    TmRepository::new(&fx.db).create_tm(&tm).unwrap();
+    {
+        let conn = fx.db.get().unwrap();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                fx.project_id.to_string(),
+                serde_json::json!({ "tm_ids": [tm.id.to_string()] }).to_string()
+            ],
+        )
+        .unwrap();
+        let links: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM project_tm_links WHERE project_id = ?",
+                [fx.project_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(links, 0, "before: the table nothing ever wrote");
+    }
+
+    // Opening the database is what adopts it.
+    crate::db::run_migrations(&fx.db).unwrap();
+
+    let seg = segment(fx, 0, "きらい", "I hate you.", true);
+    (tm.id, seg)
+}
+
+/// The whole point of the slice. A project that has only ever recorded its
+/// memories in the settings blob — which is every project in the wild —
+/// adopts them on open, and a confirm in it then actually learns. Before this,
+/// `resolve_policy` honestly answered `NoEligibleProjectTm` in every real
+/// project, because nothing outside tests had ever written a link row.
+#[test]
+fn a_confirm_in_an_adopted_pre_existing_project_learns_a_unit() {
+    let fx = fixture();
+    let (tm_id, seg) = adopted_legacy_project(&fx);
+
+    let links = ProjectRepository::new(&fx.db)
+        .get_project_tm_links(&fx.project_id)
+        .unwrap();
+    assert_eq!(links.len(), 1, "after: adopted");
+    assert_eq!(links[0].tm_id, tm_id);
+    assert_eq!(links[0].priority, 0);
+    assert!(!links[0].read_only);
+
+    let receipt = confirm_segment(&fx.db, &request(seg.id)).unwrap();
+
+    assert!(receipt.learned, "{receipt:?}");
+    assert_eq!(receipt.not_learned, None);
+    let rows = units(&fx);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["tm_id"], tm_id.to_string());
+    assert_eq!(rows[0]["source"], "きらい");
+    assert_eq!(rows[0]["target"], "I hate you.");
+    assert_eq!(rows[0]["origin"], "confirm");
+}
+
+/// And the same project, matched afterwards, gives the words back: the loop
+/// closes. `tm_ids: []` resolves the project's own memories.
+#[test]
+fn what_a_confirm_learned_comes_back_as_a_match_in_the_same_project() {
+    let fx = fixture();
+    let (tm_id, seg) = adopted_legacy_project(&fx);
+    confirm_segment(&fx.db, &request(seg.id)).unwrap();
+
+    let matches = crate::services::tm_match::find_matches(
+        &std::sync::Arc::new(fx.db),
+        &crate::services::tm_match::TmMatchQuery {
+            source_text: "きらい".to_string(),
+            source_lang: "ja-JP".to_string(),
+            target_lang: "en-US".to_string(),
+            tm_ids: Vec::new(),
+            project_id: fx.project_id.to_string(),
+            preceding_source: None,
+            following_source: None,
+            fuzzy_threshold: None,
+            segment_id: None,
+            voice_scope: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(matches.len(), 1, "{matches:?}");
+    assert_eq!(matches[0].tu.tm_id, tm_id);
+    assert_eq!(matches[0].tu.target, "I hate you.");
+    assert_eq!(matches[0].score, 100);
+}
+
+// =========================================================
 // L04-06 item 6: a confirm is a journalled operation
 // =========================================================
 

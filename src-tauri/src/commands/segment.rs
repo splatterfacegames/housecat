@@ -652,6 +652,80 @@ mod tests {
         .unwrap()
     }
 
+    /// The same project as `seed_confirmable`, but recorded the way every
+    /// project in the wild actually is: memories named only in
+    /// `settings.tm_ids`, `project_tm_links` empty. Opening the database
+    /// adopts them. Returns `(segment_id, tm_id)`.
+    fn seed_legacy_confirmable(db: &housecat_core::Database) -> (Uuid, Uuid) {
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let tm = Uuid::new_v4();
+        let segment = Uuid::new_v4();
+        {
+            let conn = db.get().unwrap();
+            conn.execute(
+                "INSERT INTO translation_memories (id,name,tm_type,source_lang,target_lang,created_at,modified_at,entry_count)
+                 VALUES (?,'Project TM','project','ja-JP','en-US','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0)",
+                [tm.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?,'JA','ja-JP','en-US','.',?)",
+                params![
+                    project.to_string(),
+                    serde_json::json!({ "tm_ids": [tm.to_string()] }).to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?,?,'f.txt','txt','f.txt')",
+                params![file.to_string(), project.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+                 VALUES (?,?,?,0,'きらい','I hate you.',1,'translated','[]','{}',0)",
+                params![segment.to_string(), file.to_string(), project.to_string()],
+            )
+            .unwrap();
+            let links: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM project_tm_links WHERE project_id = ?",
+                    [project.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(links, 0, "before: no link rows at all");
+        }
+        housecat_core::db::run_migrations(db).unwrap();
+        (segment, tm)
+    }
+
+    /// The end-to-end assertion L04-05 could not make, through the desktop
+    /// adapter: a project that has only ever recorded its memories in the
+    /// settings blob adopts them on open, and the desktop confirm then
+    /// actually learns a unit in it.
+    #[test]
+    fn the_desktop_confirm_learns_in_an_adopted_pre_existing_project() {
+        let db = housecat_core::Database::in_memory().unwrap();
+        let (segment, tm) = seed_legacy_confirmable(&db);
+
+        let outcome = confirm_segment_outcome(&db, &segment.to_string(), Some(0)).unwrap();
+
+        match outcome {
+            ConfirmOutcome::Confirmed(receipt) => {
+                assert!(receipt.learned, "{receipt:?}");
+                assert_eq!(receipt.tm.as_ref().unwrap().tm_id, tm);
+            }
+            other => panic!("{other:?}"),
+        }
+        let units = unit_rows(&db);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0]["tm_id"], tm.to_string());
+        assert_eq!(units[0]["target"], "I hate you.");
+        assert_eq!(units[0]["created_by"], "desktop:local");
+    }
+
     #[test]
     fn the_desktop_confirm_learns_one_unit_in_the_project_tm() {
         let db = housecat_core::Database::in_memory().unwrap();

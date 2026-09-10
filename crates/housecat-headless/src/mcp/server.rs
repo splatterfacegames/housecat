@@ -3550,6 +3550,62 @@ mod tests {
         serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 
+    /// A project TM recorded the way every project in the wild records one:
+    /// named in `settings.tm_ids`, with no `project_tm_links` row. Opening
+    /// the database is what adopts it.
+    fn legacy_project_tm(mcp: &HousecatMcp, project_id: &Uuid) -> Uuid {
+        use housecat_core::models::{LanguageCode, TmType, TranslationMemory};
+
+        let mut tm = TranslationMemory::new_master(
+            "Project TM".into(),
+            LanguageCode::new_unchecked("ja"),
+            LanguageCode::new_unchecked("en"),
+        );
+        tm.tm_type = TmType::Project;
+        housecat_core::db::TmRepository::new(&mcp.rt.db)
+            .create_tm(&tm)
+            .unwrap();
+        {
+            let conn = mcp.rt.db.get().unwrap();
+            conn.execute(
+                "UPDATE projects SET settings = ?2 WHERE id = ?1",
+                [
+                    project_id.to_string(),
+                    json!({ "tm_ids": [tm.id.to_string()] }).to_string(),
+                ],
+            )
+            .unwrap();
+            let links: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM project_tm_links WHERE project_id = ?",
+                    [project_id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(links, 0, "before: no link rows at all");
+        }
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        tm.id
+    }
+
+    /// The end-to-end assertion L04-05 could not make, through the MCP
+    /// adapter: adoption on open, then a confirm that actually learns.
+    #[tokio::test]
+    async fn mcp_segment_confirm_learns_in_an_adopted_pre_existing_project() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let tm = legacy_project_tm(&mcp, &project_id);
+        set_target(&mcp, &segment_id, 0, "I hate you.").await;
+
+        let receipt = confirm(&mcp, &segment_id, 1).await;
+
+        assert_eq!(receipt["learned"], json!(true), "{receipt}");
+        assert_eq!(receipt["tm"]["tm_id"], json!(tm.to_string()));
+        let units = stored_units(&mcp, &tm);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0].target, "I hate you.");
+        assert_eq!(units[0].created_by.as_deref(), Some("mcp:local"));
+    }
+
     /// The MCP tool reaches the same confirm service, writes into the same
     /// resolved destination and leaves the same unit the desktop command and
     /// the CLI leave.
