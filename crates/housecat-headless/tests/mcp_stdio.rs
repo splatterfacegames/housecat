@@ -68,6 +68,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "voice_few_shot",
     // L02-08: version-fixed V2 surface (explicit target presence).
     "segment_edit_v2",
+    "segment_confirm",
     "segment_batch_v2",
     "segment_grid_v2",
     "segment_undo_v2",

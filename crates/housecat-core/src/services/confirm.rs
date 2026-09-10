@@ -169,6 +169,11 @@ pub struct ConfirmRequest {
 /// What a confirm did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmReceipt {
+    /// The attempt this receipt belongs to. Echoed so an adapter that
+    /// generated the id (the CLI does, when one is not supplied) can print it
+    /// for a retry, and so the receipt can be matched to the
+    /// `confirm.operation_id` property on the unit.
+    pub operation_id: OperationId,
     /// The segment confirmed.
     pub segment_id: Uuid,
     /// Its revision after the confirm.
@@ -433,6 +438,7 @@ fn confirm_in_tx(
 
     let learned = tm.as_ref().is_some_and(|r| r.created);
     Ok(ConfirmReceipt {
+        operation_id: request.operation_id,
         segment_id: request.segment_id,
         revision: RevisionToken(revision),
         status: CONFIRMED_STATUS,

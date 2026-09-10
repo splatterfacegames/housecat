@@ -405,6 +405,35 @@ fn every_adapter_reaches_the_shared_archive_services() {
     }
 }
 
+/// Gate 7b — every adapter reaches the one confirm service (L04-05).
+///
+/// Confirming is the moment the product's central loop closes, and it is now
+/// one function: a front end that cannot name it has a copy of it, which is
+/// exactly how the desktop and the CLI came to confirm two different ways
+/// before this slice.
+#[test]
+fn every_adapter_reaches_the_shared_confirm_service() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let adapters = [
+        "src-tauri/src/commands/segment.rs",
+        "crates/housecat-headless/src/cli/segment.rs",
+        "crates/housecat-headless/src/mcp/server.rs",
+    ];
+    for adapter in adapters {
+        let source = std::fs::read_to_string(repo.join(adapter))
+            .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        assert!(
+            source.contains("services::confirm"),
+            "{adapter} does not reach services::confirm; an adapter that cannot name the \
+             service has a copy of it",
+        );
+        assert!(
+            source.contains("ConfirmRequest"),
+            "{adapter} does not build a ConfirmRequest",
+        );
+    }
+}
+
 /// Gate 8 — the presence pair is representable end to end through the model
 /// that every adapter shares. A pair the model refuses cannot reach storage,
 /// and the three legitimate populations all survive it.

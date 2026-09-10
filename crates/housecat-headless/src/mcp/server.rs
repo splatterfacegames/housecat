@@ -238,6 +238,18 @@ struct McpEditRequestV2 {
     draft_key: Option<housecat_core::models::DraftKey>,
 }
 
+/// Arguments for `segment_confirm`. `tm_id` names a destination outright;
+/// omitted, the project's own links decide.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpConfirmRequest {
+    segment_id: Uuid,
+    operation_id: housecat_core::models::OperationId,
+    expected_revision: housecat_core::models::RevisionToken,
+    #[serde(default)]
+    tm_id: Option<Uuid>,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct McpBatchRequestV2 {
@@ -482,6 +494,28 @@ fn tools() -> Vec<Tool> {
                     "draft_key": p_str("Optional draft key"),
                 }),
                 &["segment_id", "expected_revision", "operation_id", "patch"],
+            ),
+        ),
+        Tool::new(
+            "segment_confirm",
+            "Confirm one segment: mark it reviewed and file its translation in the project's \
+             writable project TM, in a single transaction — if the TM write is refused the \
+             status change is rolled back with it. The destination is resolved from the \
+             project's own links (a Master or Reference memory, and a read-only link, are \
+             never destinations); pass `tm_id` to name one instead, and an ineligible one \
+             fails the confirm. Target presence is read as a pair and never inferred from \
+             the text: a confirm whose target is absent, or present but empty (a deliberate \
+             empty translation), succeeds and learns nothing. Returns a receipt: \
+             `{revision, status, status_changed, tm, learned, not_learned}`.",
+            schema(
+                json!({
+                    "segment_id": p_str("Segment UUID"),
+                    "expected_revision": p_int("Revision returned by the segment read this confirm is based on"),
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact confirm"},
+                    "tm_id": p_str("Optional project TM UUID to file the unit in"),
+                }),
+                &["segment_id", "expected_revision", "operation_id"],
             ),
         ),
         Tool::new(
@@ -1024,6 +1058,7 @@ impl HousecatMcp {
             "segment_update" => self.segment_update(params).await,
             "segment_find" => self.segment_find(params).await,
             "segment_edit_v2" => self.segment_edit_v2(params).await,
+            "segment_confirm" => self.segment_confirm(params).await,
             "segment_batch_v2" => self.segment_batch_v2(params).await,
             "segment_grid_v2" => self.segment_grid_v2(params).await,
             "segment_undo_v2" => self.segment_undo_v2(params).await,
@@ -1314,6 +1349,30 @@ impl HousecatMcp {
             .map_err(internal)?;
         let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
         outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
+    }
+
+    /// Confirm a segment through the one confirm service the desktop command
+    /// and the CLI subcommand also call.
+    async fn segment_confirm(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::confirm::{confirm_segment, ConfirmRequest};
+        use housecat_core::services::tm_write::ConfirmTmPolicy;
+
+        let request: McpConfirmRequest = decode_args(params)?;
+        let core = ConfirmRequest {
+            segment_id: request.segment_id,
+            actor_id: mcp_actor(),
+            operation_id: request.operation_id,
+            expected_revision: Some(request.expected_revision),
+            policy: request
+                .tm_id
+                .map(|tm_id| ConfirmTmPolicy::ProjectResource { tm_id }),
+        };
+        let db = Arc::clone(&self.rt.db);
+        let receipt = tokio::task::spawn_blocking(move || confirm_segment(&db, &core))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        Self::ok(receipt)
     }
 
     async fn segment_batch_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
@@ -2459,6 +2518,7 @@ mod tests {
         "voice_few_shot",
         // L02-08: version-fixed V2 surface (explicit target presence).
         "segment_edit_v2",
+        "segment_confirm",
         "segment_batch_v2",
         "segment_grid_v2",
         "segment_undo_v2",
@@ -2468,11 +2528,11 @@ mod tests {
     /// The catalogue count is recorded here on purpose so a tool added or
     /// dropped by accident is a visible change. L02-08 raised it from 39 to
     /// 44; L07-03 added `file_export_preserved`: 45; L00-02 item 10 added the
-    /// four archive tools: 49.
+    /// four archive tools: 49; L04-05 added `segment_confirm`: 50.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 49);
-        assert_eq!(EXPECTED.len(), 49);
+        assert_eq!(tools().len(), 50);
+        assert_eq!(EXPECTED.len(), 50);
     }
 
     #[test]
@@ -3249,6 +3309,124 @@ mod tests {
         (dir, mcp, project_id, segment_id)
     }
 
+    // -- L04-05 item 3: segment_confirm -------------------------------------
+
+    /// The units actually stored in `tm_id`, read straight back out of the
+    /// memory rather than taken from the tool's receipt.
+    fn stored_units(
+        mcp: &HousecatMcp,
+        tm_id: &Uuid,
+    ) -> Vec<housecat_core::models::TranslationUnit> {
+        housecat_core::db::TmRepository::new(&mcp.rt.db)
+            .export_snapshot(tm_id)
+            .unwrap()
+            .map(|(_, units)| units)
+            .unwrap_or_default()
+    }
+
+    /// A writable project TM linked to `project_id`.
+    fn link_project_tm(mcp: &HousecatMcp, project_id: &Uuid) -> Uuid {
+        use housecat_core::models::{LanguageCode, TmType, TranslationMemory};
+
+        let mut tm = TranslationMemory::new_master(
+            "Project TM".into(),
+            LanguageCode::new_unchecked("ja"),
+            LanguageCode::new_unchecked("en"),
+        );
+        tm.tm_type = TmType::Project;
+        housecat_core::db::TmRepository::new(&mcp.rt.db)
+            .create_tm(&tm)
+            .unwrap();
+        housecat_core::db::ProjectRepository::new(&mcp.rt.db)
+            .link_tm(project_id, &tm.id, 0, false)
+            .unwrap();
+        tm.id
+    }
+
+    /// Give the fixture segment a target through the V2 edit tool, so its
+    /// presence is stated rather than derived, and return the tool receipt.
+    async fn set_target(mcp: &HousecatMcp, segment_id: &Uuid, revision: i64, text: &str) {
+        let mut edit = JsonObject::new();
+        edit.insert("segment_id".into(), json!(segment_id.to_string()));
+        edit.insert("expected_revision".into(), json!(revision));
+        edit.insert("operation_id".into(), json!(Uuid::new_v4().to_string()));
+        edit.insert("patch".into(), json!({"target": {"set": text}}));
+        let (failed, body) = structured_result(mcp, "segment_edit_v2", &edit).await;
+        assert!(!failed, "{body}");
+    }
+
+    async fn confirm(mcp: &HousecatMcp, segment_id: &Uuid, revision: i64) -> Value {
+        let mut params = JsonObject::new();
+        params.insert("segment_id".into(), json!(segment_id.to_string()));
+        params.insert("expected_revision".into(), json!(revision));
+        params.insert("operation_id".into(), json!(Uuid::new_v4().to_string()));
+        let response = mcp.dispatch("segment_confirm", &params).await.unwrap();
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        assert!(!result.is_error.unwrap_or(false));
+        let wire = serde_json::to_value(&result).unwrap();
+        serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// The MCP tool reaches the same confirm service, writes into the same
+    /// resolved destination and leaves the same unit the desktop command and
+    /// the CLI leave.
+    #[tokio::test]
+    async fn mcp_segment_confirm_learns_one_unit_in_the_project_tm() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let tm = link_project_tm(&mcp, &project_id);
+        set_target(&mcp, &segment_id, 0, "I hate you.").await;
+
+        let receipt = confirm(&mcp, &segment_id, 1).await;
+        assert_eq!(receipt["learned"], json!(true));
+        assert_eq!(receipt["status"], json!("reviewed"));
+        assert_eq!(receipt["not_learned"], Value::Null);
+        assert_eq!(receipt["tm"]["tm_id"], json!(tm.to_string()));
+
+        let units = stored_units(&mcp, &tm);
+        assert_eq!(units.len(), 1, "{units:?}");
+        assert_eq!(units[0].target, "I hate you.");
+        assert_eq!(units[0].origin.as_deref(), Some("confirm"));
+        assert_eq!(units[0].created_by.as_deref(), Some("mcp:local"));
+        let props = &units[0].metadata.properties;
+        assert_eq!(props["confirm.segment_id"], segment_id.to_string());
+        assert_eq!(props["confirm.revision"], "2");
+        assert!(props.contains_key("confirm.operation_id"));
+        assert!(props.contains_key("confirm.file_id"));
+    }
+
+    /// Confirming the same segment again at the same revision is idempotent:
+    /// one unit, `created: false`.
+    #[tokio::test]
+    async fn mcp_segment_confirm_is_idempotent_at_one_revision() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let tm = link_project_tm(&mcp, &project_id);
+        set_target(&mcp, &segment_id, 0, "I hate you.").await;
+
+        let first = confirm(&mcp, &segment_id, 1).await;
+        let second = confirm(&mcp, &segment_id, 2).await;
+
+        assert_eq!(first["learned"], json!(true));
+        assert_eq!(second["learned"], json!(false));
+        assert_eq!(second["tm"]["tu_id"], first["tm"]["tu_id"]);
+        assert_eq!(second["tm"]["created"], json!(false));
+        assert_eq!(stored_units(&mcp, &tm).len(), 1);
+    }
+
+    /// A project with no eligible memory confirms and learns nothing, and the
+    /// receipt names the reason instead of failing or falling back.
+    #[tokio::test]
+    async fn mcp_segment_confirm_without_a_project_tm_learns_nothing() {
+        let (_dir, mcp, _project_id, segment_id) = edit_fixture().await;
+        set_target(&mcp, &segment_id, 0, "I hate you.").await;
+
+        let receipt = confirm(&mcp, &segment_id, 1).await;
+        assert_eq!(receipt["learned"], json!(false));
+        assert_eq!(receipt["not_learned"], json!("no_eligible_project_tm"));
+        assert_eq!(receipt["tm"], Value::Null);
+    }
+
     #[tokio::test]
     async fn mcp_qa_uses_stored_profile_and_selected_glossary() {
         use housecat_core::db::{GlossaryRepository, ProjectRepository, SegmentRepository};
@@ -3607,6 +3785,7 @@ mod tests {
 
     const V2_TOOLS: &[&str] = &[
         "segment_edit_v2",
+        "segment_confirm",
         "segment_batch_v2",
         "segment_grid_v2",
         "segment_undo_v2",
