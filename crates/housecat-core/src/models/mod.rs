@@ -19,7 +19,7 @@ pub mod mt;
 // Re-export project types (excluding MtProviderConfig which is in mt module)
 pub use project::{
     Project, ProjectSettings, MtProviderType, CustomField, CustomFieldType,
-    ProjectStats, ProjectFile, FileFormat, FileStats, Client,
+    ProjectStats, ProjectFile, FileFormat, FileStats, Client, SegmentationSettings,
 };
 // Character / voice model. Distinct from character_card above: a card is an
 // imported payload, a character is an identity with ordered narrative phases.
