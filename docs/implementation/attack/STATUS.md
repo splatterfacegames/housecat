@@ -965,3 +965,40 @@ CLAUDE.md. That merge has not been made — it is a separate decision, and Wave 
 continues on the integration branch.
 
 Wave B is complete: B0-B6 all integrated. Wave C is next.
+
+## Wave C1 opened 2026-09-10: dispatch
+
+Three independent read-only lane surveys at `ed5a453`, each required to cite
+`file:line`, are recorded in `waves/C1-survey.md`. They corrected several
+standing beliefs: L03-03's adapter wiring **does** now exist (STATUS.md's
+earlier "actual caller wiring remains required" is stale), and the Lindera /
+UniDic dependency **is** committed (the earlier "no production dictionary
+dependency has been adopted" is likewise stale). Where the surveys contradict a
+lane summary, the code wins.
+
+Wave docs: `waves/C1-plan.md` (ordering and standing constraints),
+`C1-requirements.md` (the 120 routed source requirements, quoted),
+`C1-scenarios.md` (the 33 parent acceptance scenarios that reach C1),
+`C1-survey.md` (the evidence).
+
+Packets frozen at `c46e783` and dispatched from it:
+
+- **L05-03** — one recognizer, reached by every caller. Three implementations
+  of glossary matching exist and disagree; the accepted recognizer is reached
+  by QA alone. `attack/l05-03-one-recognizer`, target `B:\housecat\target-c1-l05`.
+- **L04-05** — confirm-to-TM, and one match path. The confirm participant has
+  sixteen tests and no caller, so translate/confirm/reuse does not close; the
+  desktop's private match path hardcodes `voice: None`.
+  `attack/l04-05-confirm-to-tm`, target `B:\housecat\target-c1-l04`.
+- **L03-04** — QA correctness: presence-awareness, three reachable panics,
+  four cited latent defects, the fifteen untested rules. Written and frozen;
+  **held pending a free target slot**, not blocked on either running lane.
+
+Each packet names its own out-of-scope debt explicitly so the lane's remaining
+work stays visible rather than being quietly closed by a green suite.
+
+Disk before dispatch: 67 GB free at 99%. Removed the stale `target-a4` (A4 is
+integrated at `bd0fa29`) and `target-review-sdl-ab2df77` caches plus one
+incremental dir, both pure Cargo build output carrying `CACHEDIR.TAG` — 87 GB
+free. That permits two concurrent worker targets, not three, which is why
+L03-04 is held.
