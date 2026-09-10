@@ -507,19 +507,26 @@ impl<'a> ProjectRepository<'a> {
         Ok(())
     }
 
-    /// Get linked TM IDs for a project
+    /// Get linked TM IDs for a project, in priority order.
+    ///
+    /// This used to be its own `SELECT tm_id … ORDER BY priority`, which
+    /// discarded `read_only` entirely and — because it did not tie-break —
+    /// returned two links at the same priority in whatever order SQLite felt
+    /// like. Its query is **replaced** by a projection of
+    /// [`crate::db::tm_repo::list_project_tm_links`], which is now the one
+    /// definition of what a project's memories are and in what order: the
+    /// list here and the flag-carrying list a confirm resolves its
+    /// destination from cannot disagree, because they are the same read.
+    ///
+    /// Callers that need the flags want [`Self::get_project_tm_links`], or
+    /// `services::project_resources::project_tm_ids` for the ids on a
+    /// connection they already hold.
     pub fn get_linked_tm_ids(&self, project_id: &Uuid) -> DbResult<Vec<Uuid>> {
         let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT tm_id FROM project_tm_links WHERE project_id = ? ORDER BY priority",
-        )?;
-        let ids = stmt
-            .query_map([project_id.to_string()], |row| {
-                let id_str: String = row.get(0)?;
-                Ok(Uuid::parse_str(&id_str).unwrap())
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ids)
+        Ok(crate::db::tm_repo::list_project_tm_links(&conn, project_id)?
+            .into_iter()
+            .map(|link| link.tm_id)
+            .collect())
     }
 
     /// Every TM linked to a project, in priority order, **with** the
