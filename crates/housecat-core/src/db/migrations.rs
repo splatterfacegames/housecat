@@ -144,6 +144,7 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
     Ok(requires_legacy_character_card_repair(conn)?
         || schema_divergence(conn)?.requires_mutation()
         || requires_tm_link_adoption(conn)?
+        || requires_glossary_link_adoption(conn)?
         || requires_dispatch_ledger_repair)
 }
 
@@ -190,6 +191,12 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     // current version and still needs adopting — and it is idempotent, so the
     // second open finds nothing to do.
     adopt_settings_tm_links(&tx)?;
+    // The same one-shot data adoption on the terminology side: with L05-04,
+    // `project_glossary_links` is the authority for which glossaries a project
+    // has, and until then nothing outside archive restore wrote it while
+    // `services::qa` read `settings.glossary_ids`. Keyed by shape for the same
+    // reason as the memories above, and idempotent for the same reason.
+    adopt_settings_glossary_links(&tx)?;
     if dispatch_ledger_plan.is_some() {
         // Convergence has put back whatever additive ledger object the plan
         // found missing; the data must still agree with the ledger.
@@ -325,6 +332,119 @@ pub fn adopt_settings_tm_links(conn: &Connection) -> MigrationResult<usize> {
     }
     eprintln!(
         "TM link adoption: adopted {written} memory link(s) across {} project(s) from settings.tm_ids",
+        plan.len()
+    );
+    Ok(written)
+}
+
+// ============================================================================
+// One-shot data step: adopt `settings.glossary_ids` into
+// `project_glossary_links`
+// ============================================================================
+
+/// What glossary adoption would insert: for each project, the glossaries its
+/// settings name, in array order, deduplicated, restricted to glossaries that
+/// exist.
+///
+/// The mirror image of [`plan_tm_link_adoption`], and it obeys the same rule: a
+/// project that already has **any** `project_glossary_links` row is skipped
+/// entirely, so a deliberate unlink is never undone by the next open.
+///
+/// There is no `read_only` to record here and none is invented.
+/// `project_glossary_links` has `priority` and nothing else, because a project
+/// has no write path into a glossary — there is nothing for such a flag to
+/// protect, and adding one to make the two tables look alike would be symmetry
+/// for its own sake.
+fn plan_glossary_link_adoption(conn: &Connection) -> MigrationResult<Vec<(String, Vec<String>)>> {
+    if !table_exists(conn, "projects")?
+        || !table_exists(conn, "project_glossary_links")?
+        || !table_exists(conn, "glossaries")?
+    {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT p.id, p.settings
+        FROM projects p
+        WHERE NOT EXISTS (
+            SELECT 1 FROM project_glossary_links l WHERE l.project_id = p.id
+        )
+        ORDER BY p.id
+        "#,
+    )?;
+    let candidates = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut known = conn.prepare("SELECT EXISTS(SELECT 1 FROM glossaries WHERE id = ?1)")?;
+    let mut plan = Vec::new();
+    for (project_id, settings) in candidates {
+        let Some(settings) = settings else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&settings) else {
+            // A settings blob that is not JSON is somebody else's problem; it
+            // is not this step's business to reject a database over it.
+            continue;
+        };
+        let Some(ids) = value.get("glossary_ids").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut adopted: Vec<String> = Vec::new();
+        for id in ids {
+            let Some(id) = id.as_str() else { continue };
+            if adopted.iter().any(|seen| seen == id) {
+                continue;
+            }
+            let exists: bool = known.query_row([id], |row| row.get(0))?;
+            if !exists {
+                // A glossary the settings name but the database does not have
+                // cannot be linked: the foreign key would refuse it, and a
+                // dangling id is not a relationship.
+                eprintln!(
+                    "Glossary link adoption: project {project_id} names glossary {id}, which does not exist; skipping it"
+                );
+                continue;
+            }
+            adopted.push(id.to_string());
+        }
+        if !adopted.is_empty() {
+            plan.push((project_id, adopted));
+        }
+    }
+    Ok(plan)
+}
+
+/// Read-only: is there a project whose glossaries are recorded only in its
+/// settings blob? Folded into [`requires_compatibility_mutation`] so a
+/// file-backed database is snapshotted before adoption writes to it.
+pub fn requires_glossary_link_adoption(conn: &Connection) -> MigrationResult<bool> {
+    Ok(!plan_glossary_link_adoption(conn)?.is_empty())
+}
+
+/// Adopt every project's `settings.glossary_ids` into
+/// `project_glossary_links`, in array order, `priority` ascending from 0.
+///
+/// Returns the number of link rows written. Idempotent: a second call finds
+/// every project already linked and writes nothing.
+pub fn adopt_settings_glossary_links(conn: &Connection) -> MigrationResult<usize> {
+    let plan = plan_glossary_link_adoption(conn)?;
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    let mut insert = conn.prepare(
+        "INSERT OR IGNORE INTO project_glossary_links (project_id, glossary_id, priority)
+         VALUES (?1, ?2, ?3)",
+    )?;
+    let mut written = 0usize;
+    for (project_id, glossary_ids) in &plan {
+        for (priority, glossary_id) in glossary_ids.iter().enumerate() {
+            written += insert.execute(rusqlite::params![project_id, glossary_id, priority as i64])?;
+        }
+    }
+    eprintln!(
+        "Glossary link adoption: adopted {written} glossary link(s) across {} project(s) from settings.glossary_ids",
         plan.len()
     );
     Ok(written)
@@ -6009,5 +6129,182 @@ mod tests {
         assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
         assert!(link_rows(&conn, &empty).is_empty());
         assert!(link_rows(&conn, &broken).is_empty());
+    }
+
+    // ====================================================================
+    // L05-04 item 1: adopting `settings.glossary_ids` into
+    // `project_glossary_links`
+    // ====================================================================
+
+    /// A project as it exists in the wild before L05-04: glossaries named only
+    /// in the settings blob, no link rows at all.
+    fn seed_unadopted_glossary_project(conn: &Connection, glossary_ids: &[Uuid]) -> Uuid {
+        let project = Uuid::new_v4();
+        for glossary in glossary_ids {
+            conn.execute(
+                "INSERT INTO glossaries (id, name, source_lang, target_lang)
+                 VALUES (?1, ?2, 'ja-JP', 'en-US')",
+                rusqlite::params![glossary.to_string(), format!("Glossary {glossary}")],
+            )
+            .unwrap();
+        }
+        let settings = serde_json::json!({
+            "tm_ids": [],
+            "glossary_ids": glossary_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO projects (id, name, source_lang, target_lang, path, settings, stats,
+                                   created_at, modified_at)
+             VALUES (?1, 'Legacy', 'ja-JP', 'en-US', '.', ?2, '{}',
+                     '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z')",
+            rusqlite::params![project.to_string(), settings],
+        )
+        .unwrap();
+        project
+    }
+
+    fn glossary_link_rows(conn: &Connection, project: &Uuid) -> Vec<(String, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT glossary_id, priority FROM project_glossary_links
+                 WHERE project_id = ? ORDER BY priority, glossary_id",
+            )
+            .unwrap();
+        stmt.query_map([project.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn glossary_adoption_writes_settings_glossary_ids_as_links_in_array_order() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[first, second]);
+
+        assert!(glossary_link_rows(&conn, &project).is_empty(), "before");
+        assert!(requires_glossary_link_adoption(&conn).unwrap());
+
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(first.to_string(), 0), (second.to_string(), 1)],
+            "after"
+        );
+    }
+
+    #[test]
+    fn glossary_adoption_runs_once_and_a_second_open_changes_nothing() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let glossary = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[glossary]);
+
+        migrate(&mut conn).unwrap();
+        let after_first = glossary_link_rows(&conn, &project);
+        assert!(!requires_glossary_link_adoption(&conn).unwrap());
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 0);
+        assert_eq!(glossary_link_rows(&conn, &project), after_first);
+
+        migrate(&mut conn).unwrap();
+        assert_eq!(glossary_link_rows(&conn, &project), after_first);
+    }
+
+    /// The one rule that protects a deliberate unlink: a project that already
+    /// has links is left exactly as it is, even when its settings blob names a
+    /// glossary the links do not.
+    #[test]
+    fn glossary_adoption_does_not_disturb_a_project_that_already_has_links() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let kept = Uuid::new_v4();
+        let dropped = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[kept, dropped]);
+        conn.execute(
+            "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+             VALUES (?1, ?2, 4)",
+            rusqlite::params![project.to_string(), kept.to_string()],
+        )
+        .unwrap();
+
+        assert!(!requires_glossary_link_adoption(&conn).unwrap());
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 0);
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(kept.to_string(), 4)],
+            "the priority and the deliberate omission both survive"
+        );
+    }
+
+    #[test]
+    fn glossary_adoption_skips_a_glossary_the_database_does_not_have() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let real = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[real]);
+        let ghost = Uuid::new_v4();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                project.to_string(),
+                serde_json::json!({ "glossary_ids": [ghost.to_string(), real.to_string()] })
+                    .to_string()
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 1);
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(real.to_string(), 0)]
+        );
+    }
+
+    #[test]
+    fn glossary_adoption_ignores_a_project_with_no_glossaries_and_unreadable_settings() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let empty = seed_unadopted_glossary_project(&conn, &[]);
+        let broken = seed_unadopted_glossary_project(&conn, &[]);
+        conn.execute(
+            "UPDATE projects SET settings = 'not json' WHERE id = ?1",
+            [broken.to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 0);
+        assert!(glossary_link_rows(&conn, &empty).is_empty());
+        assert!(glossary_link_rows(&conn, &broken).is_empty());
+    }
+
+    /// A duplicated id in the mirror is adopted once, at its first position.
+    #[test]
+    fn glossary_adoption_deduplicates_the_settings_array() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let glossary = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[glossary]);
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                project.to_string(),
+                serde_json::json!({
+                    "glossary_ids": [glossary.to_string(), glossary.to_string()]
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 1);
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(glossary.to_string(), 0)]
+        );
     }
 }
