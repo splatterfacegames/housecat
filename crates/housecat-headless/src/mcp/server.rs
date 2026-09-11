@@ -439,6 +439,28 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "glossary_import_tbx",
+            "Import a local TBX file into a glossary",
+            schema(
+                json!({
+                    "glossary_id": p_str("Glossary UUID"),
+                    "file_path": p_str("Path to the local TBX file"),
+                }),
+                &["glossary_id", "file_path"],
+            ),
+        ),
+        Tool::new(
+            "glossary_export_tbx",
+            "Export a glossary to a local TBX file",
+            schema(
+                json!({
+                    "glossary_id": p_str("Glossary UUID"),
+                    "output_path": p_str("Path for the local TBX file"),
+                }),
+                &["glossary_id", "output_path"],
+            ),
+        ),
+        Tool::new(
             "qa_check",
             "Run QA checks on a segment or on a whole project",
             schema(
@@ -799,6 +821,8 @@ impl HousecatMcp {
             "glossary_list" => self.glossary_list().await,
             "glossary_entries" => self.glossary_entries(params).await,
             "glossary_match" => self.glossary_match(params).await,
+            "glossary_import_tbx" => self.glossary_import_tbx(params).await,
+            "glossary_export_tbx" => self.glossary_export_tbx(params).await,
             "qa_check" => self.qa_check(params).await,
             "character_list" => self.character_list(params).await,
             "character_get" => self.character_get(params).await,
@@ -1195,6 +1219,35 @@ impl HousecatMcp {
             .find_matching_entries(&ids, &text)
             .map_err(internal)?;
         Self::ok(entries)
+    }
+
+    async fn glossary_import_tbx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::glossary_io;
+
+        let glossary_id = req_uuid(params, "glossary_id")?;
+        let file_path = PathBuf::from(req_str(params, "file_path")?);
+        let db = Arc::clone(&self.rt.db);
+        let imported = tokio::task::spawn_blocking(move || {
+            glossary_io::import_tbx(&db, glossary_id, &file_path)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        Self::ok(json!({ "glossary_id": glossary_id, "imported": imported }))
+    }
+
+    async fn glossary_export_tbx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::glossary_io;
+
+        let glossary_id = req_uuid(params, "glossary_id")?;
+        let output_path = req_str(params, "output_path")?;
+        let path = PathBuf::from(&output_path);
+        let db = Arc::clone(&self.rt.db);
+        tokio::task::spawn_blocking(move || glossary_io::export_tbx(&db, glossary_id, &path))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        Self::ok(json!({ "glossary_id": glossary_id, "exported": output_path }))
     }
 
     // -- QA ----------------------------------------------------------------
@@ -1994,6 +2047,8 @@ mod tests {
         "glossary_list",
         "glossary_entries",
         "glossary_match",
+        "glossary_import_tbx",
+        "glossary_export_tbx",
         "qa_check",
         "character_list",
         "character_get",

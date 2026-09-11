@@ -252,7 +252,7 @@ Each lane delivers small semantic commits, focused tests for meaningful behavior
 **Owns:** shared frontend library worktree/PRs, backup/restore implementation, release/checksum/signing helper scripts, installer/onboarding documentation and operations fixtures. L00 integrates HouseCat manifests/locks/CI registration.
 **Starts immediately** on clean installations and operations testing.
 
-- Upstream every genuinely reusable UI/host/control improvement from the lanes to `jethac/tools-frontend-stack` through a focused PR with a second-app fixture where relevant. Keep translation semantics in HouseCat.
+- Upstream every genuinely reusable UI/host/control improvement from the lanes to `splatterfacegames/jethaforge` through a focused PR with a second-app fixture where relevant. Keep translation semantics in HouseCat.
 - Merge reviewed upstream changes, then have L00 update both npm and Cargo pins/lockfiles and validate the installed consumer. Do not leave permanent local forks or claim an unmerged shared PR is delivered. Existing separately owned upstream PRs stay outside this lane unless explicitly reassigned.
 - Verify Windows/macOS/Linux install, upgrade, database migrations, backup/restore, corruption/disk-full recovery, uninstall policy and clean-machine operation. Maintain Rust/MSRV and native plugin permissions.
 - Complete local onboarding, resource acquisition, help, diagnostics and supportable backup procedures. Audit account/license/network requirements against the local-product constraint.

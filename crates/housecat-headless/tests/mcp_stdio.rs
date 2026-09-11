@@ -39,6 +39,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "glossary_list",
     "glossary_entries",
     "glossary_match",
+    "glossary_import_tbx",
+    "glossary_export_tbx",
     "qa_check",
     "character_list",
     "character_get",

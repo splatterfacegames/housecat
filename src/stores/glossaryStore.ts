@@ -35,6 +35,10 @@ interface GlossaryState {
   updateEntry: (entry: GlossaryEntry) => Promise<void>;
   deleteEntry: (id: string) => Promise<void>;
   importEntries: (entries: GlossaryEntry[]) => Promise<void>;
+  /** Import a local TBX file into a glossary; returns the entries inserted. */
+  importTbx: (glossaryId: string, filePath: string) => Promise<number>;
+  /** Export a glossary to a local TBX file. */
+  exportTbx: (glossaryId: string, outputPath: string) => Promise<void>;
 }
 
 let glossaryListRequestToken = 0;
@@ -239,6 +243,35 @@ export const useGlossaryStore = create<GlossaryState>()(
           if (mergeImportedEntries(set, committedEntries)) {
             nextContentRevision(set);
           }
+          set({ error: String(error) });
+          throw error;
+        }
+      },
+
+      importTbx: async (glossaryId, filePath) => {
+        set({ error: null });
+        try {
+          const imported = await glossaryApi.importTbx(glossaryId, filePath);
+          // The native import lands in one transaction; resync the list count
+          // and, when the glossary is on screen, its entries.
+          const glossaries = await glossaryApi.list();
+          set({ glossaries });
+          if (get().selectedGlossaryId === glossaryId) {
+            const entries = await glossaryApi.listEntries(glossaryId);
+            if (get().selectedGlossaryId === glossaryId) set({ entries });
+          }
+          if (imported > 0) nextContentRevision(set);
+          return imported;
+        } catch (error) {
+          set({ error: String(error) });
+          throw error;
+        }
+      },
+
+      exportTbx: async (glossaryId, outputPath) => {
+        try {
+          await glossaryApi.exportTbx(glossaryId, outputPath);
+        } catch (error) {
           set({ error: String(error) });
           throw error;
         }

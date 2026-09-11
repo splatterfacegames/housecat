@@ -1,0 +1,287 @@
+//! TBX glossary import/export shared by the desktop shell, the CLI, and MCP.
+//!
+//! Mirrors `tmx_io`: parsing and serialization live in `parser::tbx`, the
+//! database work in `db::glossary_repo`, and this module only orchestrates —
+//! so no adapter can drift into its own dialect or transaction policy.
+
+use std::path::Path;
+
+use uuid::Uuid;
+
+use crate::db::{glossary_repo, Database, DbError, GlossaryRepository};
+use crate::models::{GlossaryEntry, PartOfSpeech};
+use crate::parser::{ParsedTermEntry, ParsedTermbase, ParserError, TermbaseParser, TbxParser};
+
+/// Errors that can occur during TBX import or export.
+#[derive(Debug, thiserror::Error)]
+pub enum TbxIoError {
+    /// Reading or writing the TBX file failed.
+    #[error(transparent)]
+    Parser(#[from] ParserError),
+
+    /// A database operation failed.
+    #[error(transparent)]
+    Database(#[from] DbError),
+
+    /// The requested glossary does not exist.
+    #[error("Glossary not found")]
+    GlossaryNotFound,
+
+    /// The TBX output could not be committed to its destination.
+    #[error("TBX output could not be committed: {0}")]
+    Output(#[from] std::io::Error),
+}
+
+fn imported_entry(glossary_id: Uuid, parsed: &ParsedTermEntry) -> GlossaryEntry {
+    let mut entry = GlossaryEntry::new(
+        glossary_id,
+        parsed.source_term.clone(),
+        parsed.target_term.clone(),
+    );
+    entry.pos = parsed
+        .pos
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| pos_from_tbx(value));
+    entry.source_definition = parsed.definition.clone();
+    entry.target_definition = parsed.target_definition.clone();
+    entry.subject = parsed.subject.clone();
+    entry.notes = parsed.notes.clone();
+    entry
+}
+
+/// Map a TBX `partOfSpeech` note onto the glossary model. Recognized TBX names
+/// and abbreviations map to their variants; a non-empty value the model does
+/// not name still records that the term carried a part of speech.
+fn pos_from_tbx(value: &str) -> PartOfSpeech {
+    match value.to_lowercase().as_str() {
+        "noun" | "n." => PartOfSpeech::Noun,
+        "verb" | "v." => PartOfSpeech::Verb,
+        "adjective" | "adj." => PartOfSpeech::Adjective,
+        "adverb" | "adv." => PartOfSpeech::Adverb,
+        "pronoun" | "pron." => PartOfSpeech::Pronoun,
+        "preposition" | "prep." => PartOfSpeech::Preposition,
+        "conjunction" | "conj." => PartOfSpeech::Conjunction,
+        "interjection" | "interj." => PartOfSpeech::Interjection,
+        "article" | "art." => PartOfSpeech::Article,
+        "determiner" | "det." => PartOfSpeech::Determiner,
+        "abbreviation" | "abbr." => PartOfSpeech::Abbreviation,
+        "phrase" | "phr." => PartOfSpeech::Phrase,
+        _ => PartOfSpeech::Other,
+    }
+}
+
+/// Import a TBX file into the glossary `glossary_id`.
+///
+/// Returns the number of entries inserted. The whole batch lands in a single
+/// transaction, so a malformed file or a late write failure leaves the
+/// glossary untouched.
+pub fn import_tbx(
+    db: &Database,
+    glossary_id: Uuid,
+    path: &Path,
+) -> Result<usize, TbxIoError> {
+    let repo = GlossaryRepository::new(db);
+    repo.get_glossary(&glossary_id)?.ok_or(TbxIoError::GlossaryNotFound)?;
+
+    let parsed = TbxParser::new().parse_file(path)?;
+    let entries: Vec<GlossaryEntry> = parsed
+        .entries
+        .iter()
+        .filter(|parsed| {
+            !parsed.source_term.trim().is_empty() && !parsed.target_term.trim().is_empty()
+        })
+        .map(|parsed| imported_entry(glossary_id, parsed))
+        .collect();
+
+    Ok(repo.bulk_add_entries(&entries)?)
+}
+
+/// Export the glossary `glossary_id` to a TBX file at `path`.
+///
+/// The file is staged in the destination directory, flushed and synced, then
+/// atomically published — a serialization or write failure never truncates a
+/// termbase the client already has.
+pub fn export_tbx(db: &Database, glossary_id: Uuid, path: &Path) -> Result<(), TbxIoError> {
+    let repo = GlossaryRepository::new(db);
+    let glossary = repo
+        .get_glossary(&glossary_id)?
+        .ok_or(TbxIoError::GlossaryNotFound)?;
+    let entries = repo.list_entries(&glossary_id)?;
+
+    let parsed = ParsedTermbase {
+        entries: entries
+            .iter()
+            .map(|entry| ParsedTermEntry {
+                source_term: entry.source_term.clone(),
+                target_term: entry.target_term.clone(),
+                pos: entry.pos.as_ref().map(glossary_repo::pos_to_str).map(str::to_string),
+                definition: entry.source_definition.clone(),
+                target_definition: entry.target_definition.clone(),
+                subject: entry.subject.clone(),
+                notes: entry.notes.clone(),
+            })
+            .collect(),
+        source_lang: Some(glossary.source_lang.to_string()),
+        target_lang: Some(glossary.target_lang.to_string()),
+    };
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    TbxParser::new().write_to(staged.as_file_mut(), &parsed)?;
+    staged.as_file().sync_all()?;
+    staged.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::models::{Glossary, LanguageCode};
+
+    fn new_glossary(db: &Database) -> Glossary {
+        let glossary = Glossary::new(
+            "Game terms".to_string(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+        );
+        GlossaryRepository::new(db)
+            .create_glossary(&glossary)
+            .unwrap();
+        glossary
+    }
+
+    fn write_tbx(dir: &tempfile::TempDir, body: &str) -> std::path::PathBuf {
+        let path = dir.path().join("terms.tbx");
+        std::fs::write(
+            &path,
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tbx type=\"TBX-Basic\">\n  <body>\n{body}\n  </body>\n</tbx>"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn import_populates_entries_and_the_glossary_count() {
+        let db = Database::in_memory().unwrap();
+        let glossary = new_glossary(&db);
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_tbx(
+            &dir,
+            r#"    <termEntry>
+      <descrip type="subjectField">items</descrip>
+      <langSet xml:lang="en">
+        <tig>
+          <term>potion</term>
+          <termNote type="partOfSpeech">noun</termNote>
+          <note>use the long form</note>
+        </tig>
+        <descrip type="definition">Restores HP</descrip>
+      </langSet>
+      <langSet xml:lang="ja">
+        <tig><term>ポーション</term></tig>
+        <descrip type="definition">HPを回復する</descrip>
+      </langSet>
+    </termEntry>"#,
+        );
+
+        let imported = import_tbx(&db, glossary.id, &path).unwrap();
+        assert_eq!(imported, 1);
+
+        let repo = GlossaryRepository::new(&db);
+        let entries = repo.list_entries(&glossary.id).unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.source_term, "potion");
+        assert_eq!(entry.target_term, "ポーション");
+        assert_eq!(entry.pos, Some(PartOfSpeech::Noun));
+        assert_eq!(entry.source_definition.as_deref(), Some("Restores HP"));
+        assert_eq!(entry.target_definition.as_deref(), Some("HPを回復する"));
+        assert_eq!(entry.subject.as_deref(), Some("items"));
+        assert_eq!(entry.notes.as_deref(), Some("use the long form"));
+        assert_eq!(repo.get_glossary(&glossary.id).unwrap().unwrap().entry_count, 1);
+    }
+
+    #[test]
+    fn import_rejects_an_unknown_glossary_without_writes() {
+        let db = Database::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_tbx(&dir, "");
+        let missing = Uuid::new_v4();
+        assert!(matches!(
+            import_tbx(&db, missing, &path),
+            Err(TbxIoError::GlossaryNotFound)
+        ));
+    }
+
+    #[test]
+    fn export_rejects_an_unknown_glossary() {
+        let db = Database::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            export_tbx(&db, Uuid::new_v4(), &dir.path().join("out.tbx")),
+            Err(TbxIoError::GlossaryNotFound)
+        ));
+    }
+
+    #[test]
+    fn export_then_import_reproduces_the_terms() {
+        let db = Database::in_memory().unwrap();
+        let repo = GlossaryRepository::new(&db);
+        let glossary = new_glossary(&db);
+
+        let mut entry = GlossaryEntry::new(glossary.id, "mana".to_string(), "マナ".to_string());
+        entry.pos = Some(PartOfSpeech::Noun);
+        entry.source_definition = Some("Spell resource".to_string());
+        entry.target_definition = Some("呪文のリソース".to_string());
+        entry.subject = Some("magic".to_string());
+        entry.notes = Some("preferred spelling".to_string());
+        repo.add_entry(&entry).unwrap();
+        repo.add_entry(&GlossaryEntry::new(
+            glossary.id,
+            "scroll".to_string(),
+            "巻物".to_string(),
+        ))
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.tbx");
+        export_tbx(&db, glossary.id, &path).unwrap();
+        let reparsed = TbxParser::new().parse_file(&path).unwrap();
+        assert_eq!(reparsed.source_lang.as_deref(), Some("en"));
+        assert_eq!(reparsed.target_lang.as_deref(), Some("ja"));
+        assert_eq!(reparsed.entries.len(), 2);
+        let mana = reparsed
+            .entries
+            .iter()
+            .find(|e| e.source_term == "mana")
+            .expect("exported mana entry");
+        assert_eq!(mana.target_term, "マナ");
+        assert_eq!(mana.pos.as_deref(), Some("noun"));
+        assert_eq!(mana.definition.as_deref(), Some("Spell resource"));
+        assert_eq!(mana.target_definition.as_deref(), Some("呪文のリソース"));
+        assert_eq!(mana.subject.as_deref(), Some("magic"));
+        assert_eq!(mana.notes.as_deref(), Some("preferred spelling"));
+
+        // And the same file feeds a second glossary losslessly.
+        let other = new_glossary(&db);
+        let imported = import_tbx(&db, other.id, &path).unwrap();
+        assert_eq!(imported, 2);
+        let entries = repo.list_entries(&other.id).unwrap();
+        let mana = entries
+            .iter()
+            .find(|e| e.source_term == "mana")
+            .expect("reimported mana entry");
+        assert_eq!(mana.target_term, "マナ");
+        assert_eq!(mana.pos, Some(PartOfSpeech::Noun));
+        assert_eq!(mana.source_definition.as_deref(), Some("Spell resource"));
+        assert_eq!(mana.target_definition.as_deref(), Some("呪文のリソース"));
+    }
+}

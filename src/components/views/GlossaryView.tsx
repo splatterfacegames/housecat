@@ -7,7 +7,8 @@
 import { useEffect, useState } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { useGlossaryStore } from '../../stores/glossaryStore';
-import { Search as MagnifyingGlassIcon, Plus as PlusIcon, Trash2 as TrashIcon } from 'lucide-react';
+import { openDialog, saveDialog } from '../../lib/tauri';
+import { Search as MagnifyingGlassIcon, Plus as PlusIcon, Trash2 as TrashIcon, Upload as UploadIcon, Download as DownloadIcon } from 'lucide-react';
 export function GlossaryView() {
   const { openNewGlossaryModal } = useUIStore();
   const {
@@ -20,10 +21,14 @@ export function GlossaryView() {
     deleteGlossary,
     addEntry,
     deleteEntry,
+    importTbx,
+    exportTbx,
   } = useGlossaryStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceTerm, setSourceTerm] = useState('');
   const [targetTerm, setTargetTerm] = useState('');
+  const [isImporting, setIsImporting] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     loadGlossaries();
@@ -41,6 +46,47 @@ export function GlossaryView() {
     await addEntry(sourceTerm.trim(), targetTerm.trim());
     setSourceTerm('');
     setTargetTerm('');
+  };
+
+  const handleImportTbx = async () => {
+    if (!selectedGlossary || isImporting) return;
+    const selected = await openDialog({
+      multiple: false,
+      filters: [
+        { name: 'TBX Termbase', extensions: ['tbx'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    if (typeof selected !== 'string' || !selected) return;
+    setIsImporting(true);
+    try {
+      await importTbx(selectedGlossary.id, selected);
+    } catch {
+      // The store records the failure for display.
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const handleExportTbx = async () => {
+    if (!selectedGlossary || isExporting) return;
+    const selected = await saveDialog({
+      title: 'Export glossary as TBX',
+      defaultPath: `${selectedGlossary.name || 'glossary'}.tbx`,
+      filters: [
+        { name: 'TBX Termbase', extensions: ['tbx'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    if (!selected) return;
+    setIsExporting(true);
+    try {
+      await exportTbx(selectedGlossary.id, selected);
+    } catch {
+      // The store records the failure for display.
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -260,12 +306,34 @@ export function GlossaryView() {
                   {selectedGlossary.source_lang} → {selectedGlossary.target_lang}
                 </div>
               </div>
-              <button
-                onClick={() => deleteGlossary(selectedGlossary.id)}
-                className="btn btn-secondary"
-              >
-                Delete glossary
-              </button>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  onClick={handleImportTbx}
+                  disabled={isImporting}
+                  className="btn btn-secondary"
+                  title="Import a TBX termbase file"
+                  style={{ opacity: isImporting ? 0.5 : 1 }}
+                >
+                  <UploadIcon style={{ width: '14px', height: '14px', verticalAlign: '-2px', marginRight: '4px' }} />
+                  {isImporting ? 'Importing…' : 'Import TBX'}
+                </button>
+                <button
+                  onClick={handleExportTbx}
+                  disabled={isExporting}
+                  className="btn btn-secondary"
+                  title="Export this glossary as TBX"
+                  style={{ opacity: isExporting ? 0.5 : 1 }}
+                >
+                  <DownloadIcon style={{ width: '14px', height: '14px', verticalAlign: '-2px', marginRight: '4px' }} />
+                  {isExporting ? 'Exporting…' : 'Export TBX'}
+                </button>
+                <button
+                  onClick={() => deleteGlossary(selectedGlossary.id)}
+                  className="btn btn-secondary"
+                >
+                  Delete glossary
+                </button>
+              </div>
             </div>
 
             <div

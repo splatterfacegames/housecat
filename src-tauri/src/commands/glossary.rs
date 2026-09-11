@@ -113,3 +113,39 @@ pub async fn find_matching_terms(
     let repo = GlossaryRepository::new(&state.db);
     repo.find_matching_entries(&uuids, &text).map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn import_glossary(
+    state: State<'_, AppState>,
+    glossary_id: String,
+    file_path: String,
+) -> Result<usize, String> {
+    let glossary_uuid = Uuid::parse_str(&glossary_id).map_err(|e| e.to_string())?;
+    let path = std::path::PathBuf::from(&file_path);
+
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::glossary_io::import_tbx(&db, glossary_uuid, &path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_glossary(
+    state: State<'_, AppState>,
+    glossary_id: String,
+    output_path: String,
+) -> Result<(), String> {
+    let glossary_uuid = Uuid::parse_str(&glossary_id).map_err(|e| e.to_string())?;
+    let path = std::path::PathBuf::from(&output_path);
+
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::glossary_io::export_tbx(&db, glossary_uuid, &path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}

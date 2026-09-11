@@ -2,7 +2,7 @@
 
 ## Tagged release
 
-CI and installer builds fetch the private `jethac/tools-frontend-stack`
+CI and installer builds fetch the private `splatterfacegames/jethaforge`
 repository. HouseCat uses the `HOUSECAT_SHARED_STACK_DEPLOY_KEY` Actions secret,
 whose public key is registered as a read-only deploy key on that repository.
 The helper writes it to the runner's temporary directory, pins GitHub's
@@ -17,7 +17,7 @@ The authentication helper scopes its HTTP header to the shared-stack repository;
 Cargo uses Git CLI fetching and npm's SSH URL is rewritten to HTTPS.
 
 To store the credential, use GitHub's Actions secrets settings or
-`gh secret set HOUSECAT_SHARED_STACK_READ_TOKEN --repo jethac/housecat` and
+`gh secret set HOUSECAT_SHARED_STACK_READ_TOKEN --repo splatterfacegames/housecat` and
 enter it at the prompt. Do not put the token in a commit or command argument.
 
 Push a semantic-version tag (for example `v0.1.1`) after updating the version in

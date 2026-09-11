@@ -101,9 +101,9 @@ This is pre-existing rather than a consequence of the bump: `DockWorkspace.tsx`'
 
 Reported upstream rather than patched locally, since the dock surface is shared infrastructure:
 
-- jethac/tools-frontend-stack#25 — dock workspace never grows beyond the launch viewport.
-- jethac/tools-frontend-stack#26 — dock panel border sits flush against the window frame; a 2-3px inset is wanted.
-- jethac/tools-frontend-stack#27 — the dock hint advertises Space shortcuts even when the consumer registers no viewport panel, as Housecat does not.
+- splatterfacegames/jethaforge#25 — dock workspace never grows beyond the launch viewport.
+- splatterfacegames/jethaforge#26 — dock panel border sits flush against the window frame; a 2-3px inset is wanted.
+- splatterfacegames/jethaforge#27 — the dock hint advertises Space shortcuts even when the consumer registers no viewport panel, as Housecat does not.
 
 Evidence: `dock-cap-1400x1000-fits.png`, `dock-cap-2600x1600-stuck.png`.
 
