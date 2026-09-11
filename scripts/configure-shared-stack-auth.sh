@@ -3,6 +3,20 @@ set -euo pipefail
 
 # HouseCat's two pinned dependencies come from this private repository.
 # Scope the credential to that repository, never to all GitHub downloads.
+if [[ -n "${HOUSECAT_SHARED_STACK_READ_TOKEN:-}" ]]; then
+  # Drop checkout's broad repo-scoped GITHUB_TOKEN extraheader so the
+  # jethaforge-scoped credential below is the only Authorization sent.
+  git config --local --unset-all http.https://github.com/.extraheader || true
+  authorization=$(printf 'x-access-token:%s' "$HOUSECAT_SHARED_STACK_READ_TOKEN" | base64 | tr -d '\r\n')
+  echo "::add-mask::$authorization"
+  for repository in https://github.com/splatterfacegames/jethaforge https://github.com/splatterfacegames/jethaforge.git; do
+    git config --global "http.$repository.extraheader" "AUTHORIZATION: basic $authorization"
+  done
+  git config --global url.https://github.com/splatterfacegames/jethaforge.git.insteadOf \
+    ssh://git@github.com/splatterfacegames/jethaforge.git
+  exit 0
+fi
+
 if [[ -n "${HOUSECAT_SHARED_STACK_DEPLOY_KEY:-}" ]]; then
   key_dir="${RUNNER_TEMP:?RUNNER_TEMP is required}/housecat-shared-stack"
   if command -v cygpath >/dev/null 2>&1; then key_dir=$(cygpath -u "$key_dir"); fi
@@ -17,16 +31,5 @@ if [[ -n "${HOUSECAT_SHARED_STACK_DEPLOY_KEY:-}" ]]; then
   exit 0
 fi
 
-if [[ -z "${HOUSECAT_SHARED_STACK_READ_TOKEN:-}" ]]; then
-  echo '::error::Set HOUSECAT_SHARED_STACK_DEPLOY_KEY to a read-only shared-stack deploy key, or HOUSECAT_SHARED_STACK_READ_TOKEN to a credential with Contents: read access to splatterfacegames/jethaforge.'
-  exit 1
-fi
-
-# Drop checkout's repo-scoped GITHUB_TOKEN extraheader — it shadows the
-# credential helper for any github.com fetch made from this worktree.
-git config --local --unset-all http.https://github.com/.extraheader || true
-git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
-git config --global url."https://github.com/".insteadOf "git@github.com:"
-git config --global credential.helper \
-  "!f() { echo \"username=x-access-token\"; echo \"password=$HOUSECAT_SHARED_STACK_READ_TOKEN\"; }; f"
-git ls-remote https://github.com/splatterfacegames/jethaforge.git HEAD >/dev/null
+echo '::error::Set HOUSECAT_SHARED_STACK_DEPLOY_KEY to a read-only shared-stack deploy key, or HOUSECAT_SHARED_STACK_READ_TOKEN to a credential with Contents: read access to splatterfacegames/jethaforge.'
+exit 1
