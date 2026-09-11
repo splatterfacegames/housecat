@@ -22,10 +22,11 @@ if [[ -z "${HOUSECAT_SHARED_STACK_READ_TOKEN:-}" ]]; then
   exit 1
 fi
 
-authorization=$(printf 'x-access-token:%s' "$HOUSECAT_SHARED_STACK_READ_TOKEN" | base64 | tr -d '\r\n')
-echo "::add-mask::$authorization"
-for repository in https://github.com/splatterfacegames/jethaforge https://github.com/splatterfacegames/jethaforge.git; do
-  git config --global "http.$repository.extraheader" "AUTHORIZATION: basic $authorization"
-done
-git config --global url.https://github.com/splatterfacegames/jethaforge.git.insteadOf \
-  ssh://git@github.com/splatterfacegames/jethaforge.git
+# Drop checkout's repo-scoped GITHUB_TOKEN extraheader — it shadows the
+# credential helper for any github.com fetch made from this worktree.
+git config --local --unset-all http.https://github.com/.extraheader || true
+git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+git config --global url."https://github.com/".insteadOf "git@github.com:"
+git config --global credential.helper \
+  "!f() { echo \"username=x-access-token\"; echo \"password=$HOUSECAT_SHARED_STACK_READ_TOKEN\"; }; f"
+git ls-remote https://github.com/splatterfacegames/jethaforge.git HEAD >/dev/null
