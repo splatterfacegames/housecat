@@ -16,7 +16,7 @@ env:
 
 jobs:
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Authenticate private shared-stack dependency
@@ -42,7 +42,7 @@ jobs:
           retention-days: 7
 
   backend:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Authenticate private shared-stack dependency
@@ -65,8 +65,8 @@ jobs:
           key: compact-debug-v1
       - name: Install Tauri system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo -n apt-get update
+          sudo -n apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
@@ -86,7 +86,7 @@ jobs:
 
   msrv:
     name: Rust MSRV (1.88.0)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Authenticate private shared-stack dependency
@@ -100,8 +100,8 @@ jobs:
           toolchain: 1.88.0
       - name: Install Tauri system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo -n apt-get update
+          sudo -n apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
@@ -124,7 +124,7 @@ jobs:
             os: ubuntu-latest
           - name: macOS
             os: macos-latest
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Authenticate private shared-stack dependency
@@ -139,8 +139,8 @@ jobs:
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo -n apt-get update
+          sudo -n apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
