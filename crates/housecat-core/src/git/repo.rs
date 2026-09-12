@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use git2::{Repository, Signature, IndexAddOption};
+use git2::{Repository, RepositoryInitOptions, Signature, IndexAddOption};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -88,7 +88,13 @@ impl GitRepo {
             return Err(GitError::AlreadyExists(path.to_path_buf()));
         }
 
-        let repo = Repository::init(path)?;
+        // Pin the initial branch: the embedded repo must not inherit the
+        // host's init.defaultBranch — a translator's global git config should
+        // not decide which branch their project history lives on.
+        let repo = Repository::init_opts(
+            path,
+            RepositoryInitOptions::new().initial_head("master"),
+        )?;
 
         // Create .gitattributes for LFS
         let gitattributes_path = path.join(".gitattributes");
