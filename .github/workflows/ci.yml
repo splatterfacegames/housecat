@@ -139,8 +139,7 @@ jobs:
         with:
           toolchain: 1.88.0
       - name: Install Linux system dependencies
-        if: runner.environment == 'github-hosted'
-        if: runner.os == 'Linux'
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         run: |
           sudo -n apt-get update
           sudo -n apt-get install -y \
