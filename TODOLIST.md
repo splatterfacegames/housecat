@@ -82,38 +82,38 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 
 #### Implemented Parsers
 - [x] XLIFF 1.2 parser (basic)
-- [ ] XLIFF 1.2 parser (complete with all inline tags: g, x, bx, ex, ph, bpt, ept)
-- [ ] XLIFF 2.0 parser
+- [x] XLIFF 1.2 parser (complete with all inline tags: g, x, bx, ex, ph, bpt, ept)
+- [x] XLIFF 2.0 parser
 - [x] TMX 1.4b parser
 - [x] TBX parser (terminology)
 - [x] DOCX parser (basic paragraph extraction)
-- [ ] DOCX parser (preserve formatting runs, styles)
-- [ ] DOCX parser (tables support)
-- [ ] DOCX parser (headers/footers)
+- [x] DOCX parser (preserve formatting runs, styles)
+- [x] DOCX parser (tables support)
+- [x] DOCX parser (headers/footers)
 - [ ] DOCX parser (text boxes)
 - [x] JSON i18n parser
-- [ ] JSON nested keys support
+- [x] JSON nested keys support
 - [ ] JSON ICU MessageFormat support
 - [x] SRT subtitle parser
 - [x] Android XML parser (strings.xml)
-- [ ] Android XML plurals quantity handling
+- [x] Android XML plurals quantity handling
 
 #### Pending Parsers (MVP Priority)
 - [x] HTML parser (preserve structure, extract text nodes)
 - [ ] Plain text parser with SRX segmentation rules
-- [ ] XLSX (Excel) parser
-- [ ] PO/POT (Gettext) parser with plural forms
-- [ ] SDLXLIFF (Trados) parser
-- [ ] CSV parser with configurable columns
+- [x] XLSX (Excel) parser
+- [x] PO/POT (Gettext) parser with plural forms
+- [x] SDLXLIFF (Trados) parser
+- [x] CSV parser with configurable columns
 
 #### Pending Parsers (Post-MVP)
 - [ ] PPTX parser
 - [ ] MQXLIFF (memoQ) parser
-- [ ] Markdown parser (preserve formatting)
-- [ ] YAML parser
-- [ ] RESX (.NET) parser
-- [ ] Properties (Java) parser
-- [ ] VTT subtitle parser
+- [x] Markdown parser (preserve formatting)
+- [x] YAML parser
+- [x] RESX (.NET) parser
+- [x] Properties (Java) parser
+- [x] VTT subtitle parser
 - [ ] IDML (InDesign) parser
 - [ ] iOS .strings parser
 - [ ] iOS Stringsdict parser (plurals)
@@ -256,7 +256,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Search scope: target text only
 - [ ] Search scope: notes/comments
 - [ ] Search scope: current file vs all files
-- [ ] Search in TM (concordance)
+- [x] Search in TM (concordance)
 - [ ] Search in glossaries
 - [x] Search results pane with navigation
 - [x] Click result to jump to segment
@@ -397,7 +397,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Notes/comments panel
 - [x] Notes panel - add comment
 - [x] Notes panel - comment history
-- [ ] Concordance search panel
+- [x] Concordance search panel
 - [ ] Reference panel (future - style references)
 - [ ] Voice profile panel (future)
 
@@ -451,19 +451,19 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Term data model
 - [x] TBX import/export
 - [x] Basic term storage
-- [ ] Term matching in source segments
-- [ ] Quick term add from selection (Ctrl+Shift+G)
-- [ ] Case-sensitive/insensitive matching option per term
-- [ ] Forbidden terms (terms to avoid) with warning
-- [ ] Multi-glossary support per project
+- [x] Term matching in source segments
+- [x] Quick term add from selection (Ctrl+Shift+G)
+- [x] Case-sensitive/insensitive matching option per term
+- [x] Forbidden terms (terms to avoid) with warning
+- [x] Multi-glossary support per project
 - [ ] Glossary priority ordering
 - [ ] Project writable glossary (glossary.txt)
 - [ ] Read-only reference glossaries
 
 #### Term Display (OmegaT Features)
-- [ ] Source term highlighting in segment grid (underline)
-- [ ] Term tooltip with target and definition
-- [ ] Missing term translation warning
+- [x] Source term highlighting in segment grid (underline)
+- [x] Term tooltip with target and definition
+- [x] Missing term translation warning
 - [ ] Source term displayed before "=" sign
 - [ ] Target terms after "=" sign
 - [ ] Numbered comments displayed below terms
@@ -558,17 +558,17 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 
 #### QA UI (OmegaT Features)
 - [x] QA panel for current segment
-- [ ] Check Issues dialog (Ctrl+Shift+V)
+- [x] Check Issues dialog (Ctrl+Shift+V)
 - [ ] Four issue categories: Tags, Spelling, Terminology, LanguageTool
-- [ ] Sortable results table
-- [ ] Double-click to navigate to segment
+- [x] Sortable results table
+- [x] Double-click to navigate to segment
 - [ ] Context menu: Correct / Ignore
-- [ ] Batch QA run (entire file/project)
+- [x] Batch QA run (entire file/project)
 - [ ] Check Issues for current file only
-- [ ] QA progress indicator
+- [x] QA progress indicator
 - [ ] QA report generation (HTML/PDF)
-- [ ] QA profiles (per-client settings)
-- [ ] Ignore specific warnings (per segment)
+- [~] QA profiles (per-client settings)
+- [x] Ignore specific warnings (per segment)
 - [ ] Ignore warning patterns (project-wide)
 - [ ] QA severity levels (error blocks confirm, warning doesn't)
 - [ ] QA auto-fix where applicable
@@ -602,13 +602,13 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Google Translate integration
 - [ ] Anthropic Claude integration
 - [ ] Microsoft Translator integration
-- [ ] Custom MT endpoint support (generic REST)
+- [x] Custom MT endpoint support (generic REST)
 - [ ] Provider fallback chain
 
 #### MT Features
-- [ ] Per-segment MT on demand
-- [ ] Batch MT (pre-translate)
-- [ ] MT provider configuration UI
+- [x] Per-segment MT on demand
+- [x] Batch MT (pre-translate)
+- [x] MT provider configuration UI
 - [ ] API key secure storage (OS keychain; future, not implemented)
 - [ ] MT usage logging
 - [ ] MT confidence scores display
@@ -625,7 +625,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Project opening/closing
 - [x] Recent projects list
 - [x] Project settings storage
-- [ ] Project statistics (word count, progress, leverage)
+- [~] Project statistics (word count, progress, leverage)
 - [ ] Project-level language pair enforcement
 - [ ] Project templates
 - [ ] Project duplication
@@ -707,16 +707,16 @@ HouseCat uses embedded libgit2 for local version control, ensuring version contr
 - [x] Git repository initialization (auto-init on project create)
 - [x] Basic commit creation
 - [x] Branch listing
-- [ ] Branch creation with user-friendly names
-- [ ] Branch switching with dirty check (warn uncommitted changes)
-- [ ] Branch merging (fast-forward and three-way)
-- [ ] Conflict detection
+- [~] Branch creation with user-friendly names
+- [~] Branch switching with dirty check (warn uncommitted changes)
+- [~] Branch merging (fast-forward and three-way)
+- [x] Conflict detection
 - [ ] Conflict resolution helpers (choose ours/theirs/both)
 - [x] Commit history retrieval
-- [ ] Diff generation (segment-level, not line-level)
-- [ ] Rollback to checkpoint
+- [~] Diff generation (segment-level, not line-level)
+- [x] Rollback to checkpoint
 - [ ] Cherry-pick specific changes
-- [ ] Branch deletion with safety check
+- [~] Branch deletion with safety check
 
 #### Auto-Versioning (Translator-Friendly Defaults)
 - [ ] Auto-checkpoint on file save (configurable: every save, every N minutes, manual only)
@@ -728,8 +728,8 @@ HouseCat uses embedded libgit2 for local version control, ensuring version contr
 
 #### Version Control UI
 - [x] Basic Git view component
-- [ ] Visual commit graph (D3.js/Dagre based)
-- [ ] Branch list sidebar with current indicator
+- [x] Visual commit graph (D3.js/Dagre based)
+- [x] Branch list sidebar with current indicator
 - [ ] One-click branch creation ("Try different approach" button)
 - [ ] Side-by-side version comparison
 - [ ] Segment-level diff view (highlighted changes in translation)
@@ -737,7 +737,7 @@ HouseCat uses embedded libgit2 for local version control, ensuring version contr
 - [ ] Conflict resolution UI (three-pane merge)
 - [ ] Checkpoint comments/notes input
 - [ ] Time travel (browse any point in history)
-- [ ] Commit details panel (show changed segments)
+- [x] Commit details panel (show changed segments)
 - [ ] Branch rename
 - [ ] Quick compare: current vs last checkpoint
 - [ ] Quick compare: current vs any checkpoint (dropdown)
@@ -890,7 +890,7 @@ Create TM from source + existing translation pairs:
 
 - [ ] Project templates (save/reuse configurations)
 - [ ] Batch processing (multiple files)
-- [ ] Pre-translation (apply TM/MT before editing)
+- [x] Pre-translation (apply TM/MT before editing)
 - [ ] Pre-translation threshold settings
 - [ ] Analysis reports (word counts, leverage)
 - [ ] Export reports (PDF/Excel statistics)
@@ -1301,11 +1301,11 @@ Create TM from source + existing translation pairs:
 ### Testing
 
 - [x] Unit tests for Android XML parser
-- [ ] Unit tests for all file parsers
-- [ ] Unit tests for TM engine
-- [ ] Unit tests for fuzzy matching algorithms
-- [ ] Unit tests for context matching
-- [ ] Unit tests for QA rules
+- [x] Unit tests for all file parsers
+- [x] Unit tests for TM engine
+- [x] Unit tests for fuzzy matching algorithms
+- [x] Unit tests for context matching
+- [x] Unit tests for QA rules
 - [ ] Integration tests for Tauri IPC commands
 - [ ] E2E tests for critical workflows (Playwright)
 - [ ] Performance benchmarks
@@ -1409,6 +1409,8 @@ Create TM from source + existing translation pairs:
 
 ## Recently Completed
 
+- [x] Project-level glossary selection in Project Settings (drives missing/forbidden-terms QA)
+- [x] Forbidden-terms QA vertical: per-entry forbidden target forms -> `forbidden_terminology` error issues + live panel warning
 - [x] Android XML parser (strings.xml, plurals, string-arrays)
 - [x] Import file modal with Jira-style UI
 - [x] Export file modal with format selection

@@ -4,9 +4,11 @@
  * Configure project-specific settings.
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
+import { useGlossaryStore } from '../../stores/glossaryStore';
+import type { Glossary } from '../../types';
 import { openDialog, pathExists, saveDialog } from '../../lib/tauri';
 
 /** Derive a safe child directory name from an archive filename. */
@@ -34,10 +36,14 @@ function childPath(parent: string, child: string): string {
 export function ProjectSettingsView() {
   const { currentProject, updateProject, backupProject, restoreProject } = useProjectStore();
   const { tms } = useTmStore();
+  const { glossaries, loadGlossaries, isLoading: glossariesLoading } = useGlossaryStore();
 
   const [name, setName] = useState(currentProject?.name || '');
   const [selectedTms, setSelectedTms] = useState<string[]>(
     currentProject?.settings.tm_ids || []
+  );
+  const [selectedGlossaries, setSelectedGlossaries] = useState<string[]>(
+    currentProject?.settings.glossary_ids || []
   );
   const [matchThreshold, setMatchThreshold] = useState(
     currentProject?.settings.match_threshold || 75
@@ -48,6 +54,10 @@ export function ProjectSettingsView() {
   const [archiveBusy, setArchiveBusy] = useState(false);
   const archiveGeneration = useRef(0);
   const archiveBusyRef = useRef(false);
+
+  useEffect(() => {
+    void loadGlossaries();
+  }, [loadGlossaries]);
 
   if (!currentProject) {
     return (
@@ -65,6 +75,16 @@ export function ProjectSettingsView() {
     );
   }
 
+  // Terminology QA and glossary panels only run against glossaries whose
+  // language pair matches the project; the backend rejects anything else.
+  const isGlossaryCompatible = (glossary: Glossary) =>
+    glossary.source_lang.toLowerCase() === currentProject.source_lang.toLowerCase() &&
+    glossary.target_lang.toLowerCase() === currentProject.target_lang.toLowerCase();
+  const staleGlossaryCount = selectedGlossaries.filter((id) => {
+    const glossary = glossaries.find((candidate) => candidate.id === id);
+    return !glossary || !isGlossaryCompatible(glossary);
+  }).length;
+
   const handleSave = async () => {
     if (!currentProject) return;
 
@@ -74,6 +94,15 @@ export function ProjectSettingsView() {
       settings: {
         ...currentProject.settings,
         tm_ids: selectedTms,
+        // Persist only selections that still resolve to a compatible glossary;
+        // dangling or mismatched ids would fail every terminology QA run. While
+        // the glossary list is still loading, keep the selection verbatim.
+        glossary_ids: glossariesLoading
+          ? selectedGlossaries
+          : selectedGlossaries.filter((id) => {
+              const glossary = glossaries.find((candidate) => candidate.id === id);
+              return glossary !== undefined && isGlossaryCompatible(glossary);
+            }),
         match_threshold: matchThreshold,
         auto_propagate: autoPropagate,
       },
@@ -85,6 +114,14 @@ export function ProjectSettingsView() {
       prev.includes(tmId)
         ? prev.filter((id) => id !== tmId)
         : [...prev, tmId]
+    );
+  };
+
+  const toggleGlossary = (glossaryId: string) => {
+    setSelectedGlossaries((prev) =>
+      prev.includes(glossaryId)
+        ? prev.filter((id) => id !== glossaryId)
+        : [...prev, glossaryId]
     );
   };
 
@@ -453,6 +490,131 @@ export function ProjectSettingsView() {
                 Auto-propagate 100% matches
               </span>
             </label>
+          </div>
+        </section>
+
+        {/* Terminology settings */}
+        <section>
+          <h2
+            style={{
+              fontSize: '18px',
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+              marginBottom: '16px',
+            }}
+          >
+            Terminology
+          </h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text-subtle)',
+                  marginBottom: '8px',
+                }}
+              >
+                Active Glossaries
+              </label>
+              <p
+                style={{
+                  fontSize: '13px',
+                  color: 'var(--hc-text-subtle)',
+                  marginTop: 0,
+                  marginBottom: '8px',
+                }}
+              >
+                Selected glossaries drive term matching, missing-terminology and
+                forbidden-term QA checks. Only glossaries matching the project
+                language pair ({currentProject.source_lang} → {currentProject.target_lang})
+                can be enabled.
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {glossaries.length === 0 ? (
+                  <p
+                    style={{
+                      fontSize: '14px',
+                      color: 'var(--hc-text-subtle)',
+                    }}
+                  >
+                    {glossariesLoading
+                      ? 'Loading glossaries…'
+                      : 'No glossaries available'}
+                  </p>
+                ) : (
+                  glossaries.map((glossary) => {
+                    const compatible = isGlossaryCompatible(glossary);
+                    const selected = selectedGlossaries.includes(glossary.id);
+                    return (
+                      <label
+                        key={glossary.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '12px',
+                          padding: '12px',
+                          backgroundColor: 'var(--hc-bg-card)',
+                          borderRadius: '4px',
+                          cursor: compatible ? 'pointer' : 'not-allowed',
+                          opacity: compatible ? 1 : 0.5,
+                        }}
+                        onMouseEnter={(e) => {
+                          if (compatible) e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                        }}
+                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-card)'}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          disabled={!compatible}
+                          onChange={() => toggleGlossary(glossary.id)}
+                          style={{
+                            width: '16px',
+                            height: '16px',
+                            cursor: compatible ? 'pointer' : 'not-allowed',
+                          }}
+                        />
+                        <div style={{ flex: 1 }}>
+                          <div
+                            style={{
+                              fontWeight: 500,
+                              color: 'var(--hc-text)',
+                            }}
+                          >
+                            {glossary.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '14px',
+                              color: 'var(--hc-text-subtle)',
+                            }}
+                          >
+                            {glossary.source_lang} → {glossary.target_lang} · {glossary.entry_count} entries
+                            {!compatible && ' · language pair mismatch'}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+              {staleGlossaryCount > 0 && (
+                <p
+                  role="status"
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--hc-warning)',
+                    marginTop: '8px',
+                    marginBottom: 0,
+                  }}
+                >
+                  {staleGlossaryCount} selected {staleGlossaryCount === 1 ? 'glossary is' : 'glossaries are'}{' '}
+                  missing or incompatible and will be removed on save.
+                </p>
+              )}
+            </div>
           </div>
         </section>
 
