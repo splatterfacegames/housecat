@@ -348,6 +348,7 @@ fn format_needs_source_template(format: &str) -> bool {
     matches!(
         format,
         "lua" | "srt" | "vtt" | "markdown" | "md" | "yaml" | "yml" | "po" | "pot" | "sdlxliff"
+            | "html" | "htm" | "xhtml"
     )
 }
 
@@ -408,6 +409,9 @@ pub(crate) fn write_parsed_file(
             .write_file(path, parsed)
             .map_err(|e| e.to_string()),
         "lua" => LuaTableParser::new()
+            .write_file(path, parsed)
+            .map_err(|e| e.to_string()),
+        "html" | "htm" | "xhtml" => crate::parser::HtmlParser::new()
             .write_file(path, parsed)
             .map_err(|e| e.to_string()),
         "xlsx" => XlsxParser::new()

@@ -32,6 +32,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     confirmSegment,
     copySourceToTarget,
     insertMatch,
+    pendingTargetInsert,
+    consumeTargetInsert,
     nextSegment,
     previousSegment,
     pushHistory,
@@ -192,6 +194,29 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       textarea.focus();
     }, 0);
   }, [editingTarget, setEditingTarget, maybePushHistory]);
+
+  // Apply a panel-requested insert (glossary term pick, QA suggestion) at
+  // the caret. The request is pinned to the selection it was made under;
+  // claiming it unconditionally means a stale request is dropped rather
+  // than landing in a different segment's draft.
+  useEffect(() => {
+    if (!pendingTargetInsert) return;
+    consumeTargetInsert();
+    if (pendingTargetInsert.selectionToken !== renderedSelectionToken) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const latestTarget = useEditorStore.getState().editingTarget;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const newValue = latestTarget.slice(0, start) + pendingTargetInsert.text + latestTarget.slice(end);
+    maybePushHistory(latestTarget, newValue);
+    setEditingTarget(newValue);
+    const newPos = start + pendingTargetInsert.text.length;
+    setTimeout(() => {
+      textarea.setSelectionRange(newPos, newPos);
+      textarea.focus();
+    }, 0);
+  }, [pendingTargetInsert, renderedSelectionToken, consumeTargetInsert, setEditingTarget, maybePushHistory]);
 
   // Keyboard shortcuts owned by the textarea. Anything the document-level
   // handler in useKeyboardShortcuts already runs for input fields (confirm,

@@ -1002,6 +1002,13 @@ interface EditorState {
   segmentContext: SegmentWithContext | null;
   segmentContextRequest: SegmentContextRequest | null;
   editingTarget: string;
+  /**
+   * A panel-requested insert into the target editor — glossary term picks,
+   * QA suggestions. The request is bound to the selection token it was made
+   * under so a stale request can never land in a later segment's draft.
+   * The target editor claims and clears it when applying.
+   */
+  pendingTargetInsert: { text: string; selectionToken: string } | null;
   isDirty: boolean;
   isLoading: boolean;
   error: string | null;
@@ -1077,6 +1084,10 @@ interface EditorState {
   confirmSegment: () => Promise<void>;
   copySourceToTarget: () => void;
   insertMatch: (target: string) => void;
+  /** Ask the target editor to insert text at its caret in the current draft. */
+  requestTargetInsert: (text: string) => void;
+  /** The target editor claims a pending insert it is about to apply. */
+  consumeTargetInsert: () => void;
   lockSegment: (locked: boolean) => Promise<void>;
   setSegmentStatus: (segmentId: string, status: SegmentStatus, owner?: Omit<SegmentIdentity, 'segmentId'>) => Promise<void>;
   cycleCase: () => void;
@@ -1396,6 +1407,7 @@ export const useEditorStore = create<EditorState>()(
       segmentContext: null,
       segmentContextRequest: null,
       editingTarget: '',
+      pendingTargetInsert: null,
       isDirty: false,
       isLoading: false,
       error: null,
@@ -2493,6 +2505,22 @@ export const useEditorStore = create<EditorState>()(
           editingTarget: target,
           isDirty: true,
         });
+      },
+
+      // Ask the target editor to insert text at its caret. Ownership is
+      // pinned to the current selection token; if the selection moves before
+      // the editor applies it, the request is dropped rather than leaking
+      // into another segment's draft.
+      requestTargetInsert: (text) => {
+        if (!canEditEditor() || !text) return;
+        const { currentSegment, selectionToken } = get();
+        if (currentSegment && !isActiveSegment(currentSegment)) return;
+        if (!currentSegment) return;
+        set({ pendingTargetInsert: { text, selectionToken } });
+      },
+
+      consumeTargetInsert: () => {
+        if (get().pendingTargetInsert) set({ pendingTargetInsert: null });
       },
 
       // Cycle through case transformations: lower -> UPPER -> Title -> Sentence

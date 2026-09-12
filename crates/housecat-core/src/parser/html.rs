@@ -1,284 +1,87 @@
-//! HTML Parser
+//! HTML parser
 //!
-//! Parses HTML files for translation, extracting text content while preserving structure.
-//! Supports configurable options for what to extract (alt text, title attributes, etc.)
+//! Segments translatable block-level elements (`p`, `h1`–`h6`, `li`, `td`,
+//! `title`, `option`, …) and translatable attributes (`alt`, `title`,
+//! `placeholder`, `aria-label`, `aria-describedby`) out of an HTML document.
+//!
+//! Segment sources keep their raw inner markup: inline tags (`<b>`, `<em>`,
+//! `<a>`, `<br>`, …) appear literally so the editor's tag-balance tooling can
+//! see them, and entities are never decoded or re-encoded — what the file
+//! carries is what the translator sees, and what the translator writes is
+//! spliced back verbatim. Each segment records the exact byte span it came
+//! from (`span_start`/`span_end` in `properties`), so export rewrites the
+//! imported template in place instead of rebuilding HTML.
+//!
+//! Deliberate limits of this scanner: `>` inside an attribute value ends the
+//! tag early (regex-level scanning, not a full HTML5 tree builder), and
+//! whitespace inside a segment is collapsed for display — both are safe
+//! because the template splice only ever touches the segment's own span.
 
-use super::common::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
-use crate::models::FileFormat;
-use regex::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
-/// HTML parser configuration
-#[derive(Debug, Clone)]
-pub struct HtmlParserConfig {
-    /// Extract text from these tags (default: most text-containing tags)
-    pub translatable_tags: HashSet<String>,
-    /// Extract content from these attributes (default: alt, title, placeholder)
-    pub translatable_attributes: HashSet<String>,
-    /// Skip content inside these tags (default: script, style, code, pre)
-    pub skip_tags: HashSet<String>,
-    /// Treat <br> as paragraph break
-    pub br_as_paragraph: bool,
-    /// Compress whitespace
-    pub compress_whitespace: bool,
-    /// Remove HTML comments from output
-    pub remove_comments: bool,
+use regex::Regex;
+
+use super::{
+    BilingualParser, ParsedFile, ParsedSegment, ParserError, ParserResult, SOURCE_TEMPLATE_KEY,
+};
+use crate::models::FileFormat;
+
+/// Elements whose content is never translatable text — code, embedded
+/// documents, and raw-text islands. Their whole subtree is skipped.
+const SKIP_TAGS: &[&str] = &[
+    "script", "style", "noscript", "template", "iframe", "object", "svg", "canvas", "math",
+];
+
+/// Block-level containers whose inner content becomes one segment.
+const BLOCK_TAGS: &[&str] = &[
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "caption", "label", "legend",
+    "figcaption", "summary", "dt", "dd", "blockquote", "address", "option", "button", "title",
+    "div", "section", "article", "aside", "header", "footer", "main", "nav", "pre", "textarea",
+];
+
+/// Inline-level elements kept literal inside a segment's source so the
+/// editor's tag machinery can balance and reinsert them.
+const INLINE_TAGS: &[&str] = &[
+    "a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "del", "dfn", "em", "font",
+    "i", "img", "ins", "kbd", "mark", "q", "rp", "rt", "ruby", "s", "samp", "small", "span",
+    "strong", "sub", "sup", "time", "u", "var", "wbr",
+];
+
+/// Attributes whose values are presented as their own segments.
+const TRANSLATABLE_ATTRS: &[&str] =
+    &["alt", "title", "placeholder", "aria-label", "aria-describedby"];
+
+/// Elements that never have a closing tag.
+const VOID_TAGS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+    "source", "track", "wbr",
+];
+
+fn is_skip_tag(tag: &str) -> bool {
+    SKIP_TAGS.contains(&tag)
+}
+fn is_block_tag(tag: &str) -> bool {
+    BLOCK_TAGS.contains(&tag)
+}
+fn is_inline_tag(tag: &str) -> bool {
+    INLINE_TAGS.contains(&tag)
+}
+fn is_void_tag(tag: &str) -> bool {
+    VOID_TAGS.contains(&tag)
 }
 
-impl Default for HtmlParserConfig {
-    fn default() -> Self {
-        let mut translatable_tags = HashSet::new();
-        for tag in &[
-            "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "caption",
-            "label", "legend", "figcaption", "summary", "dt", "dd", "blockquote",
-            "q", "cite", "address", "span", "div", "a", "em", "strong", "b", "i",
-            "u", "s", "small", "mark", "ins", "del", "sub", "sup", "abbr", "time",
-            "option", "button", "title", "meta",
-        ] {
-            translatable_tags.insert(tag.to_string());
-        }
-
-        let mut translatable_attributes = HashSet::new();
-        for attr in &["alt", "title", "placeholder", "aria-label", "aria-describedby"] {
-            translatable_attributes.insert(attr.to_string());
-        }
-
-        let mut skip_tags = HashSet::new();
-        for tag in &["script", "style", "code", "pre", "kbd", "samp", "var", "noscript"] {
-            skip_tags.insert(tag.to_string());
-        }
-
-        Self {
-            translatable_tags,
-            translatable_attributes,
-            skip_tags,
-            br_as_paragraph: false,
-            compress_whitespace: true,
-            remove_comments: true,
-        }
-    }
-}
-
-/// HTML file parser
+/// HTML file parser.
 pub struct HtmlParser {
-    config: HtmlParserConfig,
-    // Regex patterns
-    tag_pattern: Regex,
-    comment_pattern: Regex,
-    attr_pattern: Regex,
-    whitespace_pattern: Regex,
-}
-
-impl HtmlParser {
-    pub fn new() -> Self {
-        Self::with_config(HtmlParserConfig::default())
-    }
-
-    pub fn with_config(config: HtmlParserConfig) -> Self {
-        Self {
-            config,
-            tag_pattern: Regex::new(r"<(/?)(\w+)([^>]*)>").unwrap(),
-            comment_pattern: Regex::new(r"<!--[\s\S]*?-->").unwrap(),
-            attr_pattern: Regex::new(r#"(\w+)\s*=\s*["']([^"']*)["']"#).unwrap(),
-            whitespace_pattern: Regex::new(r"\s+").unwrap(),
-        }
-    }
-
-    /// Extract text content and attributes from HTML
-    fn extract_segments(&self, content: &str) -> Vec<ParsedSegment> {
-        let mut segments = Vec::new();
-        let mut segment_number = 0;
-
-        // Remove comments if configured
-        let content = if self.config.remove_comments {
-            self.comment_pattern.replace_all(content, "").to_string()
-        } else {
-            content.to_string()
-        };
-
-        // Track position and tag stack
-        let mut last_end = 0;
-        let mut skip_depth = 0;
-        let mut current_text = String::new();
-        let mut tag_stack: Vec<String> = Vec::new();
-
-        for cap in self.tag_pattern.captures_iter(&content) {
-            let full_match = cap.get(0).unwrap();
-            let is_closing = cap.get(1).map_or(false, |m| m.as_str() == "/");
-            let tag_name = cap.get(2).map_or("", |m| m.as_str()).to_lowercase();
-            let attrs = cap.get(3).map_or("", |m| m.as_str());
-
-            // Get text before this tag
-            if full_match.start() > last_end && skip_depth == 0 {
-                let text = &content[last_end..full_match.start()];
-                current_text.push_str(text);
-            }
-
-            // Handle skip tags
-            if self.config.skip_tags.contains(&tag_name) {
-                if is_closing {
-                    skip_depth = skip_depth.saturating_sub(1);
-                } else if !attrs.ends_with('/') {
-                    // Not self-closing
-                    skip_depth += 1;
-                }
-            }
-
-            // Handle tag stack and segment extraction
-            if skip_depth == 0 {
-                if is_closing {
-                    // Closing tag - might end a segment
-                    if let Some(last_tag) = tag_stack.pop() {
-                        if last_tag == tag_name && self.config.translatable_tags.contains(&tag_name) {
-                            // End of translatable block - create segment
-                            let text = self.normalize_text(&current_text);
-                            if !text.is_empty() {
-                                segments.push(ParsedSegment {
-                                    id: Some(format!("seg_{}", segment_number)),
-                                    source: text,
-                                    target: String::new(),
-                                    state: None,
-                                    notes: Vec::new(),
-                                    context: Some(format!("<{}>", tag_name)),
-                                    max_length: None,
-                                    properties: HashMap::new(),
-                                });
-                                segment_number += 1;
-                            }
-                            current_text.clear();
-                        }
-                    }
-                } else {
-                    // Opening tag
-                    
-                    // Extract translatable attributes
-                    for attr_cap in self.attr_pattern.captures_iter(attrs) {
-                        let attr_name = attr_cap.get(1).map_or("", |m| m.as_str()).to_lowercase();
-                        let attr_value = attr_cap.get(2).map_or("", |m| m.as_str());
-
-                        if self.config.translatable_attributes.contains(&attr_name) && !attr_value.is_empty() {
-                            segments.push(ParsedSegment {
-                                id: Some(format!("attr_{}", segment_number)),
-                                source: attr_value.to_string(),
-                                target: String::new(),
-                                state: None,
-                                notes: Vec::new(),
-                                context: Some(format!("<{} {}=...>", tag_name, attr_name)),
-                                max_length: None,
-                                properties: HashMap::new(),
-                            });
-                            segment_number += 1;
-                        }
-                    }
-
-                    // Track tag stack
-                    if !attrs.ends_with('/') && !is_self_closing(&tag_name) {
-                        tag_stack.push(tag_name.clone());
-                    }
-
-                    // Handle br as paragraph break
-                    if self.config.br_as_paragraph && tag_name == "br" {
-                        let text = self.normalize_text(&current_text);
-                        if !text.is_empty() {
-                            segments.push(ParsedSegment {
-                                id: Some(format!("seg_{}", segment_number)),
-                                source: text,
-                                target: String::new(),
-                                state: None,
-                                notes: Vec::new(),
-                                context: None,
-                                max_length: None,
-                                properties: HashMap::new(),
-                            });
-                            segment_number += 1;
-                        }
-                        current_text.clear();
-                    }
-                }
-            }
-
-            last_end = full_match.end();
-        }
-
-        // Handle remaining text
-        if last_end < content.len() && skip_depth == 0 {
-            current_text.push_str(&content[last_end..]);
-        }
-
-        // Final segment
-        let text = self.normalize_text(&current_text);
-        if !text.is_empty() {
-            segments.push(ParsedSegment {
-                id: Some(format!("seg_{}", segment_number)),
-                source: text,
-                target: String::new(),
-                state: None,
-                notes: Vec::new(),
-                context: None,
-                max_length: None,
-                properties: HashMap::new(),
-            });
-        }
-
-        segments
-    }
-
-    /// Normalize text (compress whitespace, trim)
-    fn normalize_text(&self, text: &str) -> String {
-        let text = if self.config.compress_whitespace {
-            self.whitespace_pattern.replace_all(text, " ").to_string()
-        } else {
-            text.to_string()
-        };
-        text.trim().to_string()
-    }
-}
-
-/// Check if a tag is self-closing
-fn is_self_closing(tag: &str) -> bool {
-    matches!(
-        tag,
-        "br" | "hr" | "img" | "input" | "meta" | "link" | "area" | "base" | "col" | "embed"
-            | "param" | "source" | "track" | "wbr"
-    )
-}
-
-impl Parser for HtmlParser {
-    fn parse(&self, content: &str, file_id: Uuid) -> Result<Vec<ParsedSegment>, ParserError> {
-        Ok(self.extract_segments(content, file_id))
-    }
-
-    fn export(&self, segments: &[ParsedSegment], original: &str) -> Result<String, ParserError> {
-        // For HTML, we need to replace the original text with translations
-        // This is a simplified implementation that works for basic cases
-        
-        let mut result = original.to_string();
-        
-        // Build a map of source -> target
-        let translations: std::collections::HashMap<&str, &str> = segments
-            .iter()
-            .filter(|s| !s.target.is_empty())
-            .map(|s| (s.source.as_str(), s.target.as_str()))
-            .collect();
-        
-        // Replace text content
-        for (source, target) in &translations {
-            if !source.is_empty() {
-                result = result.replace(source, target);
-            }
-        }
-        
-        Ok(result)
-    }
-
-    fn file_extensions(&self) -> Vec<&str> {
-        vec!["html", "htm", "xhtml"]
-    }
-
-    fn format_name(&self) -> &str {
-        "HTML"
-    }
+    /// `<`, optional `/`, tag name (incl. custom-element `-` and `ns:`), then
+    /// attributes as quoted-or-unquoted runs. Quoted runs let `>` inside an
+    /// attribute value pass; an unclosed quote fails the whole tag rather
+    /// than misparsing it.
+    tag_re: Regex,
+    /// `name="value"` / `name='value'` inside a tag's attribute text.
+    attr_re: Regex,
+    /// Whitespace runs collapsed for display.
+    ws_re: Regex,
 }
 
 impl Default for HtmlParser {
@@ -287,64 +90,413 @@ impl Default for HtmlParser {
     }
 }
 
+/// A translatable block element currently accumulating source text.
+struct OpenSegment {
+    /// Tag that opened the segment (`p`, `li`, `title`, …).
+    tag: String,
+    /// Byte offset where the element's inner content starts.
+    inner_start: usize,
+}
+
+impl HtmlParser {
+    pub fn new() -> Self {
+        Self {
+            tag_re: Regex::new(r#"<(/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^>"'])*)>"#).unwrap(),
+            attr_re: Regex::new(r#"([\w:.-]+)\s*=\s*("[^"]*"|'[^']*')"#).unwrap(),
+            ws_re: Regex::new(r"\s+").unwrap(),
+        }
+    }
+
+    /// Collapse whitespace runs and trim — the display form of a text run.
+    fn normalize(&self, text: &str) -> String {
+        self.ws_re.replace_all(text.trim(), " ").to_string()
+    }
+
+    /// Emit a segment for each translatable attribute on a tag.
+    /// `attrs` is the raw attribute text and `attrs_start` its byte offset in
+    /// the document, so value spans address the template exactly.
+    fn extract_attributes(
+        &self,
+        tag: &str,
+        attrs: &str,
+        attrs_start: usize,
+        segments: &mut Vec<ParsedSegment>,
+    ) {
+        for cap in self.attr_re.captures_iter(attrs) {
+            let name = cap.get(1).map_or("", |m| m.as_str()).to_lowercase();
+            if !TRANSLATABLE_ATTRS.contains(&name.as_str()) {
+                continue;
+            }
+            let quoted = cap.get(2).expect("attr value group");
+            if quoted.len() < 2 {
+                continue;
+            }
+            let value = &quoted.as_str()[1..quoted.len() - 1];
+            if value.trim().is_empty() {
+                continue;
+            }
+            let value_start = attrs_start + quoted.start() + 1;
+            let mut properties = HashMap::new();
+            properties.insert("kind".to_string(), "attr".to_string());
+            properties.insert("tag".to_string(), tag.to_string());
+            properties.insert("attr".to_string(), name.clone());
+            properties.insert("span_start".to_string(), value_start.to_string());
+            properties
+                .insert("span_end".to_string(), (value_start + value.len()).to_string());
+            segments.push(ParsedSegment {
+                id: Some(format!("attr-{}", segments.len() + 1)),
+                source: value.to_string(),
+                target: String::new(),
+                state: None,
+                notes: Vec::new(),
+                context: Some(format!("<{tag} {name}=…>")),
+                max_length: None,
+                speaker: None,
+                properties,
+            });
+        }
+    }
+
+    /// Close the open block segment at `inner_end`: the raw inner slice is
+    /// normalized for the editor, while the recorded span covers only the
+    /// trimmed extent so the splice preserves surrounding indentation.
+    fn close_segment(
+        &self,
+        open: &OpenSegment,
+        content: &str,
+        inner_end: usize,
+        segments: &mut Vec<ParsedSegment>,
+    ) {
+        let raw = &content[open.inner_start..inner_end];
+        let source = self.normalize(raw);
+        if source.is_empty() {
+            return;
+        }
+        // Trim the span to the first/last non-whitespace bytes.
+        let lead = raw.len() - raw.trim_start().len();
+        let trail = raw.trim_end().len();
+        let span_start = open.inner_start + lead;
+        let span_end = open.inner_start + trail;
+
+        let mut properties = HashMap::new();
+        properties.insert("kind".to_string(), "text".to_string());
+        properties.insert("tag".to_string(), open.tag.clone());
+        properties.insert("span_start".to_string(), span_start.to_string());
+        properties.insert("span_end".to_string(), span_end.to_string());
+        segments.push(ParsedSegment {
+            id: Some(format!("seg-{}", segments.len() + 1)),
+            source,
+            target: String::new(),
+            state: None,
+            notes: Vec::new(),
+            context: Some(format!("<{}>", open.tag)),
+            max_length: None,
+            speaker: None,
+            properties,
+        });
+    }
+
+    fn parse_content(&self, content: &str) -> Vec<ParsedSegment> {
+        let mut segments = Vec::new();
+        let mut skip_depth = 0usize;
+        let mut open_segment: Option<OpenSegment> = None;
+
+        for cap in self.tag_re.captures_iter(content) {
+            let whole = cap.get(0).expect("whole tag match");
+            let is_closing = cap.get(1).map_or(false, |m| m.as_str() == "/");
+            let tag = cap.get(2).map_or("", |m| m.as_str()).to_lowercase();
+            let attrs_match = cap.get(3).expect("attr text group");
+            let attrs = attrs_match.as_str();
+            // `<tag …/>` self-closes — the `/` lands at the end of the attr text.
+            let self_closing = attrs.trim_end().ends_with('/');
+
+            if skip_depth > 0 {
+                if is_skip_tag(&tag) {
+                    if is_closing {
+                        skip_depth -= 1;
+                    } else if !self_closing {
+                        skip_depth += 1;
+                    }
+                }
+                continue;
+            }
+
+            if let Some(ref open) = open_segment {
+                // Inside a translatable block.
+                if is_closing && tag == open.tag {
+                    self.close_segment(open, content, whole.start(), &mut segments);
+                    open_segment = None;
+                } else if is_closing && is_skip_tag(&tag) {
+                    // A stray `</script>` etc. inside a segment is ignored —
+                    // it cannot be opened here without the open being skipped.
+                } else if is_closing || self_closing || is_inline_tag(&tag) {
+                    // Inline markup stays literal in the segment source; the
+                    // span slice carries it, so nothing to append here.
+                } else if is_skip_tag(&tag) {
+                    // script/style embedded mid-block: keep the text already
+                    // collected, then let the subtree pass through untranslated.
+                    self.close_segment(open, content, whole.start(), &mut segments);
+                    open_segment = None;
+                    skip_depth = 1;
+                } else if is_block_tag(&tag) {
+                    // A nested block closes the current segment — `<div>` only
+                    // ever segments its own immediate text, so a wrapping
+                    // container does not swallow its children's markup.
+                    self.close_segment(open, content, whole.start(), &mut segments);
+                    open_segment = None;
+                    // Re-process this tag as a fresh opener below.
+                    if is_closing {
+                        continue;
+                    }
+                    self.extract_attributes(&tag, attrs, attrs_match.start(), &mut segments);
+                    if !self_closing && !is_void_tag(&tag) {
+                        open_segment = Some(OpenSegment {
+                            tag,
+                            inner_start: whole.end(),
+                        });
+                    }
+                    continue;
+                } else {
+                    // Unknown non-inline element inside a segment: end the
+                    // segment before it so the unknown subtree stays out of
+                    // the translation surface.
+                    self.close_segment(open, content, whole.start(), &mut segments);
+                    open_segment = None;
+                    continue;
+                }
+                // Attribute-bearing inline/void tags still contribute their
+                // translatable attributes even inside a segment.
+                if !is_closing {
+                    self.extract_attributes(&tag, attrs, attrs_match.start(), &mut segments);
+                }
+                continue;
+            }
+
+            // No open segment.
+            if is_closing {
+                continue;
+            }
+            if is_skip_tag(&tag) {
+                if !self_closing {
+                    skip_depth = 1;
+                }
+                continue;
+            }
+            self.extract_attributes(&tag, attrs, attrs_match.start(), &mut segments);
+            if is_block_tag(&tag) && !self_closing && !is_void_tag(&tag) {
+                open_segment = Some(OpenSegment {
+                    tag,
+                    inner_start: whole.end(),
+                });
+            }
+        }
+
+        // Unterminated block at EOF: close it at the end of the content.
+        if let Some(ref open) = open_segment {
+            self.close_segment(open, content, content.len(), &mut segments);
+        }
+
+        segments
+    }
+
+    /// Splice translated segment text into the imported template at the byte
+    /// spans recorded during parse. Working from the end of the document
+    /// keeps earlier spans valid while earlier replacements land.
+    fn write_translated<W: std::io::Write>(
+        &self,
+        mut output: W,
+        file: &ParsedFile,
+    ) -> ParserResult<()> {
+        let template = file
+            .metadata
+            .properties
+            .get(SOURCE_TEMPLATE_KEY)
+            .ok_or_else(|| {
+                ParserError::InvalidFormat(
+                    "HTML export requires the imported source template".to_string(),
+                )
+            })?;
+
+        let mut rendered = template.clone();
+        let mut addressed: Vec<&ParsedSegment> = file
+            .segments
+            .iter()
+            .filter(|s| !s.target.is_empty() && s.target != s.source)
+            .collect();
+        addressed.sort_by_key(|s| {
+            std::cmp::Reverse(
+                s.properties
+                    .get("span_start")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(usize::MAX),
+            )
+        });
+        for segment in addressed {
+            let start = segment
+                .properties
+                .get("span_start")
+                .and_then(|v| v.parse::<usize>().ok());
+            let end = segment
+                .properties
+                .get("span_end")
+                .and_then(|v| v.parse::<usize>().ok());
+            let (start, end) = match (start, end) {
+                (Some(s), Some(e)) if s <= e && e <= rendered.len() => (s, e),
+                _ => {
+                    return Err(ParserError::InvalidFormat(format!(
+                        "HTML export cannot locate the span recorded for segment {:?}",
+                        segment.id
+                    )))
+                }
+            };
+            if !rendered.is_char_boundary(start) || !rendered.is_char_boundary(end) {
+                return Err(ParserError::InvalidFormat(format!(
+                    "HTML export span for segment {:?} is not on a character boundary",
+                    segment.id
+                )));
+            }
+            rendered.replace_range(start..end, &segment.target);
+        }
+        output.write_all(rendered.as_bytes())?;
+        Ok(())
+    }
+}
+
+impl BilingualParser for HtmlParser {
+    fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
+        let data = std::fs::read(path)?;
+        self.parse_bytes(&data)
+    }
+
+    fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
+        let content = String::from_utf8_lossy(data);
+        let segments = self.parse_content(&content);
+        Ok(ParsedFile {
+            segments,
+            source_lang: None,
+            target_lang: None,
+            format: FileFormat::Html,
+            metadata: super::source_metadata(&content, Default::default()),
+        })
+    }
+
+    fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        self.write_translated(std::fs::File::create(path)?, file)
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["html", "htm", "xhtml"]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_parse_simple_html() {
-        let parser = HtmlParser::new();
-        let file_id = Uuid::new_v4();
-        let content = r#"
-            <html>
-            <head><title>Hello World</title></head>
-            <body>
-                <h1>Welcome</h1>
-                <p>This is a paragraph.</p>
-                <img src="test.jpg" alt="Test image">
-            </body>
-            </html>
-        "#;
+    fn parse(html: &str) -> ParsedFile {
+        HtmlParser::new().parse_bytes(html.as_bytes()).unwrap()
+    }
 
-        let segments = parser.parse(content, file_id).unwrap();
-        
-        // Should extract title, h1, p, and img alt
-        assert!(segments.len() >= 3);
-        
-        // Check for specific content
-        let sources: Vec<&str> = segments.iter().map(|s| s.source.as_str()).collect();
-        assert!(sources.iter().any(|s| s.contains("Hello World")));
-        assert!(sources.iter().any(|s| s.contains("Welcome")));
-        assert!(sources.iter().any(|s| s.contains("paragraph")));
+    fn sources(file: &ParsedFile) -> Vec<&str> {
+        file.segments.iter().map(|s| s.source.as_str()).collect()
     }
 
     #[test]
-    fn test_skip_script_tags() {
-        let parser = HtmlParser::new();
-        let file_id = Uuid::new_v4();
-        let content = r#"
-            <p>Visible text</p>
-            <script>var x = "Should not appear";</script>
-            <p>More visible text</p>
-        "#;
-
-        let segments = parser.parse(content, file_id).unwrap();
-        let all_text: String = segments.iter().map(|s| s.source.as_str()).collect();
-        
-        assert!(all_text.contains("Visible text"));
-        assert!(!all_text.contains("Should not appear"));
+    fn extracts_block_text_and_attributes() {
+        let file = parse(
+            r#"<!DOCTYPE html>
+<html><head><title>Quest Log</title></head>
+<body>
+  <h1>Chapter One</h1>
+  <p>The <b>hero</b> enters.</p>
+  <img src="hero.png" alt="Hero portrait">
+</body></html>"#,
+        );
+        let texts = sources(&file);
+        assert!(texts.contains(&"Quest Log"));
+        assert!(texts.contains(&"Chapter One"));
+        // Inline markup stays literal in the source for tag-balance QA.
+        assert!(texts.contains(&"The <b>hero</b> enters."));
+        assert!(texts.contains(&"Hero portrait"));
     }
 
     #[test]
-    fn test_extract_attributes() {
-        let parser = HtmlParser::new();
-        let file_id = Uuid::new_v4();
-        let content = r#"<img src="test.jpg" alt="Image description" title="Image title">"#;
+    fn skips_script_style_and_svg_subtrees() {
+        let file = parse(
+            r#"<p>Visible</p>
+<script>var secret = "do not translate";</script>
+<style>.cls { content: "nope"; }</style>
+<svg><text>not extracted</text></svg>
+<p>Also visible</p>"#,
+        );
+        let joined = sources(&file).join("\n");
+        assert!(joined.contains("Visible"));
+        assert!(joined.contains("Also visible"));
+        assert!(!joined.contains("do not translate"));
+        assert!(!joined.contains("nope"));
+        assert!(!joined.contains("not extracted"));
+    }
 
-        let segments = parser.parse(content, file_id).unwrap();
-        let sources: Vec<&str> = segments.iter().map(|s| s.source.as_str()).collect();
-        
-        assert!(sources.iter().any(|s| *s == "Image description"));
-        assert!(sources.iter().any(|s| *s == "Image title"));
+    #[test]
+    fn nested_blocks_do_not_swallow_child_markup() {
+        let file = parse("<div><p>First</p><p>Second</p></div>");
+        assert_eq!(sources(&file), ["First", "Second"]);
+    }
+
+    #[test]
+    fn records_exact_byte_spans() {
+        let html = "<p>Hello</p><p>World</p>";
+        let file = parse(html);
+        assert_eq!(file.segments.len(), 2);
+        let first = &file.segments[0];
+        let start: usize = first.properties["span_start"].parse().unwrap();
+        let end: usize = first.properties["span_end"].parse().unwrap();
+        assert_eq!(&html[start..end], "Hello");
+    }
+
+    #[test]
+    fn export_splices_translation_into_template() {
+        let html = "<html>\n<body>\n  <p>Hello <b>World</b></p>\n  <img src=\"x.png\" alt=\"Greeting\">\n</body>\n</html>";
+        let mut file = parse(html);
+        let p = file
+            .segments
+            .iter_mut()
+            .find(|s| s.source.contains("Hello"))
+            .unwrap();
+        p.target = "Bonjour <b>le monde</b>".to_string();
+        let img = file
+            .segments
+            .iter_mut()
+            .find(|s| s.source == "Greeting")
+            .unwrap();
+        img.target = "Salutation".to_string();
+
+        let mut out = Vec::new();
+        HtmlParser::new().write_translated(&mut out, &file).unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.contains("<p>Bonjour <b>le monde</b></p>"));
+        assert!(rendered.contains("alt=\"Salutation\""));
+        // Structure and untranslated whitespace survive untouched.
+        assert!(rendered.contains("  <img src=\"x.png\""));
+    }
+
+    #[test]
+    fn export_without_template_errors() {
+        let mut file = parse("<p>Hello</p>");
+        file.metadata.properties.clear();
+        let mut out = Vec::new();
+        assert!(HtmlParser::new().write_translated(&mut out, &file).is_err());
+    }
+
+    #[test]
+    fn unterminated_block_still_segments() {
+        let file = parse("<p>Trailing text without close");
+        assert_eq!(sources(&file), ["Trailing text without close"]);
+    }
+
+    #[test]
+    fn custom_element_names_are_recognized() {
+        let file = parse("<game-dialog><p>Line</p></game-dialog>");
+        assert_eq!(sources(&file), ["Line"]);
     }
 }

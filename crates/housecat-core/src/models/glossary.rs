@@ -121,34 +121,30 @@ impl GlossaryEntry {
         }
     }
 
-    /// Check if a text contains this term
+    /// Check if a text contains this term or one of its source synonyms.
+    /// The returned match keeps the canonical `source_term` — that is the
+    /// identity QA and the editor show the translator — while `start`/`end`
+    /// cover whichever surface form actually matched.
     pub fn matches_in(&self, text: &str) -> Option<TermMatch> {
         let search_text = if self.case_sensitive {
             text.to_string()
         } else {
             text.to_lowercase()
         };
-        
-        let search_term = if self.case_sensitive {
-            self.source_term.clone()
-        } else {
-            self.source_term.to_lowercase()
-        };
 
-        if self.exact_match {
-            if let Some(pos) = find_unicode_bounded_match(&search_text, &search_term) {
-                return Some(TermMatch {
-                    entry_id: self.id,
-                    source_term: self.source_term.clone(),
-                    target_term: self.target_term.clone(),
-                    start: pos,
-                    end: pos + search_term.len(),
-                    is_forbidden: false,
-                });
-            }
-        } else {
-            // Simple substring matching
-            if let Some(pos) = search_text.find(&search_term) {
+        for surface in std::iter::once(&self.source_term).chain(&self.source_synonyms) {
+            let search_term = if self.case_sensitive {
+                surface.clone()
+            } else {
+                surface.to_lowercase()
+            };
+
+            let pos = if self.exact_match {
+                find_unicode_bounded_match(&search_text, &search_term)
+            } else {
+                search_text.find(&search_term)
+            };
+            if let Some(pos) = pos {
                 return Some(TermMatch {
                     entry_id: self.id,
                     source_term: self.source_term.clone(),
@@ -336,6 +332,26 @@ mod tests {
 
         let result = entry.matches_in("The api is documented here.");
         assert!(result.is_some());
+    }
+
+    #[test]
+    fn source_synonyms_also_match() {
+        let mut entry = GlossaryEntry::new(
+            Uuid::new_v4(),
+            "server".to_string(),
+            "サーバー".to_string(),
+        );
+        entry.source_synonyms = vec!["host".to_string(), "backend".to_string()];
+
+        let result = entry.matches_in("Restart the host tonight");
+        assert!(result.is_some());
+        let m = result.unwrap();
+        // The matched surface is reported by span, the entry by canonical term.
+        assert_eq!(m.source_term, "server");
+        assert_eq!(&"Restart the host tonight"[m.start..m.end], "host");
+
+        assert!(entry.matches_in("No backend configured").is_some());
+        assert!(entry.matches_in("No candidate here").is_none());
     }
 
     #[test]

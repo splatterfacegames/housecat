@@ -7,8 +7,10 @@
 import { useEffect, useState } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { useGlossaryStore } from '../../stores/glossaryStore';
+import { GlossaryEntryEditDialog } from '../glossary/GlossaryEntryEditDialog';
 import { openDialog, saveDialog } from '../../lib/tauri';
-import { Search as MagnifyingGlassIcon, Plus as PlusIcon, Trash2 as TrashIcon, Upload as UploadIcon, Download as DownloadIcon } from 'lucide-react';
+import type { GlossaryEntry } from '../../types';
+import { Search as MagnifyingGlassIcon, Plus as PlusIcon, Pencil as PencilIcon, Trash2 as TrashIcon, Upload as UploadIcon, Download as DownloadIcon } from 'lucide-react';
 export function GlossaryView() {
   const { openNewGlossaryModal } = useUIStore();
   const {
@@ -20,6 +22,7 @@ export function GlossaryView() {
     selectGlossary,
     deleteGlossary,
     addEntry,
+    updateEntry,
     deleteEntry,
     importTbx,
     exportTbx,
@@ -27,6 +30,7 @@ export function GlossaryView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceTerm, setSourceTerm] = useState('');
   const [targetTerm, setTargetTerm] = useState('');
+  const [editingEntry, setEditingEntry] = useState<GlossaryEntry | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
@@ -416,8 +420,63 @@ export function GlossaryView() {
                       color: 'var(--hc-text)',
                     }}
                   >
-                    <div style={{ flex: 1 }}>{entry.source_term}</div>
-                    <div style={{ flex: 1 }}>{entry.target_term}</div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      {entry.source_term}
+                      {(entry.source_synonyms ?? []).length > 0 && (
+                        <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
+                          {' '}({(entry.source_synonyms ?? []).join(', ')})
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      {entry.target_term}
+                      {(entry.forbidden_terms ?? []).length > 0 && (
+                        <span
+                          style={{
+                            marginLeft: '8px',
+                            fontSize: '11px',
+                            color: 'var(--hc-error)',
+                            textDecoration: 'line-through',
+                          }}
+                          title="Forbidden target terms"
+                        >
+                          {(entry.forbidden_terms ?? []).join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    {entry.status !== 'approved' && (
+                      <span
+                        style={{
+                          fontSize: '10px',
+                          padding: '2px 8px',
+                          borderRadius: '9999px',
+                          textTransform: 'uppercase',
+                          fontWeight: 600,
+                          backgroundColor:
+                            entry.status === 'forbidden' || entry.status === 'deprecated'
+                              ? 'var(--hc-error-container)'
+                              : 'var(--hc-warning-container)',
+                          color:
+                            entry.status === 'forbidden' || entry.status === 'deprecated'
+                              ? 'var(--hc-error)'
+                              : 'var(--hc-warning)',
+                        }}
+                      >
+                        {entry.status}
+                      </span>
+                    )}
+                    <button
+                      onClick={() => setEditingEntry(entry)}
+                      title="Edit term"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
+                        color: 'var(--hc-text-subtle)',
+                      }}
+                    >
+                      <PencilIcon style={{ width: '16px', height: '16px' }} />
+                    </button>
                     <button
                       onClick={() => deleteEntry(entry.id)}
                       title="Delete term"
@@ -437,6 +496,11 @@ export function GlossaryView() {
           </>
         )}
       </div>
+      <GlossaryEntryEditDialog
+        entry={editingEntry}
+        onSave={updateEntry}
+        onClose={() => setEditingEntry(null)}
+      />
     </div>
   );
 }

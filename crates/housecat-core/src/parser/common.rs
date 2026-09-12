@@ -164,12 +164,20 @@ pub struct ParsedTermbase {
 }
 
 /// A parsed term entry
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ParsedTermEntry {
     /// Source term
     pub source_term: String,
+    /// Additional admitted source-side terms (secondary `tig`s of the source
+    /// `langSet`). They still trigger the entry during recognition.
+    pub source_synonyms: Vec<String>,
     /// Target term
     pub target_term: String,
+    /// Additional admitted/preferred target-side terms.
+    pub target_synonyms: Vec<String>,
+    /// Target-side terms flagged forbidden, deprecated or superseded. They are
+    /// carried so QA can flag their use; they are never suggested.
+    pub forbidden_terms: Vec<String>,
     /// Part of speech
     pub pos: Option<String>,
     /// Definition attached to the source-language term
