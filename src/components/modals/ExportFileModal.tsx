@@ -134,6 +134,15 @@ const EXPORT_FORMATS: ExportFormat[] = [
     color: 'var(--hc-secondary)',
   },
   {
+    id: 'html',
+    name: 'HTML',
+    description: 'Web page, original markup preserved',
+    extension: 'html',
+    sourceExtensions: ['html', 'htm', 'xhtml'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-purple-500)',
+  },
+  {
     id: 'xlsx',
     name: 'Spreadsheet',
     description: 'Bilingual XLSX for review or handoff',

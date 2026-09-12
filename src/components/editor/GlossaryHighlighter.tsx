@@ -217,38 +217,42 @@ function findTermMatches(text: string, terms: GlossaryEntry[]): TermMatch[] {
   const textLower = text.toLowerCase();
 
   for (const entry of terms) {
-    const term = entry.source_term;
-    const termLower = entry.case_sensitive ? term : term.toLowerCase();
-    const searchText = entry.case_sensitive ? text : textLower;
+    // Admitted source synonyms trigger the same highlight — the native
+    // matcher surfaces the entry for them too, so the editor has to show
+    // which surface it saw.
+    for (const term of [entry.source_term, ...(entry.source_synonyms ?? [])]) {
+      const termLower = entry.case_sensitive ? term : term.toLowerCase();
+      const searchText = entry.case_sensitive ? text : textLower;
 
-    let startIndex = 0;
-    while (startIndex < searchText.length) {
-      let matchIndex = -1;
+      let startIndex = 0;
+      while (startIndex < searchText.length) {
+        let matchIndex = -1;
 
-      switch (entry.match_type) {
-        case 'exact': {
-          matchIndex = findUnicodeBoundedIndex(searchText, termLower, startIndex);
-          break;
+        switch (entry.match_type) {
+          case 'exact': {
+            matchIndex = findUnicodeBoundedIndex(searchText, termLower, startIndex);
+            break;
+          }
+          case 'contains': {
+            matchIndex = searchText.indexOf(termLower, startIndex);
+            break;
+          }
+          default:
+            matchIndex = searchText.indexOf(termLower, startIndex);
         }
-        case 'contains': {
-          matchIndex = searchText.indexOf(termLower, startIndex);
-          break;
-        }
-        default:
-          matchIndex = searchText.indexOf(termLower, startIndex);
+
+        if (matchIndex === -1) break;
+
+        const endIndex = matchIndex + term.length;
+        matches.push({
+          entry,
+          start_index: matchIndex,
+          end_index: endIndex,
+          matched_text: text.slice(matchIndex, endIndex),
+        });
+
+        startIndex = matchIndex + 1;
       }
-
-      if (matchIndex === -1) break;
-
-      const endIndex = matchIndex + term.length;
-      matches.push({
-        entry,
-        start_index: matchIndex,
-        end_index: endIndex,
-        matched_text: text.slice(matchIndex, endIndex),
-      });
-
-      startIndex = matchIndex + 1;
     }
   }
 

@@ -99,7 +99,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Android XML plurals quantity handling
 
 #### Pending Parsers (MVP Priority)
-- [ ] HTML parser (preserve structure, extract text nodes)
+- [x] HTML parser (preserve structure, extract text nodes)
 - [ ] Plain text parser with SRX segmentation rules
 - [ ] XLSX (Excel) parser
 - [ ] PO/POT (Gettext) parser with plural forms
@@ -271,7 +271,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Clear target (Ctrl+Delete)
 - [x] Target character/word count (CJK-aware)
 - [x] Max length indicator (when defined)
-- [ ] Auto-complete from TM/glossary
+- [x] Auto-complete from TM/glossary
 
 #### Auto-Completion (OmegaT Features)
 - [x] Auto-completer popup on typing
@@ -383,7 +383,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Glossary panel (basic)
 - [x] Glossary panel - term highlighting in source segment
 - [x] Glossary panel - definition on hover
-- [ ] Glossary panel - forbidden term warning
+- [x] Glossary panel - forbidden term warning
 - [x] Glossary panel - quick add term button
 - [x] MT suggestions panel
 - [x] MT panel - provider indicator
@@ -481,7 +481,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 #### Advanced Features
 - [ ] Part of speech support
 - [ ] Term inflection recognition
-- [ ] Term synonyms
+- [x] Term synonyms
 - [ ] Term images/context
 - [ ] Auto-suggest terms from TM patterns
 - [ ] Term extraction from TM
@@ -523,7 +523,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 #### Content Checks
 - [x] Number consistency check (with locale awareness)
 - [x] Punctuation consistency check (end punctuation)
-- [ ] Terminology compliance check (glossary terms)
+- [x] Terminology compliance check (glossary terms)
 - [x] Double space detection
 - [x] Leading/trailing space check
 - [x] Capitalization check (sentence start)

@@ -20,6 +20,7 @@ pub mod xlsx;
 pub mod csv;
 pub mod script;
 pub mod sillytavern;
+pub mod html;
 pub mod common;
 
 pub use common::*;
@@ -41,6 +42,7 @@ pub use lua_table::LuaTableParser;
 pub use xlsx::XlsxParser;
 pub use csv::{CsvParser, CsvParserConfig};
 pub use script::{ScriptConvention, ScriptParser, ScriptParserConfig};
+pub use html::HtmlParser;
 pub use sillytavern::{
     embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardError,
     CardSpec,
@@ -76,6 +78,7 @@ pub fn parse_file_by_format(path: &Path, format: FileFormat) -> ParserResult<Par
         FileFormat::Lua => LuaTableParser::new().parse_file(path),
         FileFormat::Csv => CsvParser::new().parse_file(path),
         FileFormat::Txt => ScriptParser::new().parse_file(path),
+        FileFormat::Html => HtmlParser::new().parse_file(path),
         FileFormat::Xml => {
             if FileFormat::from_path(path) == FileFormat::AndroidXml {
                 AndroidXmlParser::new().parse_file(path)
@@ -110,6 +113,7 @@ pub fn write_file_by_format(path: &Path, file: &ParsedFile) -> ParserResult<()> 
         FileFormat::Lua => LuaTableParser::new().write_file(path, file),
         FileFormat::Csv => CsvParser::new().write_file(path, file),
         FileFormat::Txt => ScriptParser::new().write_file(path, file),
+        FileFormat::Html => HtmlParser::new().write_file(path, file),
         other => Err(ParserError::Unsupported(format!(
             "Writing {:?} files is not supported",
             other

@@ -48,7 +48,20 @@ fn imported_entry(glossary_id: Uuid, parsed: &ParsedTermEntry) -> GlossaryEntry 
     entry.target_definition = parsed.target_definition.clone();
     entry.subject = parsed.subject.clone();
     entry.notes = parsed.notes.clone();
+    entry.source_synonyms = non_empty(parsed.source_synonyms.clone());
+    entry.target_synonyms = non_empty(parsed.target_synonyms.clone());
+    entry.forbidden_terms = non_empty(parsed.forbidden_terms.clone());
     entry
+}
+
+/// Term lists with no usable form normalize to empty — an entry with blank
+/// strings for synonyms would otherwise keep shadow rows that never match.
+fn non_empty(terms: Vec<String>) -> Vec<String> {
+    terms
+        .into_iter()
+        .map(|term| term.trim().to_string())
+        .filter(|term| !term.is_empty())
+        .collect()
 }
 
 /// Map a TBX `partOfSpeech` note onto the glossary model. Recognized TBX names
@@ -115,7 +128,10 @@ pub fn export_tbx(db: &Database, glossary_id: Uuid, path: &Path) -> Result<(), T
             .iter()
             .map(|entry| ParsedTermEntry {
                 source_term: entry.source_term.clone(),
+                source_synonyms: entry.source_synonyms.clone(),
                 target_term: entry.target_term.clone(),
+                target_synonyms: entry.target_synonyms.clone(),
+                forbidden_terms: entry.forbidden_terms.clone(),
                 pos: entry.pos.as_ref().map(glossary_repo::pos_to_str).map(str::to_string),
                 definition: entry.source_definition.clone(),
                 target_definition: entry.target_definition.clone(),

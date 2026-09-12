@@ -96,6 +96,14 @@ const SUPPORTED_FORMATS: FileFormat[] = [
     Icon: TextSnippetOutlinedIcon,
     color: 'var(--hc-secondary)',
   },
+  {
+    id: 'html',
+    name: 'HTML',
+    description: 'Web pages and HTML game text',
+    extensions: ['html', 'htm', 'xhtml'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-purple-500)',
+  },
 ];
 
 const ALL_EXTENSIONS = SUPPORTED_FORMATS.flatMap(f => f.extensions);

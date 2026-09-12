@@ -285,7 +285,7 @@ impl FileFormat {
             "docx" => Self::Docx,
             "xlsx" => Self::Xlsx,
             "pptx" => Self::Pptx,
-            "html" | "htm" => Self::Html,
+            "html" | "htm" | "xhtml" => Self::Html,
             "xml" => Self::Xml,
             "json" => Self::Json,
             "yaml" | "yml" => Self::Yaml,

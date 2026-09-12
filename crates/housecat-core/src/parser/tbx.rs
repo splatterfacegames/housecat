@@ -5,6 +5,15 @@
 //! `tig`/`term` children. Descriptive fields the writer emits — definitions,
 //! subject field, part of speech and notes — are read back so a file written
 //! by [`TbxParser::write_to`] re-parses into the same entries.
+//!
+//! A `langSet` may carry several `tig`/`ntig` term forms. Each tig's
+//! `termNote type="administrativeStatus"` decides where the form lands:
+//! `preferredTerm`/`admittedTerm` forms on the target side become admitted
+//! synonyms, while `forbiddenTerm`, `deprecatedTerm`, `supersededTerm` and
+//! `obsoleteTerm` become forbidden terms that QA must flag rather than
+//! suggest. Source-side secondary forms are all admitted source synonyms —
+//! a deprecated source form still has to trigger the entry so the preferred
+//! target can be enforced.
 
 use std::path::Path;
 
@@ -70,18 +79,41 @@ impl TbxParser {
                 write_descrip(&mut writer, "subjectField", subject)?;
             }
 
+            let source_terms = std::iter::once((&entry.source_term, "preferredTerm-admn-sts"))
+                .chain(
+                    entry
+                        .source_synonyms
+                        .iter()
+                        .map(|term| (term, "admittedTerm-admn-sts")),
+                )
+                .collect::<Vec<_>>();
             write_lang_set(
                 &mut writer,
                 source_lang,
-                &entry.source_term,
+                &source_terms,
                 entry.pos.as_deref(),
                 entry.notes.as_deref(),
                 entry.definition.as_deref(),
             )?;
+
+            let target_terms = std::iter::once((&entry.target_term, "preferredTerm-admn-sts"))
+                .chain(
+                    entry
+                        .target_synonyms
+                        .iter()
+                        .map(|term| (term, "admittedTerm-admn-sts")),
+                )
+                .chain(
+                    entry
+                        .forbidden_terms
+                        .iter()
+                        .map(|term| (term, "forbiddenTerm-admn-sts")),
+                )
+                .collect::<Vec<_>>();
             write_lang_set(
                 &mut writer,
                 target_lang,
-                &entry.target_term,
+                &target_terms,
                 None,
                 None,
                 entry.target_definition.as_deref(),
@@ -122,20 +154,31 @@ fn write_descrip<W: std::io::Write>(
         .map_err(xml_error)
 }
 
-fn write_lang_set<W: std::io::Write>(
+fn write_term_note<W: std::io::Write>(
     writer: &mut Writer<W>,
-    lang: &str,
+    note_type: &str,
+    text: &str,
+) -> ParserResult<()> {
+    let mut term_note = BytesStart::new("termNote");
+    term_note.push_attribute(("type", note_type));
+    writer
+        .write_event(Event::Start(term_note))
+        .map_err(xml_error)?;
+    writer
+        .write_event(Event::Text(BytesText::new(text)))
+        .map_err(xml_error)?;
+    writer
+        .write_event(Event::End(BytesEnd::new("termNote")))
+        .map_err(xml_error)
+}
+
+fn write_tig<W: std::io::Write>(
+    writer: &mut Writer<W>,
     term: &str,
+    admin_status: &str,
     pos: Option<&str>,
     note: Option<&str>,
-    definition: Option<&str>,
 ) -> ParserResult<()> {
-    let mut lang_set = BytesStart::new("langSet");
-    lang_set.push_attribute(("xml:lang", lang));
-    writer
-        .write_event(Event::Start(lang_set))
-        .map_err(xml_error)?;
-
     writer
         .write_event(Event::Start(BytesStart::new("tig")))
         .map_err(xml_error)?;
@@ -149,18 +192,10 @@ fn write_lang_set<W: std::io::Write>(
         .write_event(Event::End(BytesEnd::new("term")))
         .map_err(xml_error)?;
 
+    write_term_note(writer, "administrativeStatus", admin_status)?;
+
     if let Some(pos) = pos {
-        let mut term_note = BytesStart::new("termNote");
-        term_note.push_attribute(("type", "partOfSpeech"));
-        writer
-            .write_event(Event::Start(term_note))
-            .map_err(xml_error)?;
-        writer
-            .write_event(Event::Text(BytesText::new(pos)))
-            .map_err(xml_error)?;
-        writer
-            .write_event(Event::End(BytesEnd::new("termNote")))
-            .map_err(xml_error)?;
+        write_term_note(writer, "partOfSpeech", pos)?;
     }
     if let Some(note) = note {
         writer
@@ -176,7 +211,34 @@ fn write_lang_set<W: std::io::Write>(
 
     writer
         .write_event(Event::End(BytesEnd::new("tig")))
+        .map_err(xml_error)
+}
+
+fn write_lang_set<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    lang: &str,
+    terms: &[(&String, &str)],
+    pos: Option<&str>,
+    note: Option<&str>,
+    definition: Option<&str>,
+) -> ParserResult<()> {
+    let mut lang_set = BytesStart::new("langSet");
+    lang_set.push_attribute(("xml:lang", lang));
+    writer
+        .write_event(Event::Start(lang_set))
         .map_err(xml_error)?;
+
+    for (index, (term, status)) in terms.iter().enumerate() {
+        // partOfSpeech and the free-form note describe the entry's primary
+        // form; repeating them on every tig would read as per-term metadata.
+        write_tig(
+            writer,
+            term,
+            status,
+            pos.filter(|_| index == 0),
+            note.filter(|_| index == 0),
+        )?;
+    }
 
     if let Some(definition) = definition {
         write_descrip(writer, "definition", definition)?;
@@ -187,6 +249,26 @@ fn write_lang_set<W: std::io::Write>(
         .map_err(xml_error)
 }
 
+/// Normalize a TBX `administrativeStatus` value to a comparable form.
+/// Accepts both the ISO 30042 `…-admn-sts` spellings and the bare term names
+/// producers like MultiTerm also emit.
+fn normalize_admin_status(value: &str) -> String {
+    let lowered = value.trim().to_lowercase();
+    lowered
+        .strip_suffix("-admn-sts")
+        .unwrap_or(&lowered)
+        .to_string()
+}
+
+/// Target-side forms that must be flagged rather than suggested.
+fn is_disallowed_target_status(status: &str) -> bool {
+    matches!(
+        normalize_admin_status(status).as_str(),
+        "forbiddenterm" | "deprecatedterm" | "supersededterm" | "obsoleteterm" | "forbidden"
+            | "deprecated" | "obsolete" | "superseded"
+    )
+}
+
 /// Which text node the reader is currently accumulating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capture {
@@ -194,7 +276,35 @@ enum Capture {
     Definition,
     Note,
     Pos,
+    AdminStatus,
     Subject,
+}
+
+#[derive(Default)]
+struct TempTig {
+    term: String,
+    admin_status: Option<String>,
+}
+
+#[derive(Default)]
+struct TempLangSet {
+    lang: String,
+    tigs: Vec<TempTig>,
+}
+
+impl TempLangSet {
+    /// The tig currently accumulating term text or term notes.
+    fn current_tig(&mut self) -> &mut TempTig {
+        if self.tigs.is_empty() {
+            // Tolerate TBX-v1-style `<term>` directly under a langSet.
+            self.tigs.push(TempTig::default());
+        }
+        self.tigs.last_mut().expect("tig just ensured")
+    }
+
+    fn terms(&self) -> impl Iterator<Item = &TempTig> {
+        self.tigs.iter().filter(|tig| !tig.term.trim().is_empty())
+    }
 }
 
 impl TermbaseParser for TbxParser {
@@ -226,9 +336,24 @@ impl TermbaseParser for TbxParser {
                             current_entry = Some(TempEntry::default());
                         }
                         b"langSet" | b"langSec" => {
+                            let mut lang = String::new();
                             for attr in e.attributes().flatten() {
                                 if attr.key.as_ref() == b"xml:lang" || attr.key.local_name().as_ref() == b"lang" {
-                                    current_lang = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    lang = String::from_utf8_lossy(&attr.value).to_string();
+                                }
+                            }
+                            current_lang = Some(lang.clone());
+                            if let Some(ref mut entry) = current_entry {
+                                entry.lang_sets.push(TempLangSet {
+                                    lang,
+                                    tigs: Vec::new(),
+                                });
+                            }
+                        }
+                        b"tig" | b"ntig" => {
+                            if let Some(ref mut entry) = current_entry {
+                                if let Some(lang_set) = entry.lang_sets.last_mut() {
+                                    lang_set.tigs.push(TempTig::default());
                                 }
                             }
                         }
@@ -237,13 +362,20 @@ impl TermbaseParser for TbxParser {
                             current_text.clear();
                         }
                         b"termNote" => {
-                            let is_pos = e.attributes().flatten().any(|attr| {
-                                attr.key.as_ref() == b"type"
-                                    && attr.value.as_ref() == b"partOfSpeech"
+                            let note_type = e.attributes().flatten().find_map(|attr| {
+                                (attr.key.as_ref() == b"type")
+                                    .then(|| String::from_utf8_lossy(&attr.value).to_string())
                             });
-                            if is_pos {
-                                capture = Some(Capture::Pos);
-                                current_text.clear();
+                            match note_type.as_deref() {
+                                Some("partOfSpeech") => {
+                                    capture = Some(Capture::Pos);
+                                    current_text.clear();
+                                }
+                                Some("administrativeStatus") => {
+                                    capture = Some(Capture::AdminStatus);
+                                    current_text.clear();
+                                }
+                                _ => {}
                             }
                         }
                         b"note" => {
@@ -277,28 +409,17 @@ impl TermbaseParser for TbxParser {
                     match e.name().as_ref() {
                         b"termEntry" | b"conceptEntry" => {
                             if let Some(entry) = current_entry.take() {
-                                // Convert to ParsedTermEntry
-                                if let (Some(_src_term), Some(_src_lang_str)) = (&entry.terms.iter().find(|(_, l)| source_lang.as_ref().map(|s| s == l).unwrap_or(true)), &entry.terms.first().map(|(_, l)| l)) {
-                                    if source_lang.is_none() && entry.terms.len() >= 2 {
-                                        source_lang = Some(entry.terms[0].1.clone());
-                                        target_lang = Some(entry.terms[1].1.clone());
+                                if entry.lang_sets.len() >= 2
+                                    && entry.lang_sets[0].terms().next().is_some()
+                                    && entry.lang_sets[1].terms().next().is_some()
+                                {
+                                    let src = entry.lang_sets[0].lang.clone();
+                                    let tgt = entry.lang_sets[1].lang.clone();
+                                    if source_lang.is_none() {
+                                        source_lang = Some(src.clone());
+                                        target_lang = Some(tgt.clone());
                                     }
-                                }
-
-                                if entry.terms.len() >= 2 {
-                                    let source = &entry.terms[0];
-                                    let target = &entry.terms[1];
-                                    let definition = entry.definition_for(&source.1);
-                                    let target_definition = entry.definition_for(&target.1);
-                                    entries.push(ParsedTermEntry {
-                                        source_term: source.0.clone(),
-                                        target_term: target.0.clone(),
-                                        pos: entry.pos,
-                                        definition,
-                                        target_definition,
-                                        subject: entry.subject,
-                                        notes: entry.notes,
-                                    });
+                                    entries.push(entry.into_parsed(&src, &tgt));
                                 }
                             }
                         }
@@ -307,17 +428,31 @@ impl TermbaseParser for TbxParser {
                         }
                         b"term" => {
                             if capture == Some(Capture::Term) {
-                                if let (Some(ref mut entry), Some(ref lang)) = (&mut current_entry, &current_lang) {
-                                    entry.terms.push((current_text.clone(), lang.clone()));
+                                if let Some(ref mut entry) = current_entry {
+                                    if let Some(lang_set) = entry.lang_sets.last_mut() {
+                                        lang_set.current_tig().term = current_text.clone();
+                                    }
                                 }
                             }
                             capture = None;
                         }
                         b"termNote" => {
-                            if capture == Some(Capture::Pos) {
-                                if let Some(ref mut entry) = current_entry {
-                                    entry.pos = Some(current_text.clone());
+                            match capture {
+                                Some(Capture::Pos) => {
+                                    if let Some(ref mut entry) = current_entry {
+                                        entry.pos = Some(current_text.clone());
+                                    }
                                 }
+                                Some(Capture::AdminStatus) => {
+                                    if let Some(ref mut entry) = current_entry {
+                                        if let Some(lang_set) = entry.lang_sets.last_mut() {
+                                            if let Some(tig) = lang_set.tigs.last_mut() {
+                                                tig.admin_status = Some(current_text.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                             capture = None;
                         }
@@ -377,7 +512,7 @@ impl TermbaseParser for TbxParser {
 
 #[derive(Default)]
 struct TempEntry {
-    terms: Vec<(String, String)>, // (term, lang)
+    lang_sets: Vec<TempLangSet>,
     definitions: Vec<(String, Option<String>)>, // (text, lang the descrip sat under)
     pos: Option<String>,
     subject: Option<String>,
@@ -393,6 +528,63 @@ impl TempEntry {
             .find(|(_, l)| l.as_deref() == Some(lang))
             .or_else(|| self.definitions.iter().find(|(_, l)| l.is_none()))
             .map(|(text, _)| text.clone())
+    }
+
+    /// Fold the captured langSets into the pair-shaped parsed entry.
+    ///
+    /// `source_lang`/`target_lang` are the langSet languages of this entry —
+    /// the caller only invokes this for entries with at least two langSets
+    /// that each hold a non-empty term.
+    fn into_parsed(self, source_lang: &str, target_lang: &str) -> ParsedTermEntry {
+        let source_set = &self.lang_sets[0];
+        let target_set = &self.lang_sets[1];
+
+        let source_terms: Vec<&TempTig> = source_set.terms().collect();
+        let target_terms: Vec<&TempTig> = target_set.terms().collect();
+
+        let source_term = source_terms[0].term.clone();
+        let source_synonyms = source_terms[1..]
+            .iter()
+            .map(|tig| tig.term.clone())
+            .collect();
+
+        // The preferred target is the first admitted form; when every target
+        // tig is disallowed the first still fills the slot so the entry keeps
+        // a displayable target, and it stays listed as forbidden.
+        let mut target_term = None;
+        let mut target_synonyms = Vec::new();
+        let mut forbidden_terms = Vec::new();
+        for tig in &target_terms {
+            let disallowed = tig
+                .admin_status
+                .as_deref()
+                .map(is_disallowed_target_status)
+                .unwrap_or(false);
+            if disallowed {
+                forbidden_terms.push(tig.term.clone());
+            } else if target_term.is_none() {
+                target_term = Some(tig.term.clone());
+            } else {
+                target_synonyms.push(tig.term.clone());
+            }
+        }
+        let target_term = target_term.unwrap_or_else(|| target_terms[0].term.clone());
+
+        let definition = self.definition_for(source_lang);
+        let target_definition = self.definition_for(target_lang);
+
+        ParsedTermEntry {
+            source_term,
+            source_synonyms,
+            target_term,
+            target_synonyms,
+            forbidden_terms,
+            pos: self.pos,
+            definition,
+            target_definition,
+            subject: self.subject,
+            notes: self.notes,
+        }
     }
 }
 
@@ -422,8 +614,89 @@ mod tests {
         assert_eq!(result.entries.len(), 1);
         assert_eq!(result.entries[0].source_term, "computer");
         assert_eq!(result.entries[0].target_term, "コンピュータ");
+        assert!(result.entries[0].source_synonyms.is_empty());
+        assert!(result.entries[0].target_synonyms.is_empty());
+        assert!(result.entries[0].forbidden_terms.is_empty());
         assert_eq!(result.source_lang.as_deref(), Some("en"));
         assert_eq!(result.target_lang.as_deref(), Some("ja"));
+    }
+
+    #[test]
+    fn parses_multi_tig_synonyms_and_forbidden_status() {
+        let tbx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tbx type="TBX-Basic">
+  <body>
+    <termEntry>
+      <langSet xml:lang="en">
+        <tig>
+          <term>server</term>
+          <termNote type="administrativeStatus">preferredTerm-admn-sts</termNote>
+        </tig>
+        <tig>
+          <term>host</term>
+          <termNote type="administrativeStatus">admittedTerm-admn-sts</termNote>
+        </tig>
+      </langSet>
+      <langSet xml:lang="ja">
+        <tig>
+          <term>サーバー</term>
+          <termNote type="administrativeStatus">preferredTerm-admn-sts</termNote>
+        </tig>
+        <tig>
+          <term>ホスト</term>
+          <termNote type="administrativeStatus">admittedTerm-admn-sts</termNote>
+        </tig>
+        <tig>
+          <term>サーバ</term>
+          <termNote type="administrativeStatus">forbiddenTerm-admn-sts</termNote>
+        </tig>
+        <tig>
+          <term>役サーバ</term>
+          <termNote type="administrativeStatus">deprecatedTerm</termNote>
+        </tig>
+      </langSet>
+    </termEntry>
+  </body>
+</tbx>"#;
+
+        let result = TbxParser::new().parse_bytes(tbx.as_bytes()).unwrap();
+        assert_eq!(result.entries.len(), 1);
+        let entry = &result.entries[0];
+        assert_eq!(entry.source_term, "server");
+        assert_eq!(entry.source_synonyms, ["host"]);
+        assert_eq!(entry.target_term, "サーバー");
+        assert_eq!(entry.target_synonyms, ["ホスト"]);
+        assert_eq!(entry.forbidden_terms, ["サーバ", "役サーバ"]);
+    }
+
+    #[test]
+    fn first_disallowed_target_tig_stays_forbidden_and_displayable() {
+        let tbx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tbx type="TBX-Basic">
+  <body>
+    <termEntry>
+      <langSet xml:lang="en"><tig><term>root</term></tig></langSet>
+      <langSet xml:lang="ja">
+        <tig>
+          <term>ルート権限</term>
+          <termNote type="administrativeStatus">supersededTerm-admn-sts</termNote>
+        </tig>
+        <tig>
+          <term>root権限</term>
+          <termNote type="administrativeStatus">preferredTerm-admn-sts</termNote>
+        </tig>
+      </langSet>
+    </termEntry>
+  </body>
+</tbx>"#;
+
+        let entry = &TbxParser::new()
+            .parse_bytes(tbx.as_bytes())
+            .unwrap()
+            .entries[0];
+        assert_eq!(entry.target_term, "root権限");
+        assert!(entry.target_synonyms.is_empty());
+        assert_eq!(entry.forbidden_terms, ["ルート権限"]);
     }
 
     #[test]
@@ -434,7 +707,10 @@ mod tests {
             entries: vec![
                 ParsedTermEntry {
                     source_term: "sword & shield <fire>".to_string(),
+                    source_synonyms: vec!["blade & board".to_string()],
                     target_term: "剣と盾".to_string(),
+                    target_synonyms: vec!["剣と盾セット".to_string()],
+                    forbidden_terms: vec!["ソード".to_string()],
                     pos: Some("noun".to_string()),
                     definition: Some("A weapon \"pair\"".to_string()),
                     target_definition: Some("武器のペア".to_string()),
@@ -444,11 +720,7 @@ mod tests {
                 ParsedTermEntry {
                     source_term: "potion".to_string(),
                     target_term: "ポーション".to_string(),
-                    pos: None,
-                    definition: None,
-                    target_definition: None,
-                    subject: None,
-                    notes: None,
+                    ..Default::default()
                 },
             ],
         };
@@ -462,7 +734,10 @@ mod tests {
         assert_eq!(reparsed.entries.len(), 2);
         let first = &reparsed.entries[0];
         assert_eq!(first.source_term, "sword & shield <fire>");
+        assert_eq!(first.source_synonyms, ["blade & board"]);
         assert_eq!(first.target_term, "剣と盾");
+        assert_eq!(first.target_synonyms, ["剣と盾セット"]);
+        assert_eq!(first.forbidden_terms, ["ソード"]);
         assert_eq!(first.pos.as_deref(), Some("noun"));
         assert_eq!(first.definition.as_deref(), Some("A weapon \"pair\""));
         assert_eq!(first.target_definition.as_deref(), Some("武器のペア"));

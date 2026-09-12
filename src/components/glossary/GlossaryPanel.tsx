@@ -10,13 +10,14 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { glossaryApi } from '../../lib/api';
+import { forbiddenTermUsedInText } from '../../lib/glossaryMatching';
 import type { GlossaryEntry } from '../../types';
-import { Plus as AddOutlinedIcon, BookOpen as MenuBookOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
+import { Ban as ProhibitedIcon, Plus as AddOutlinedIcon, BookOpen as MenuBookOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
 
 export function GlossaryPanel() {
-  const { currentSegment, selectionGeneration, selectionToken } = useEditorStore();
+  const { currentSegment, editingTarget, selectionGeneration, selectionToken, requestTargetInsert } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { openAddGlossaryTermModal } = useUIStore();
   const [matchingTerms, setMatchingTerms] = useState<GlossaryEntry[]>([]);
@@ -210,9 +211,9 @@ export function GlossaryPanel() {
             Loading...
           </div>
         ) : searchResultsOwnerKeyRef.current === searchOwnerKey && visibleSearchQuery && searchResults.length > 0 ? (
-          <TermList terms={searchResults} title="Search Results" />
+          <TermList terms={searchResults} title="Search Results" draftTarget={editingTarget} onInsert={requestTargetInsert} />
         ) : matchingOwnerKeyRef.current === matchingOwnerKey && matchingTerms.length > 0 ? (
-          <TermList terms={matchingTerms} title="Matched Terms" />
+          <TermList terms={matchingTerms} title="Matched Terms" draftTarget={editingTarget} onInsert={requestTargetInsert} />
         ) : (
           <div style={{
             display: 'flex',
@@ -234,9 +235,12 @@ export function GlossaryPanel() {
 interface TermListProps {
   terms: GlossaryEntry[];
   title: string;
+  /** Live draft target — forbidden/missing hints track it while typing. */
+  draftTarget: string;
+  onInsert: (text: string) => void;
 }
 
-function TermList({ terms, title }: TermListProps) {
+function TermList({ terms, title, draftTarget, onInsert }: TermListProps) {
   return (
     <div>
       <div style={{
@@ -252,15 +256,20 @@ function TermList({ terms, title }: TermListProps) {
       </div>
       <div>
         {terms.map((term) => (
-          <TermItem key={term.id} term={term} />
+          <TermItem key={term.id} term={term} draftTarget={draftTarget} onInsert={onInsert} />
         ))}
       </div>
     </div>
   );
 }
 
-function TermItem({ term }: { term: GlossaryEntry }) {
+function TermItem({ term, draftTarget, onInsert }: {
+  term: GlossaryEntry;
+  draftTarget: string;
+  onInsert: (text: string) => void;
+}) {
   const [isHovered, setIsHovered] = useState(false);
+  const forbiddenUsed = forbiddenTermUsedInText(term, draftTarget);
 
   const getStatusStyle = () => {
     if (term.status === 'approved') {
@@ -329,8 +338,71 @@ function TermItem({ term }: { term: GlossaryEntry }) {
         borderLeft: '2px solid var(--hc-primary)',
         marginBottom: '6px',
       }}>
-        {term.target_term}
+        <button
+          onClick={() => onInsert(term.target_term)}
+          title="Insert into translation"
+          style={{
+            padding: 0,
+            backgroundColor: 'transparent',
+            border: 'none',
+            color: 'inherit',
+            font: 'inherit',
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          {term.target_term}
+        </button>
+        {(term.target_synonyms ?? []).length > 0 && (
+          <span style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', fontWeight: 400 }}>
+            also: {(term.target_synonyms ?? []).join(', ')}
+          </span>
+        )}
       </div>
+
+      {forbiddenUsed && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            fontSize: '12px',
+            fontWeight: 600,
+            color: 'var(--hc-error)',
+            backgroundColor: 'var(--hc-error-container)',
+            borderRadius: '8px',
+            padding: '6px 10px',
+            marginBottom: '6px',
+          }}
+        >
+          <ProhibitedIcon size={14} />
+          Forbidden term in translation: “{forbiddenUsed}” — use “{term.target_term}”
+        </div>
+      )}
+
+      {(term.forbidden_terms ?? []).length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginBottom: '6px' }}>
+          <span style={{ fontSize: '10px', color: 'var(--hc-text-subtle)', textTransform: 'uppercase', fontWeight: 600 }}>
+            do not use:
+          </span>
+          {(term.forbidden_terms ?? []).map((forbidden) => (
+            <span
+              key={forbidden}
+              style={{
+                fontSize: '11px',
+                padding: '1px 8px',
+                borderRadius: '9999px',
+                backgroundColor: forbidden === forbiddenUsed ? 'var(--hc-error)' : 'var(--hc-error-container)',
+                color: forbidden === forbiddenUsed ? 'white' : 'var(--hc-error)',
+                textDecoration: 'line-through',
+              }}
+            >
+              {forbidden}
+            </span>
+          ))}
+        </div>
+      )}
 
       {term.definition && (
         <div style={{
