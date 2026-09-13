@@ -142,7 +142,8 @@ pub async fn git_get_file_diff(
     let mut request = crate::services::git_diff::FileDiffRequest::new(
         PathBuf::from(&path),
         file_path,
-    );
+    )
+    .with_segment_formats(crate::services::git_diff::SegmentFormats::AllParsable);
     request.from_ref = from_ref;
     request.to_ref = to_ref;
     crate::services::git_diff::file_diff(&request).map_err(|e| e.to_string())
