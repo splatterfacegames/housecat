@@ -19,7 +19,7 @@ import { Ban as ProhibitedIcon, Plus as AddOutlinedIcon, BookOpen as MenuBookOut
 export function GlossaryPanel() {
   const { currentSegment, editingTarget, selectionGeneration, selectionToken, requestTargetInsert } = useEditorStore();
   const { currentProject } = useProjectStore();
-  const { openAddGlossaryTermModal } = useUIStore();
+  const { openAddGlossaryTermModal, setCurrentView } = useUIStore();
   const [matchingTerms, setMatchingTerms] = useState<GlossaryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -214,6 +214,35 @@ export function GlossaryPanel() {
           <TermList terms={searchResults} title="Search Results" draftTarget={editingTarget} onInsert={requestTargetInsert} />
         ) : matchingOwnerKeyRef.current === matchingOwnerKey && matchingTerms.length > 0 ? (
           <TermList terms={matchingTerms} title="Matched Terms" draftTarget={editingTarget} onInsert={requestTargetInsert} />
+        ) : currentProject && !currentProject.settings.glossary_ids?.length ? (
+          <div style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            height: '192px',
+            gap: '12px',
+            color: 'var(--hc-text-subtle)',
+            padding: '0 16px',
+            textAlign: 'center',
+          }}>
+            <MenuBookOutlinedIcon size={40} style={{ opacity: 0.3 }} />
+            <span style={{ fontSize: '14px' }}>No glossary selected for this project</span>
+            <button
+              onClick={() => setCurrentView('project-settings')}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--hc-border)',
+                backgroundColor: 'var(--hc-bg-subtle)',
+                color: 'var(--hc-text)',
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              Select glossaries in Project Settings
+            </button>
+          </div>
         ) : (
           <div style={{
             display: 'flex',
