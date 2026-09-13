@@ -9,8 +9,12 @@ import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { gitApi } from '../../lib/api';
+import { errorMessage } from '../../lib/errors';
+import { notifyGitChanged, onGitChanged } from '../../lib/gitEvents';
 import type { CommitGraph, CommitInfo, GraphNode, ExtensionAnalysis } from '../../types';
 import { ChangesPanel } from '../git/ChangesPanel';
+import { BranchesPanel } from '../git/BranchesPanel';
+import { ComparePanel } from '../git/ComparePanel';
 import { RefreshCw as ArrowPathIcon, Undo2 as ArrowUturnLeftIcon, ArrowLeftRight as ArrowsRightLeftIcon, Check as CheckIcon, Clock as ClockIcon, Copy as DocumentDuplicateIcon, TriangleAlert as ExclamationTriangleIcon, SquarePen as PencilSquareIcon, X as XMarkIcon } from 'lucide-react';
 
 // Row height for graph lines
@@ -100,7 +104,7 @@ function GraphLines({ commits }: { commits: GraphNode[] }) {
   );
 }
 
-type ViewTab = 'changes' | 'history';
+type ViewTab = 'changes' | 'history' | 'compare';
 
 function currentProjectOwnership(fallbackProject: { id: string } | null, fallbackSession: number) {
   const store = useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null; getProjectSessionToken?: () => number } };
@@ -122,6 +126,8 @@ export function GitView() {
   const [isRepo, setIsRepo] = useState<boolean | null>(null);
   const [isInitializing, setIsInitializing] = useState(false);
   const [untrackedExtensions, setUntrackedExtensions] = useState<ExtensionAnalysis[]>([]);
+  const [mergeConflicts, setMergeConflicts] = useState<string[]>([]);
+  const [isAbortingMerge, setIsAbortingMerge] = useState(false);
   const [lfsAvailable, setLfsAvailable] = useState(false);
   const [processingExtension, setProcessingExtension] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -158,7 +164,7 @@ export function GitView() {
       if (!owns()) return;
       setIsRepo(repoExists);
       if (repoExists) {
-        const [graph, lfsCheck, extensions] = await Promise.all([
+        const [graph, lfsCheck, extensions, conflicts] = await Promise.all([
           gitApi.getCommitGraph(currentProject.path, 100),
           gitApi.isLfsAvailable({
             notification: 'silent',
@@ -169,11 +175,13 @@ export function GitView() {
             operation: 'git-extension-probe',
             context: { projectId: currentProject.id },
           }).catch(() => []),
+          gitApi.mergeConflicts(currentProject.path).then((c) => c ?? []).catch(() => []),
         ]);
         if (!owns()) return;
         setCommitGraph(graph);
         setLfsAvailable(lfsCheck);
         setUntrackedExtensions(extensions);
+        setMergeConflicts(conflicts);
       }
     } catch (err) {
       if (owns()) setError(err instanceof Error ? err.message : 'Failed to load history');
@@ -187,6 +195,10 @@ export function GitView() {
   useEffect(() => {
     if (currentProject) void checkAndLoadRepo();
   }, [currentProject, checkpointRevision, checkAndLoadRepo]);
+
+  // Branch/compare operations elsewhere in the view announce themselves
+  // through notifyGitChanged; reload the graph so it reflects them.
+  useEffect(() => onGitChanged(() => void checkAndLoadRepo()), [checkAndLoadRepo]);
 
   const initializeRepo = async () => {
     if (!currentProject || isInitializing) return;
@@ -253,6 +265,7 @@ export function GitView() {
     setIsRollingBack(true);
     try {
       await gitApi.rollbackTo(currentProject.path, commitId);
+      notifyGitChanged();
       if (owns()) {
         await loadCommitGraph();
         // The graph refresh is part of this rollback transaction and admits
@@ -265,6 +278,24 @@ export function GitView() {
     } finally {
       const latest = currentProjectOwnership(currentProject, owner.sessionToken);
       if (mountedRef.current && completionRequestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken) setIsRollingBack(false);
+    }
+  };
+
+  const handleAbortMerge = async () => {
+    if (!currentProject || isAbortingMerge) return;
+    if (!confirm('Abort the in-progress merge? The working tree returns to the last checkpoint and conflict markers are removed.')) {
+      return;
+    }
+    setIsAbortingMerge(true);
+    try {
+      await gitApi.abortMerge(currentProject.path);
+      setMergeConflicts([]);
+      notifyGitChanged();
+      await loadCommitGraph();
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to abort merge'));
+    } finally {
+      setIsAbortingMerge(false);
     }
   };
 
@@ -468,11 +499,92 @@ export function GitView() {
           <ClockIcon style={{ width: '18px', height: '18px' }} />
           History
         </button>
+        <button
+          onClick={() => setActiveTab('compare')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '14px 20px',
+            fontSize: '14px',
+            fontWeight: 500,
+            backgroundColor: activeTab === 'compare' ? 'var(--hc-bg)' : 'transparent',
+            color: activeTab === 'compare' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
+            border: 'none',
+            borderBottom: activeTab === 'compare' ? '2px solid var(--hc-primary)' : '2px solid transparent',
+            cursor: 'pointer',
+            marginBottom: '-1px',
+          }}
+        >
+          <ArrowsRightLeftIcon style={{ width: '18px', height: '18px' }} />
+          Compare
+        </button>
       </div>
+
+      {/* Merge conflict banner — visible on every tab because a merge in
+          progress makes the working tree unsafe to edit or commit from. */}
+      {mergeConflicts.length > 0 && (
+        <div
+          role="alert"
+          style={{
+            padding: '12px 16px',
+            borderBottom: '1px solid var(--hc-border)',
+            backgroundColor: 'var(--hc-danger-subtle, #FEE2E2)',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '12px',
+          }}
+        >
+          <ExclamationTriangleIcon
+            style={{
+              width: '20px',
+              height: '20px',
+              color: 'var(--hc-danger)',
+              flexShrink: 0,
+              marginTop: '2px',
+            }}
+          />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--hc-text)' }}>
+              Merge in progress — {mergeConflicts.length} conflicted file
+              {mergeConflicts.length === 1 ? '' : 's'}
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginTop: '4px' }}>
+              {mergeConflicts.join(', ')}
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginTop: '4px' }}>
+              Resolve the conflicts in the files and commit, or abort the merge.
+            </div>
+          </div>
+          <button
+            onClick={handleAbortMerge}
+            disabled={isAbortingMerge}
+            style={{
+              padding: '8px 16px',
+              fontSize: '13px',
+              fontWeight: 500,
+              backgroundColor: 'var(--hc-danger)',
+              color: 'white',
+              border: 'none',
+              borderRadius: '6px',
+              cursor: isAbortingMerge ? 'not-allowed' : 'pointer',
+              opacity: isAbortingMerge ? 0.7 : 1,
+              flexShrink: 0,
+            }}
+          >
+            {isAbortingMerge ? 'Aborting…' : 'Abort merge'}
+          </button>
+        </div>
+      )}
 
       {/* Tab Content */}
       {activeTab === 'changes' ? (
         <ChangesPanel onCommitComplete={loadCommitGraph} />
+      ) : activeTab === 'compare' ? (
+        <ComparePanel
+          projectPath={currentProject.path}
+          branches={commitGraph?.branches ?? []}
+        />
       ) : (
         <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
           {/* Commit Graph */}
@@ -533,47 +645,12 @@ export function GitView() {
 
         {/* Branches */}
         {commitGraph && commitGraph.branches.length > 0 && (
-          <div
-            style={{
-              padding: '12px 16px',
-              borderBottom: '1px solid var(--hc-border)',
-              backgroundColor: 'var(--hc-bg-subtle)',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <span style={{ fontSize: '12px', color: 'var(--hc-text-subtlest)', marginRight: '4px' }}>
-                Branches:
-              </span>
-              {commitGraph.branches.map((branch) => (
-                <span
-                  key={branch.name}
-                  style={{
-                    padding: '4px 10px',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    borderRadius: '12px',
-                    backgroundColor: branch.is_current
-                      ? 'var(--hc-primary)'
-                      : 'var(--hc-bg-card)',
-                    color: branch.is_current
-                      ? 'white'
-                      : 'var(--hc-text)',
-                    border: branch.is_current ? 'none' : '1px solid var(--hc-border)',
-                  }}
-                >
-                  {branch.name}
-                  {branch.is_current && ' ✓'}
-                </span>
-              ))}
-            </div>
-          </div>
+          <BranchesPanel
+            projectPath={currentProject.path}
+            branches={commitGraph.branches}
+            mergeInProgress={mergeConflicts.length > 0}
+            onError={setError}
+          />
         )}
 
         {/* Untracked Extensions Banner */}

@@ -60,6 +60,14 @@ impl GitRepo {
 
     /// Merge a branch into current
     pub fn merge_branch(&self, branch_name: &str) -> GitResult<MergeResult> {
+        // A dirty working tree can be clobbered by the merge checkout; fail
+        // before touching anything, same as switch_branch.
+        if self.has_changes()? {
+            return Err(GitError::InvalidOperation(
+                "Cannot merge with uncommitted changes".to_string(),
+            ));
+        }
+
         let annotated_commit = self.repo.find_branch(branch_name, BranchType::Local)?
             .get()
             .peel_to_commit()?;
@@ -113,6 +121,44 @@ impl GitRepo {
         self.repo.cleanup_state()?;
         
         Ok(MergeResult::Merged)
+    }
+
+    /// Whether a merge is currently in progress (MERGE_HEAD present).
+    pub fn is_merging(&self) -> bool {
+        self.repo.state() == git2::RepositoryState::Merge
+    }
+
+    /// Repo-relative paths of files with unresolved merge conflicts.
+    /// Empty when no merge is in progress or every conflict is resolved.
+    pub fn merge_conflicts(&self) -> GitResult<Vec<String>> {
+        let index = self.repo.index()?;
+        let mut paths = Vec::new();
+        for conflict in index.conflicts()? {
+            let conflict = conflict?;
+            let entry = conflict.our.or(conflict.their).or(conflict.ancestor);
+            if let Some(entry) = entry {
+                let path = String::from_utf8_lossy(&entry.path).into_owned();
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Abort an in-progress merge: hard-reset the working tree to HEAD and
+    /// clear merge state. Errors when no merge is in progress.
+    pub fn abort_merge(&self) -> GitResult<()> {
+        if !self.is_merging() {
+            return Err(GitError::InvalidOperation(
+                "No merge in progress".to_string(),
+            ));
+        }
+        let head = self.repo.head()?.peel_to_commit()?;
+        self.repo
+            .reset(head.as_object(), git2::ResetType::Hard, None)?;
+        self.repo.cleanup_state()?;
+        Ok(())
     }
 }
 
@@ -168,5 +214,58 @@ mod tests {
         let result = repo.merge_branch("feature").unwrap();
         
         assert!(matches!(result, MergeResult::FastForward | MergeResult::Merged));
+    }
+
+    #[test]
+    fn test_merge_conflict_reports_files_and_aborts_cleanly() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+
+        fs::write(dir.path().join("f.txt"), "base\n").unwrap();
+        repo.create_checkpoint("base").unwrap();
+
+        repo.create_branch("other", "branch").unwrap();
+        repo.switch_branch("other").unwrap();
+        fs::write(dir.path().join("f.txt"), "other\n").unwrap();
+        repo.create_checkpoint("other edit").unwrap();
+
+        repo.switch_branch("master").unwrap();
+        fs::write(dir.path().join("f.txt"), "master\n").unwrap();
+        repo.create_checkpoint("master edit").unwrap();
+
+        assert!(!repo.is_merging());
+        let result = repo.merge_branch("other").unwrap();
+        assert_eq!(result, MergeResult::Conflict);
+        assert!(repo.is_merging());
+        assert_eq!(repo.merge_conflicts().unwrap(), vec!["f.txt".to_string()]);
+
+        repo.abort_merge().unwrap();
+        assert!(!repo.is_merging());
+        assert_eq!(repo.merge_conflicts().unwrap(), Vec::<String>::new());
+        let restored = fs::read_to_string(dir.path().join("f.txt")).unwrap();
+        assert_eq!(restored.trim_end(), "master");
+    }
+
+    #[test]
+    fn test_merge_refuses_dirty_working_tree() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+
+        fs::write(dir.path().join("f.txt"), "committed\n").unwrap();
+        repo.create_checkpoint("base").unwrap();
+        repo.create_branch("other", "branch").unwrap();
+
+        // A tracked-file edit is what has_changes reports.
+        fs::write(dir.path().join("f.txt"), "uncommitted\n").unwrap();
+
+        let err = repo.merge_branch("other").unwrap_err();
+        assert!(err.to_string().contains("uncommitted changes"));
+    }
+
+    #[test]
+    fn test_abort_merge_requires_merge_in_progress() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+        assert!(repo.abort_merge().is_err());
     }
 }

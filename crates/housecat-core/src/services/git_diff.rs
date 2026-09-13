@@ -1,9 +1,11 @@
-//! File-diff orchestration: HEAD vs. working tree for one file in a repo.
+//! File-diff orchestration: any ref vs. working tree (or ref vs. ref) for one
+//! file in a repo.
 //!
 //! The low-level git plumbing lives in [`crate::git`]; this module is the
-//! orchestration on top of it — locate the file, pull its HEAD blob, parse both
-//! versions into segments, and pair them up into a segment-level diff. Files
-//! whose format has no bilingual parser fall back to a unified text diff.
+//! orchestration on top of it — locate the file, pull each side's blob, parse
+//! both versions into segments, and pair them up into a segment-level diff.
+//! Files whose format has no bilingual parser fall back to a unified text
+//! diff.
 //!
 //! Both the desktop shell (`git_get_file_diff`) and the headless CLI
 //! (`housecat git segment-diff`) are thin callers of [`file_diff`].
@@ -61,7 +63,8 @@ impl SegmentFormats {
     }
 }
 
-/// A request for the HEAD-to-working-tree diff of a single file.
+/// A request for a diff of a single file between two refs (or the working
+/// tree). Defaults to HEAD vs. working tree, matching the original behavior.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDiffRequest {
     /// Repository root (the project directory).
@@ -71,6 +74,12 @@ pub struct FileDiffRequest {
     /// Which formats get a segment-level diff instead of a text diff.
     #[serde(default)]
     pub segment_formats: SegmentFormats,
+    /// Base revision (branch, tag or commit). Defaults to `HEAD`.
+    #[serde(default)]
+    pub from_ref: Option<String>,
+    /// Target revision. `None` (default) diffs against the working-tree file.
+    #[serde(default)]
+    pub to_ref: Option<String>,
 }
 
 impl FileDiffRequest {
@@ -80,12 +89,21 @@ impl FileDiffRequest {
             repo_path: repo_path.into(),
             file_path: file_path.into(),
             segment_formats: SegmentFormats::default(),
+            from_ref: None,
+            to_ref: None,
         }
     }
 
     /// Override which formats are diffed segment-by-segment.
     pub fn with_segment_formats(mut self, segment_formats: SegmentFormats) -> Self {
         self.segment_formats = segment_formats;
+        self
+    }
+
+    /// Diff between two refs instead of HEAD vs. working tree.
+    pub fn with_refs(mut self, from_ref: impl Into<String>, to_ref: impl Into<String>) -> Self {
+        self.from_ref = Some(from_ref.into());
+        self.to_ref = Some(to_ref.into());
         self
     }
 }
@@ -122,7 +140,7 @@ pub struct FileDiff {
     pub raw_diff: Option<String>,
 }
 
-/// Diff one file's HEAD version against its working-tree version.
+/// Diff one file between two revisions (or the working tree).
 ///
 /// When both versions parse into segments, segments are paired by their
 /// original ID (falling back to position for formats without IDs) and reported
@@ -136,12 +154,25 @@ pub fn file_diff(request: &FileDiffRequest) -> Result<FileDiff, GitDiffError> {
 
     // Get current working tree content. Read before touching git so a missing
     // or unreadable file reports the file error rather than a repo error.
-    let current_content =
-        std::fs::read_to_string(&full_path).map_err(GitDiffError::ReadCurrentFile)?;
+    let worktree_content = if request.to_ref.is_none() {
+        Some(std::fs::read_to_string(&full_path).map_err(GitDiffError::ReadCurrentFile)?)
+    } else {
+        None
+    };
 
-    // Get HEAD content from git
     let repo = GitRepo::open(&request.repo_path)?;
-    let head_content = repo.get_file_at_head(&request.file_path)?;
+
+    let head_content = repo.get_file_at_ref(
+        request.from_ref.as_deref().unwrap_or("HEAD"),
+        &request.file_path,
+    )?;
+    let current_content: Option<String> = match worktree_content {
+        Some(content) => Some(content),
+        None => repo.get_file_at_ref(
+            request.to_ref.as_deref().unwrap_or("HEAD"),
+            &request.file_path,
+        )?,
+    };
 
     let filename = full_path
         .file_name()
@@ -149,18 +180,19 @@ pub fn file_diff(request: &FileDiffRequest) -> Result<FileDiff, GitDiffError> {
         .unwrap_or(&request.file_path)
         .to_string();
 
-    // Try to parse as segments first
-    let current_segments = parse_content_segments(&current_content, &format, request.segment_formats);
-    let head_segments = match head_content {
-        // A file with no HEAD blob is entirely new: every segment reads as added.
-        None => Some(Vec::new()),
-        Some(ref content) => parse_content_segments(content, &format, request.segment_formats),
-    };
+    // Try to parse as segments first. A side whose blob is absent on a covered
+    // format parses as empty: every segment on the other side reads as added
+    // or deleted.
+    let current_segments = parse_side(&current_content, &format, request.segment_formats);
+    let head_segments = parse_side(&head_content, &format, request.segment_formats);
 
     // If both parse successfully, do segment-level diff
     let (Some(current_segments), Some(head_segments)) = (current_segments, head_segments) else {
         // Fall back to raw text diff for unsupported formats
-        let raw_diff = generate_raw_diff(head_content.as_deref(), &current_content);
+        let raw_diff = generate_raw_diff(
+            head_content.as_deref(),
+            current_content.as_deref().unwrap_or(""),
+        );
         let line_changes = raw_diff
             .lines()
             .filter(|l| l.starts_with('+') || l.starts_with('-'))
@@ -244,6 +276,24 @@ pub fn file_diff(request: &FileDiffRequest) -> Result<FileDiff, GitDiffError> {
         total_changes,
         raw_diff: None,
     })
+}
+
+/// Parse one side of the diff. `None` content means the file is absent on
+/// that side: covered formats yield an empty segment list so the other side's
+/// segments all report as added/deleted; uncovered formats yield `None` and
+/// the caller falls back to a raw text diff.
+fn parse_side(
+    content: &Option<String>,
+    format: &FileFormat,
+    scope: SegmentFormats,
+) -> Option<Vec<ParsedSegment>> {
+    if !scope.covers(format) {
+        return None;
+    }
+    match content {
+        Some(text) => parse_content_segments(text, format, scope),
+        None => Some(Vec::new()),
+    }
 }
 
 /// Identity used to pair segments across versions: the file's own ID when it
@@ -515,5 +565,60 @@ mod tests {
 
         let err = file_diff(&FileDiffRequest::new(dir.path(), "nope.xlf")).unwrap_err();
         assert!(err.to_string().starts_with("Failed to read current file: "));
+    }
+
+    #[test]
+    fn ref_to_ref_diff_ignores_the_working_tree() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+
+        fs::write(
+            dir.path().join("a.xlf"),
+            xliff(&[("1", "Hello", "こんにちは")]),
+        )
+        .unwrap();
+        repo.create_checkpoint("base").unwrap();
+
+        repo.create_branch("other", "o").unwrap();
+        repo.switch_branch("other").unwrap();
+        fs::write(dir.path().join("a.xlf"), xliff(&[("1", "Hello", "やあ")])).unwrap();
+        repo.create_checkpoint("other edit").unwrap();
+        repo.switch_branch("master").unwrap();
+
+        // Working tree still holds master's content; a master-vs-other diff
+        // must read both sides from the refs, not from disk.
+        let diff = file_diff(
+            &FileDiffRequest::new(dir.path(), "a.xlf").with_refs("master", "other"),
+        )
+        .unwrap();
+
+        assert_eq!(diff.total_changes, 1);
+        assert_eq!(diff.segments[0].change_type, "modified");
+        assert_eq!(diff.segments[0].old_target, "こんにちは");
+        assert_eq!(diff.segments[0].new_target, "やあ");
+    }
+
+    #[test]
+    fn ref_diff_reports_new_file_segments_as_added() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+
+        // Branch pinned at the initial commit, before a.xlf exists.
+        repo.create_branch("old", "o").unwrap();
+        fs::write(
+            dir.path().join("a.xlf"),
+            xliff(&[("1", "Hello", "こんにちは")]),
+        )
+        .unwrap();
+        repo.create_checkpoint("add a").unwrap();
+
+        let diff = file_diff(
+            &FileDiffRequest::new(dir.path(), "a.xlf").with_refs("old", "master"),
+        )
+        .unwrap();
+
+        assert_eq!(diff.total_changes, 1);
+        assert_eq!(diff.segments[0].change_type, "added");
+        assert_eq!(diff.segments[0].old_target, "");
     }
 }

@@ -101,6 +101,29 @@ export type MergeResult =
   | 'conflict';
 
 /**
+ * Segment-level diff of one file between two refs (or the working tree),
+ * from `git_get_file_diff`. Distinct from {@link FileDiff}: that type is a
+ * line-diff entry inside a VersionDiff, this one carries bilingual segments.
+ */
+export interface SegmentFileDiff {
+  path: string;
+  filename: string;
+  segments: SegmentDiffEntry[];
+  total_changes: number;
+  /** Unified text diff for formats without a bilingual parser. */
+  raw_diff?: string | null;
+}
+
+export interface SegmentDiffEntry {
+  index: number;
+  original_id?: string;
+  source: string;
+  old_target: string;
+  new_target: string;
+  change_type: 'modified' | 'added' | 'deleted';
+}
+
+/**
  * Analysis of an untracked file extension
  */
 export interface ExtensionAnalysis {

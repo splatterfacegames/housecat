@@ -31,6 +31,8 @@ import type {
   CommitGraph,
   BranchInfo,
   VersionDiff,
+  MergeResult,
+  SegmentFileDiff,
   ExtensionAnalysis,
   UntrackedFile,
   SegmentChange,
@@ -161,7 +163,9 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'request_character_rework', 'list_rework_requests', 'update_rework_request', 'git_init',
   'git_is_repo', 'git_create_checkpoint', 'git_get_history', 'git_get_commit_graph',
   'git_list_branches', 'git_current_branch', 'git_create_branch', 'git_switch_branch',
-  'git_merge_branch', 'git_delete_branch', 'git_rollback_to', 'git_compare', 'git_has_changes',
+  'git_merge_branch', 'git_delete_branch', 'git_rename_branch', 'git_merge_conflicts',
+  'git_abort_merge', 'git_get_file_diff',
+  'git_rollback_to', 'git_compare', 'git_has_changes',
   'git_analyze_extensions', 'git_track_extension_lfs', 'git_track_extension_text',
   'git_is_lfs_available', 'git_get_untracked_files', 'git_get_uncommitted_changes',
   'git_stage_segments', 'git_unstage_segments', 'git_get_staged_segments',
@@ -1203,12 +1207,12 @@ export const gitApi = {
     mockBranches.forEach(b => b.is_current = b.name === name);
   },
 
-  mergeBranch: async (path: string, branchName: string): Promise<string> => {
+  mergeBranch: async (path: string, branchName: string): Promise<MergeResult> => {
     if (isTauri()) {
       return invoke('git_merge_branch', { path, branchName }, { notification: 'interactive' });
     }
     await delay(300);
-    return 'merge123';
+    return 'merged';
   },
 
   deleteBranch: async (path: string, name: string): Promise<void> => {
@@ -1218,6 +1222,55 @@ export const gitApi = {
     await delay(200);
     const idx = mockBranches.findIndex(b => b.name === name);
     if (idx >= 0) mockBranches.splice(idx, 1);
+  },
+
+  renameBranch: async (path: string, oldName: string, newName: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_rename_branch', { path, oldName, newName }, { notification: 'interactive' });
+    }
+    await delay(200);
+    const branch = mockBranches.find(b => b.name === oldName);
+    if (branch) branch.name = newName;
+  },
+
+  /**
+   * Repo-relative paths with unresolved merge conflicts. Empty when no merge
+   * is in progress.
+   */
+  mergeConflicts: async (path: string): Promise<string[]> => {
+    if (isTauri()) {
+      return invoke('git_merge_conflicts', { path }, { notification: 'silent' });
+    }
+    await delay();
+    return [];
+  },
+
+  abortMerge: async (path: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_abort_merge', { path }, { notification: 'interactive' });
+    }
+    await delay(200);
+  },
+
+  /**
+   * Segment-level diff of a single file between two revisions. When `toRef`
+   * is omitted the diff is `fromRef` (default HEAD) against the working tree.
+   */
+  getFileDiff: async (
+    path: string,
+    filePath: string,
+    fromRef?: string,
+    toRef?: string
+  ): Promise<SegmentFileDiff> => {
+    if (isTauri()) {
+      return invoke(
+        'git_get_file_diff',
+        { path, filePath, fromRef: fromRef ?? null, toRef: toRef ?? null },
+        { notification: 'interactive' }
+      );
+    }
+    await delay(200);
+    return { path: filePath, filename: filePath.split(/[\\/]/).pop() ?? filePath, segments: [], total_changes: 0, raw_diff: null };
   },
 
   rollbackTo: async (path: string, commitId: string): Promise<void> => {
