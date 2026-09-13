@@ -707,16 +707,16 @@ HouseCat uses embedded libgit2 for local version control, ensuring version contr
 - [x] Git repository initialization (auto-init on project create)
 - [x] Basic commit creation
 - [x] Branch listing
-- [~] Branch creation with user-friendly names
-- [~] Branch switching with dirty check (warn uncommitted changes)
-- [~] Branch merging (fast-forward and three-way)
+- [x] Branch creation with user-friendly names
+- [x] Branch switching with dirty check (warn uncommitted changes)
+- [x] Branch merging (fast-forward and three-way)
 - [x] Conflict detection
 - [ ] Conflict resolution helpers (choose ours/theirs/both)
 - [x] Commit history retrieval
-- [~] Diff generation (segment-level, not line-level)
+- [x] Diff generation (segment-level, not line-level)
 - [x] Rollback to checkpoint
 - [ ] Cherry-pick specific changes
-- [~] Branch deletion with safety check
+- [x] Branch deletion with safety check
 
 #### Auto-Versioning (Translator-Friendly Defaults)
 - [ ] Auto-checkpoint on file save (configurable: every save, every N minutes, manual only)
@@ -730,24 +730,24 @@ HouseCat uses embedded libgit2 for local version control, ensuring version contr
 - [x] Basic Git view component
 - [x] Visual commit graph (D3.js/Dagre based)
 - [x] Branch list sidebar with current indicator
-- [ ] One-click branch creation ("Try different approach" button)
+- [x] One-click branch creation ("Try different approach" button)
 - [ ] Side-by-side version comparison
-- [ ] Segment-level diff view (highlighted changes in translation)
+- [x] Segment-level diff view (highlighted changes in translation)
 - [ ] Merge dialog with preview
 - [ ] Conflict resolution UI (three-pane merge)
-- [ ] Checkpoint comments/notes input
+- [x] Checkpoint comments/notes input
 - [ ] Time travel (browse any point in history)
 - [x] Commit details panel (show changed segments)
-- [ ] Branch rename
-- [ ] Quick compare: current vs last checkpoint
-- [ ] Quick compare: current vs any checkpoint (dropdown)
+- [x] Branch rename
+- [~] Quick compare: current vs last checkpoint
+- [~] Quick compare: current vs any checkpoint (dropdown)
 
 #### Segment-Level Diffing
-- [ ] Identify changed segments between versions
-- [ ] Highlight added/removed/modified text within segments
+- [x] Identify changed segments between versions
+- [x] Highlight added/removed/modified text within segments
 - [ ] Show segment status changes (draft → translated)
-- [ ] Filter diff view to only show changed segments
-- [ ] Word-level diff within segment text
+- [x] Filter diff view to only show changed segments
+- [x] Word-level diff within segment text
 - [ ] Export diff report (for client review)
 
 #### User-Friendly Terminology

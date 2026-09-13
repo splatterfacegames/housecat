@@ -208,24 +208,44 @@ impl GitRepo {
             })
             .collect();
 
-        // Convert branches to frontend format
-        let visual_branches: Vec<VisualBranchInfo> = branches
-            .into_iter()
-            .map(|b| VisualBranchInfo {
-                name: b.name.clone(),
-                is_current: b.name == current_branch,
-                commit_id: b.commit_id,
-                commit_message: b.commit_message,
-                ahead: 0,  // Could calculate if needed
-                behind: 0,
-            })
-            .collect();
+        let visual_branches = self.list_visual_branches()?;
 
         Ok(CommitGraph {
             commits: graph_nodes,
             branches: visual_branches,
             current_branch,
         })
+    }
+
+    /// Branches with real divergence from the current HEAD.
+    ///
+    /// `ahead` counts commits on the branch that HEAD lacks; `behind` counts
+    /// commits on HEAD that the branch lacks. The current branch is trivially
+    /// 0/0 — it is the reference point.
+    pub fn list_visual_branches(&self) -> GitResult<Vec<VisualBranchInfo>> {
+        let branches = self.list_branches()?;
+        let current_branch = self.current_branch()?;
+        let head_oid = self.repo.head().ok().and_then(|h| h.target());
+
+        Ok(branches
+            .into_iter()
+            .map(|b| {
+                let (ahead, behind) = (|| {
+                    let tip = Oid::from_str(&b.commit_id).ok()?;
+                    let head = head_oid?;
+                    self.repo.graph_ahead_behind(tip, head).ok()
+                })()
+                .unwrap_or((0, 0));
+                VisualBranchInfo {
+                    name: b.name.clone(),
+                    is_current: b.name == current_branch,
+                    commit_id: b.commit_id,
+                    commit_message: b.commit_message,
+                    ahead,
+                    behind,
+                }
+            })
+            .collect())
     }
 }
 
@@ -293,6 +313,40 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
     use std::fs;
+
+    #[test]
+    fn test_list_visual_branches_reports_real_ahead_behind() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+
+        fs::write(dir.path().join("a.txt"), "1").unwrap();
+        repo.create_checkpoint("c1").unwrap();
+
+        repo.create_branch("feature", "f").unwrap();
+        repo.switch_branch("feature").unwrap();
+        fs::write(dir.path().join("a.txt"), "2").unwrap();
+        repo.create_checkpoint("c2").unwrap();
+        fs::write(dir.path().join("b.txt"), "3").unwrap();
+        repo.create_checkpoint("c3").unwrap();
+
+        repo.switch_branch("master").unwrap();
+        fs::write(dir.path().join("c.txt"), "4").unwrap();
+        repo.create_checkpoint("c4").unwrap();
+
+        let branches = repo.list_visual_branches().unwrap();
+
+        let feature = branches.iter().find(|b| b.name == "feature").unwrap();
+        assert!(!feature.is_current);
+        assert_eq!(feature.ahead, 2);
+        assert_eq!(feature.behind, 1);
+
+        // Divergence is measured against HEAD, so the current branch is
+        // trivially 0/0 — it is the reference point.
+        let master = branches.iter().find(|b| b.name == "master").unwrap();
+        assert!(master.is_current);
+        assert_eq!(master.ahead, 0);
+        assert_eq!(master.behind, 0);
+    }
 
     #[test]
     fn test_create_checkpoint() {

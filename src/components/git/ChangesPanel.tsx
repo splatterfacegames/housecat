@@ -9,6 +9,7 @@ import { useEffect, useState, useMemo, useRef, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
+import { notifyGitChanged, onGitChanged } from '../../lib/gitEvents';
 import type { SegmentChange, ChangeSummary } from '../../types';
 import { RefreshCw as ArrowPathIcon, CircleCheck as CheckCircleIcon, Check as CheckIcon, FileText as DocumentTextIcon, CircleMinus as MinusCircleIcon, CirclePlus as PlusCircleIcon, Sparkles as SparklesIcon } from 'lucide-react';
 interface ChangesPanelProps {
@@ -123,6 +124,10 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     }
   }, [currentProject, projectSessionToken, loadChanges]);
 
+  // Branch switches, merges, rollbacks and merge-aborts change the files on
+  // disk, so the file-vs-DB delta this panel shows must be recomputed.
+  useEffect(() => onGitChanged(() => void loadChanges()), [loadChanges]);
+
   // Group changes by file
   const changesByFile = useMemo(() => {
     if (!changeSummary) return new Map<string, SegmentChange[]>();
@@ -223,6 +228,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
     try {
       await gitApi.commitTranslationChanges(owner.projectId, commitMessage.trim());
+      notifyGitChanged();
       const latest = projectOwnership(currentProject, owner.sessionToken);
       if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return;
       setCommitMessage('');

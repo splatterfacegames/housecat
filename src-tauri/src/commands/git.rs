@@ -8,7 +8,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::db::{ProjectRepository, SegmentRepository};
-use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, MergeResult, UntrackedFile, VersionDiff};
+use crate::git::{CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, MergeResult, UntrackedFile, VersionDiff, VisualBranchInfo};
 use crate::models::FileFormat;
 use crate::parser::ParsedSegment;
 
@@ -66,9 +66,9 @@ pub async fn git_get_commit_graph(path: String, max_count: Option<usize>) -> Res
 }
 
 #[tauri::command]
-pub async fn git_list_branches(path: String) -> Result<Vec<BranchInfo>, String> {
+pub async fn git_list_branches(path: String) -> Result<Vec<VisualBranchInfo>, String> {
     let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
-    repo.list_branches().map_err(|e| e.to_string())
+    repo.list_visual_branches().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -106,6 +106,47 @@ pub async fn git_merge_branch(path: String, branch_name: String) -> Result<Strin
 pub async fn git_delete_branch(path: String, name: String) -> Result<(), String> {
     let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
     repo.delete_branch(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_rename_branch(path: String, old_name: String, new_name: String) -> Result<(), String> {
+    let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    repo.rename_branch(&old_name, &new_name).map_err(|e| e.to_string())
+}
+
+/// Repo-relative paths of files with unresolved merge conflicts.
+/// Empty when no merge is in progress.
+#[tauri::command]
+pub async fn git_merge_conflicts(path: String) -> Result<Vec<String>, String> {
+    let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    repo.merge_conflicts().map_err(|e| e.to_string())
+}
+
+/// Abort an in-progress merge, restoring the working tree to HEAD.
+#[tauri::command]
+pub async fn git_abort_merge(path: String) -> Result<(), String> {
+    let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    repo.abort_merge().map_err(|e| e.to_string())
+}
+
+/// Segment-level diff of a single file between two revisions (or the working
+/// tree when `to_ref` is omitted). Falls back to a unified text diff for
+/// formats without a bilingual parser.
+#[tauri::command]
+pub async fn git_get_file_diff(
+    path: String,
+    file_path: String,
+    from_ref: Option<String>,
+    to_ref: Option<String>,
+) -> Result<crate::services::git_diff::FileDiff, String> {
+    let mut request = crate::services::git_diff::FileDiffRequest::new(
+        PathBuf::from(&path),
+        file_path,
+    )
+    .with_segment_formats(crate::services::git_diff::SegmentFormats::AllParsable);
+    request.from_ref = from_ref;
+    request.to_ref = to_ref;
+    crate::services::git_diff::file_diff(&request).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
