@@ -15,18 +15,22 @@ env:
 jobs:
   bundle:
     name: ${{ matrix.name }}
-    runs-on: [self-hosted, linux, x64]
+    # Linux uses the org's self-hosted runner; Windows and macOS installers
+    # can only be built on matching hosted runners — if org quota is
+    # exhausted those legs queue instead of silently emitting Linux
+    # artifacts under the wrong platform name.
+    runs-on: ${{ matrix.runner }}
     environment: release
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Linux
-            os: ubuntu-22.04
+            runner: [self-hosted, linux, x64]
           - name: Windows
-            os: windows-latest
+            runner: windows-latest
           - name: macOS
-            os: macos-15
+            runner: macos-15
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -67,6 +71,11 @@ jobs:
         run: node scripts/verify-release-version.mjs
       - name: Verify the locked backend at the declared MSRV
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
+      - name: Clear stale bundle artifacts
+        # The self-hosted runner reuses its workspace, so bundles from an
+        # earlier tag could otherwise be re-uploaded and re-checksummed.
+        shell: bash
+        run: rm -rf target/release/bundle
       - name: Build and attach installers (Linux and Windows)
         if: runner.os != 'macOS'
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
@@ -107,7 +116,11 @@ jobs:
         shell: bash
         run: node scripts/write-checksums.mjs "${{ matrix.name }}"
       - name: Upload SHA-256 checksum to draft release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" "checksums-${{ matrix.name }}.txt" --clobber
+        # gh is not guaranteed on the self-hosted runner; this action needs
+        # only the GITHUB_TOKEN.
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: checksums-${{ matrix.name }}.txt
