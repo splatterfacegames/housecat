@@ -385,6 +385,49 @@ describe('CharacterCardEditor save lifecycle', () => {
     expect(note.value).toBe('');
     expect(screen.queryByText('Unsaved changes')).toBeNull();
   });
+
+  // #16: queueing clears `pendingStaleCount`, which unmounts the prompt — the
+  // confirmation must live outside the prompt's lifetime to be seen at all.
+  it('keeps the queued-for-rework confirmation visible after the prompt unmounts', async () => {
+    vi.spyOn(characterApi, 'listStaleSegments').mockResolvedValue([
+      {
+        segment_id: 'stale-1',
+        index: 0,
+        source: 'source one',
+        target: 'target one',
+        speaker: 'INES',
+        modified_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        segment_id: 'stale-2',
+        index: 1,
+        source: 'source two',
+        target: 'target two',
+        speaker: 'INES',
+        modified_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    const rework = vi.spyOn(characterApi, 'requestRework').mockResolvedValue(2);
+    useCharacterStore.setState({ pendingStaleCount: 2, queuedReworkCount: null });
+
+    render(<EditorHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: /Request rework for 2 lines/ }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Queued 2 lines for rework/)).toBeTruthy()
+    );
+    expect(screen.queryByRole('button', { name: 'Review affected lines' })).toBeNull();
+    expect(rework).toHaveBeenCalledWith('editor-save', ['stale-1', 'stale-2'], undefined, 'project');
+    expect(useCharacterStore.getState().queuedReworkCount).toBe(2);
+    expect(useCharacterStore.getState().pendingStaleCount).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() =>
+      expect(screen.queryByText(/Queued 2 lines for rework/)).toBeNull()
+    );
+  });
 });
 
 describe('CharacterCardEditor rework boundary', () => {

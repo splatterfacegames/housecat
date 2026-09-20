@@ -5,7 +5,9 @@
  * from an older revision. Nothing happens unless the translator asks for it:
  * the action only queues the chosen lines for rework, leaving the translations
  * and their review state untouched. Who does the rework — a human or an AI — is
- * decided when the queue is worked, not here.
+ * decided when the queue is worked, not here. Queueing clears
+ * `pendingStaleCount`, which unmounts this prompt; the confirmation banner
+ * lives on `queuedReworkCount` in the editor so it survives that unmount.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -42,14 +44,12 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
   } = useCharacterStore();
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useStalePromptSelection(card.id, card.revision, projectId);
-  const [queued, setQueued] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const interactionGeneration = useRef(0);
 
   useEffect(() => {
     interactionGeneration.current += 1;
     setExpanded(false);
-    setQueued(null);
     setNote('');
   }, [card.id, card.revision, projectId]);
 
@@ -73,40 +73,19 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
 
   const handleQueue = async () => {
     const generation = ++interactionGeneration.current;
-    const result = await requestRework(
+    await requestRework(
       card.id,
       [...selected],
       note.trim() || undefined,
       projectId
     );
     if (interactionGeneration.current !== generation) return;
-    if (result !== null) setQueued(result);
   };
 
   const handleDismiss = () => {
     interactionGeneration.current += 1;
     dismissStalePrompt();
   };
-
-  if (queued !== null) {
-    return (
-      <div
-        style={{
-          marginBottom: '16px',
-          padding: '12px 14px',
-          borderRadius: '4px',
-          fontSize: '13px',
-          border: '1px solid var(--hc-border)',
-          backgroundColor: 'var(--hc-bg-hover)',
-          color: 'var(--hc-text)',
-        }}
-      >
-        Queued {queued} line{queued === 1 ? '' : 's'} for rework. The translations are
-        unchanged — pick the queue up from the Rework tab when you decide who
-        handles it.
-      </div>
-    );
-  }
 
   return (
     <div

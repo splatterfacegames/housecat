@@ -185,6 +185,31 @@ struct OllamaResponse {
     response: String,
 }
 
+/// Describe why a one-shot completion could not reach a result, in terms the
+/// user can act on: an unreachable endpoint, an un-pulled model (Ollama answers
+/// /api/generate with 404), or a generic provider failure for other statuses.
+fn complete_error(endpoint: &str, model: &str, error: Option<&reqwest::Error>, status: Option<u16>) -> MtError {
+    if let Some(error) = error {
+        let reason = if error.is_timeout() {
+            "timed out waiting for a reply"
+        } else if error.is_connect() {
+            "connection refused"
+        } else {
+            "request failed"
+        };
+        return MtError::Api(format!(
+            "Cannot reach Ollama at {endpoint} ({reason}). Check that Ollama is running and the endpoint setting is correct."
+        ));
+    }
+    match status {
+        Some(404) => MtError::Api(format!(
+            "Ollama at {endpoint} does not have the model '{model}'. Pull it first, e.g. `ollama pull {model}`."
+        )),
+        Some(code) => provider_http_error("Ollama", code),
+        None => MtError::Api("Ollama request failed".to_string()),
+    }
+}
+
 /// Run a one-shot completion against Ollama.
 ///
 /// Used by callers that need a local model for something other than
@@ -215,10 +240,10 @@ pub async fn complete(
         .json(&body)
         .send()
         .await
-        .map_err(|_| MtError::Api("Failed to connect to Ollama. Is Ollama running?".to_string()))?;
+        .map_err(|e| complete_error(endpoint, model, Some(&e), None))?;
 
     if !response.status().is_success() {
-        return Err(provider_http_error("Ollama", response.status().as_u16()));
+        return Err(complete_error(endpoint, model, None, Some(response.status().as_u16())));
     }
 
     let result: OllamaResponse = response.json().await?;
@@ -357,6 +382,38 @@ mod tests {
         let provider = OllamaProvider::default();
         assert!(provider.endpoint.contains("localhost"));
         assert!(provider.is_configured());
+    }
+
+    #[test]
+    fn complete_error_names_the_missing_model_on_404() {
+        let error = complete_error("http://localhost:11434", "llama3.2", None, Some(404));
+        let message = error.to_string();
+        assert!(message.contains("llama3.2"), "{message}");
+        assert!(message.contains("ollama pull llama3.2"), "{message}");
+        assert!(message.contains("http://localhost:11434"), "{message}");
+    }
+
+    #[test]
+    fn complete_error_falls_back_to_status_class_for_other_failures() {
+        let error = complete_error("http://localhost:11434", "llama3.2", None, Some(500));
+        assert_eq!(
+            error.to_string(),
+            "API error: Ollama request failed with HTTP status 500"
+        );
+    }
+
+    /// A refused connection must surface the endpoint and the cause, not a
+    /// bare fallback — the voice check reported "Voice check failed" here.
+    #[tokio::test]
+    async fn complete_reports_the_unreachable_endpoint() {
+        let error = complete("http://127.0.0.1:1", "llama3.2", "sys", "prompt")
+            .await
+            .expect_err("connection to port 1 must fail");
+        let message = error.to_string();
+        assert!(
+            message.contains("Cannot reach Ollama at http://127.0.0.1:1"),
+            "{message}"
+        );
     }
 
     #[test]
