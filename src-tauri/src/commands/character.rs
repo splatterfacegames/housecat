@@ -18,7 +18,8 @@ use crate::models::{
 };
 use crate::mt::{ollama, serialize_prompt_reference, INERT_REFERENCE_POLICY};
 use crate::parser::{
-    embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardSpec,
+    embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardError,
+    CardSpec,
 };
 
 use super::AppState;
@@ -232,23 +233,42 @@ pub async fn export_character_card(
     };
 
     let destination = PathBuf::from(&path);
-    if is_png_path(&destination) {
-        let avatar = card
-            .avatar_path
-            .as_ref()
-            .ok_or_else(|| {
-                "This card has no avatar image, so it can only be exported as JSON".to_string()
-            })?;
-        let png = std::fs::read(avatar)
+    write_card_export(&card, &destination, spec)?;
+    Ok(destination.to_string_lossy().to_string())
+}
+
+/// Write `card` to `destination`: SillyTavern JSON, or a PNG card when the
+/// destination ends in `.png`.
+///
+/// PNG export embeds the card in the avatar image, and PNG `tEXt` embedding
+/// requires PNG output — so a card with no avatar, or an avatar that is not
+/// itself a PNG (a JPEG avatar says nothing about the file format), is
+/// JSON-only.
+fn write_card_export(
+    card: &CharacterCard,
+    destination: &Path,
+    spec: CardSpec,
+) -> Result<(), String> {
+    if is_png_path(destination) {
+        let avatar = card.avatar_path.as_ref().ok_or_else(|| {
+            "This card has no avatar image, so it can only be exported as JSON".to_string()
+        })?;
+        let image = std::fs::read(avatar)
             .map_err(|e| format!("Could not read the avatar at {avatar}: {e}"))?;
-        let out = embed_card_in_png(&png, &card.data).map_err(|e| e.to_string())?;
-        std::fs::write(&destination, out).map_err(|e| e.to_string())?;
+        let out = embed_card_in_png(&image, &card.data).map_err(|e| match e {
+            CardError::NotPng => {
+                format!(
+                    "The avatar at {avatar} is not a PNG, so the card can only be exported as JSON"
+                )
+            }
+            other => other.to_string(),
+        })?;
+        std::fs::write(destination, out).map_err(|e| e.to_string())?;
     } else {
         let json = to_card_json(&card.data, spec).map_err(|e| e.to_string())?;
-        std::fs::write(&destination, json).map_err(|e| e.to_string())?;
+        std::fs::write(destination, json).map_err(|e| e.to_string())?;
     }
-
-    Ok(destination.to_string_lossy().to_string())
+    Ok(())
 }
 
 /// A card's avatar as a data URL.
@@ -656,5 +676,76 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(repo.get_card(&card.id).unwrap().unwrap().revision, 1);
+    }
+
+    /// A real 1x1 PNG, so export exercises the same path a user avatar takes.
+    fn tiny_png() -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap()
+    }
+
+    fn exportable_card() -> CharacterCard {
+        let mut card = CharacterCard::new(Uuid::new_v4(), "Ines".to_string());
+        card.data.description = "A tired detective.".to_string();
+        card
+    }
+
+    #[test]
+    fn png_export_needs_an_avatar() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("ines.png");
+
+        let err = write_card_export(&exportable_card(), &destination, CardSpec::V3).unwrap_err();
+
+        assert!(err.contains("no avatar image"), "{err}");
+        assert!(err.contains("JSON"), "{err}");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn png_export_rejects_a_jpeg_avatar() {
+        // PNG `tEXt` embedding requires PNG output; a JPEG avatar means the
+        // card is JSON-only, and the error must say so.
+        let dir = tempfile::tempdir().unwrap();
+        let avatar = dir.path().join("ines.jpg");
+        std::fs::write(&avatar, b"\xff\xd8\xff\xe0 jpeg bytes").unwrap();
+        let mut card = exportable_card();
+        card.avatar_path = Some(avatar.to_string_lossy().to_string());
+        let destination = dir.path().join("ines.png");
+
+        let err = write_card_export(&card, &destination, CardSpec::V3).unwrap_err();
+
+        assert!(err.contains("not a PNG"), "{err}");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn png_export_embeds_the_card_in_the_png_avatar() {
+        let dir = tempfile::tempdir().unwrap();
+        let avatar = dir.path().join("ines.png");
+        std::fs::write(&avatar, tiny_png()).unwrap();
+        let mut card = exportable_card();
+        card.avatar_path = Some(avatar.to_string_lossy().to_string());
+        let destination = dir.path().join("ines-card.png");
+
+        write_card_export(&card, &destination, CardSpec::V3).unwrap();
+
+        let exported = extract_card_from_png(&std::fs::read(&destination).unwrap()).unwrap();
+        assert_eq!(exported.name, "Ines");
+        assert_eq!(exported.description, "A tired detective.");
+    }
+
+    #[test]
+    fn json_export_writes_the_card_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("ines.json");
+
+        write_card_export(&exportable_card(), &destination, CardSpec::V2).unwrap();
+
+        let written = std::fs::read_to_string(&destination).unwrap();
+        let exported = parse_card_json(&written).unwrap();
+        assert_eq!(exported.name, "Ines");
+        assert!(written.contains("\"spec\": \"chara_card_v2\""));
     }
 }

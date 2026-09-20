@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Segment } from '../../types';
 
 const state = vi.hoisted(() => ({
@@ -8,11 +8,14 @@ const state = vi.hoisted(() => ({
     lockSegment: vi.fn(), getIdenticalSegments: vi.fn(() => []), setEditingTarget: vi.fn(),
     selectSegmentById: vi.fn(async () => true), segmentsWithQaIssues: new Set<string>(),
     isBookmarked: vi.fn(() => false), toggleBookmark: vi.fn(),
+    saveSegment: vi.fn(async () => true), isDirty: false,
   },
-  ui: { openPropagationModal: vi.fn() },
-  characters: { speakers: [], cards: [] },
+  ui: { openPropagationModal: vi.fn(), setCurrentView: vi.fn() },
+  characters: { speakers: [] as unknown[], cards: [] as unknown[], selectCard: vi.fn(async () => undefined) },
 }));
-vi.mock('../../stores/editorStore', () => ({ useEditorStore: () => state.editor }));
+vi.mock('../../stores/editorStore', () => ({
+  useEditorStore: Object.assign(() => state.editor, { getState: () => state.editor }),
+}));
 vi.mock('../../stores/uiStore', () => ({ useUIStore: () => state.ui }));
 vi.mock('../../stores/characterStore', () => ({ useCharacterStore: () => state.characters }));
 
@@ -28,7 +31,13 @@ const onSelect = vi.fn();
 function row(props: Partial<{ compactColumns: boolean; segment: Segment }> = {}) {
   return <SegmentRow segment={segment} index={0} displayIndex={1} isSelected={false} onSelect={onSelect} {...props} />;
 }
-beforeEach(() => { vi.clearAllMocks(); state.editor.segmentsWithQaIssues.clear(); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.editor.segmentsWithQaIssues.clear();
+  state.editor.isDirty = false;
+  state.characters.speakers = [];
+  state.characters.cards = [];
+});
 afterEach(cleanup);
 
 it('gives compact text columns more room while keeping the ID and two controls in separate grid tracks', () => {
@@ -131,4 +140,69 @@ it.each(['QA issues', 'notes'])('keeps the complete status hit target beneath th
   fireEvent.click(view.getByRole('button', { name: 'Reviewed' }));
   expect(state.editor.setSegmentStatus).toHaveBeenCalledWith('segment-a', 'reviewed', { projectId: 'project-a', fileId: 'file-a' });
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+describe('speaker chip', () => {
+  const card = {
+    id: 'card-1', project_id: 'project-a', revision: 2,
+    data: { name: 'Ines Vela' },
+    created_at: '2026-09-01T00:00:00Z', modified_at: '2026-09-01T00:00:00Z',
+  };
+
+  function linkedSegment(resname: string) {
+    return { ...segment, metadata: { ...segment.metadata, resname } } as Segment;
+  }
+
+  it('shows the mapped card name and opens the card on click', async () => {
+    state.characters.speakers = [{ project_id: 'project-a', speaker: 'INES', card_id: 'card-1', segment_count: 3 }];
+    state.characters.cards = [card];
+    const view = render(row({ segment: linkedSegment('INES, rooms/present.moon') }));
+
+    const chip = view.getByRole('button', { name: 'Open character card: Ines Vela' });
+    expect(chip.title).toBe('Open character card: Ines Vela');
+
+    fireEvent.click(chip);
+    await waitFor(() => expect(state.ui.setCurrentView).toHaveBeenCalledWith('characters'));
+    expect(state.editor.saveSegment).toHaveBeenCalled();
+    expect(state.characters.selectCard).toHaveBeenCalledWith('card-1');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unsaved edit from being lost when the chip navigates away', async () => {
+    state.characters.speakers = [{ project_id: 'project-a', speaker: 'INES', card_id: 'card-1', segment_count: 3 }];
+    state.characters.cards = [card];
+    state.editor.isDirty = true;
+    const view = render(row({ segment: linkedSegment('INES, rooms/present.moon') }));
+
+    fireEvent.click(view.getByRole('button', { name: 'Open character card: Ines Vela' }));
+    await waitFor(() => expect(state.editor.saveSegment).toHaveBeenCalled());
+    expect(state.ui.setCurrentView).not.toHaveBeenCalled();
+    expect(state.characters.selectCard).not.toHaveBeenCalled();
+  });
+
+  it.each(['INES, rooms/present.moon', '{INES}, rooms/present.moon'])(
+    'resolves the mapping through resname %s', async (resname) => {
+      state.characters.speakers = [{ project_id: 'project-a', speaker: 'INES', card_id: 'card-1', segment_count: 3 }];
+      state.characters.cards = [card];
+      const view = render(row({ segment: linkedSegment(resname) }));
+
+      const chip = await view.findByRole('button', { name: 'Open character card: Ines Vela' });
+      fireEvent.click(chip);
+      await waitFor(() => expect(state.characters.selectCard).toHaveBeenCalledWith('card-1'));
+    },
+  );
+
+  it('shows the raw speaker tag without a click affordance when no card is linked', () => {
+    const view = render(row({ segment: linkedSegment('NARRATOR, rooms/present.moon') }));
+
+    const chip = view.getByTitle('No character card linked');
+    expect(chip.textContent).toContain('NARRATOR');
+    expect(view.queryByRole('button', { name: 'NARRATOR' })).toBeNull();
+  });
+
+  it('renders no chip for segments with no speaker tag', () => {
+    const view = render(row());
+    expect(view.queryByTitle('No character card linked')).toBeNull();
+    expect(view.queryByTitle(/^Open character card/)).toBeNull();
+  });
 });

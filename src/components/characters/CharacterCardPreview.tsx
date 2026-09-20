@@ -232,7 +232,10 @@ export function CharacterCardPreview({ card }: Props) {
               </div>
               {data.character_book.entries.map((entry, index) => (
                 <details key={index} style={{ marginBottom: '8px' }}>
-                  <summary style={{ cursor: 'pointer', fontSize: '13px', color: 'var(--hc-text)' }}>
+                  <summary
+                    title={`Insertion order: ${entry.insertion_order}`}
+                    style={{ cursor: 'pointer', fontSize: '13px', color: 'var(--hc-text)' }}
+                  >
                     {entry.keys.join(', ') || `Entry ${index + 1}`} {entry.enabled ? '' : '(disabled)'}
                   </summary>
                   <div style={{ padding: '8px 0 4px', fontSize: '13px', lineHeight: 1.6, whiteSpace: 'pre-wrap', color: 'var(--hc-text)' }}>{entry.content}</div>

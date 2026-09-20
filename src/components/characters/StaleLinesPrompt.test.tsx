@@ -117,3 +117,53 @@ describe('StaleLinesPrompt project scope', () => {
     expect(result.current[0]).toEqual(new Set());
   });
 });
+
+describe('StaleLinesPrompt explicit rework action', () => {
+  const requestRework = vi.fn();
+
+  afterEach(cleanup);
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    requestRework.mockReset().mockResolvedValue(1);
+    useCharacterStore.setState({
+      staleSegments: [staleSegment],
+      loadStaleSegments: vi.fn().mockResolvedValue([staleSegment]),
+      requestRework,
+      dismissStalePrompt: vi.fn(),
+    });
+  });
+
+  it('never calls requestRework until the queue button is clicked', async () => {
+    render(<StaleLinesPrompt card={card} count={1} projectId="project-a" />);
+
+    // Rendering and expanding the review list are both inert.
+    expect(requestRework).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() => expect(screen.getByRole('checkbox')).toBeTruthy());
+    expect(requestRework).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Request rework for 1 line/ }));
+    await waitFor(() => expect(requestRework).toHaveBeenCalledWith(
+      card.id,
+      [staleSegment.segment_id],
+      undefined,
+      'project-a'
+    ));
+    await waitFor(() => expect(screen.getByText(/Queued 1 line for rework/)).toBeTruthy());
+  });
+
+  it('keeps the prompt open when the queue request comes back empty', async () => {
+    requestRework.mockResolvedValue(null);
+    render(<StaleLinesPrompt card={card} count={1} projectId="project-a" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() => expect(screen.getByRole('checkbox')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Request rework for 1 line/ }));
+
+    await waitFor(() => expect(requestRework).toHaveBeenCalled());
+    // A failed/stale queue must not fake a success or swallow the prompt.
+    expect(screen.queryByText(/Queued .* line.* for rework/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Request rework for 1 line/ })).toBeTruthy();
+  });
+});
