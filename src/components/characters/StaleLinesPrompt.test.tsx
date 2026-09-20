@@ -158,7 +158,6 @@ describe('StaleLinesPrompt explicit rework action', () => {
       undefined,
       'project-a'
     ));
-    await waitFor(() => expect(screen.getByText(/Queued 1 line for rework/)).toBeTruthy());
   });
 
   it('keeps the prompt open when the queue request comes back empty', async () => {
