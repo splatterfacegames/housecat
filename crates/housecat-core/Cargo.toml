@@ -72,3 +72,4 @@ notify = "6.1"
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "linux-native"] }
 
 tempfile = "3.14"
+ts-rs = { version = "12.0.1", features = ["uuid-impl", "chrono-impl"] }

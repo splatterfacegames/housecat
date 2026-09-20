@@ -1,0 +1,5 @@
+# `relative = true` resolves against the directory holding `.cargo/`, so every
+# workspace crate exports its ts-rs bindings into `src/types/generated/`.
+# `cargo test` regenerates them; `npm run types:check` fails on drift.
+[env]
+TS_RS_EXPORT_DIR = { value = "src/types/generated", relative = true }

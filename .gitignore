@@ -70,3 +70,7 @@ src-tauri/gen/schemas/*-schema.json
 
 # Restore reservations and destination locks written by the restore tests
 .housecat-restores/
+
+# Stray ts-rs output when TS_RS_EXPORT_DIR is unset
+/crates/*/bindings/
+/src-tauri/bindings/

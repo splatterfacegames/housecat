@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use ts_rs::TS;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -66,8 +67,9 @@ impl DecidedBy {
 /// The schema deliberately carries no `CHECK` constraint for this column
 /// (an `ADD COLUMN ... CHECK` is not validated against existing rows), so the
 /// enum is the enforcement point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum AttributionSource {
     /// The file format carried an explicit speaker tag (e.g. VTT `<v Name>`).
     Parser,
@@ -99,8 +101,9 @@ impl AttributionSource {
 }
 
 /// How a segment's phase was determined (`segments.phase_source`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum PhaseSource {
     /// Materialised from an explicit `character_phase_boundaries` row.
     Boundary,
