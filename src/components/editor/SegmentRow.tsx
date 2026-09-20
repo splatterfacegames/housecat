@@ -60,11 +60,30 @@ export const SegmentRow = memo(function SegmentRow({
     isBookmarked,
     toggleBookmark,
   } = useEditorStore();
-  const { openPropagationModal } = useUIStore();
-  const { speakers, cards } = useCharacterStore();
-  const speaker = ((segment.metadata?.properties?.speaker || segment.metadata?.properties?.character || segment.metadata?.resname || '').split(',')[0]?.trim() ?? '');
+  const { openPropagationModal, setCurrentView } = useUIStore();
+  const { speakers, cards, selectCard } = useCharacterStore();
+  // Mirror the backend's `speaker_from_resname`: first comma part, trimmed,
+  // braces stripped — the same form `list_project_speakers` keys mappings on.
+  const speaker = ((segment.metadata?.properties?.speaker || segment.metadata?.properties?.character || segment.metadata?.resname || '').split(',')[0]?.trim().replace(/^\{+|\}+$/g, '').trim() ?? '');
   const speakerMapping = speaker ? speakers.find((item) => item.project_id === segment.project_id && item.speaker === speaker) : undefined;
   const speakerCard = speakerMapping?.card_id ? cards.find((card) => card.id === speakerMapping.card_id) : undefined;
+
+  const openSpeakerCard = useCallback(async () => {
+    if (!speakerCard) return;
+    // Leaving the editor must not lose an in-flight edit — same rule the
+    // 'Navigate' workspace actions follow.
+    if (!await useEditorStore.getState().saveSegment()) return;
+    if (useEditorStore.getState().isDirty) return;
+    setCurrentView('characters');
+    void selectCard(speakerCard.id);
+  }, [speakerCard, setCurrentView, selectCard]);
+
+  const speakerChipFace = (
+    <>
+      <span style={{ width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '50%', backgroundColor: 'var(--hc-primary)', color: 'white', fontSize: '9px' }}>{(speakerCard?.data.name || speaker).slice(0, 1).toUpperCase()}</span>
+      {speakerCard?.data.name || speaker}
+    </>
+  );
 
   // Context menu state
   const [contextMenuPosition, setContextMenuPosition] = useState<ContextMenuPosition | null>(null);
@@ -334,15 +353,27 @@ export const SegmentRow = memo(function SegmentRow({
           overflow: 'hidden',
         }}
       >
-        {speaker && (
+        {speaker && (speakerCard ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              void openSpeakerCard();
+            }}
+            aria-label={`Open character card: ${speakerCard.data.name}`}
+            title={`Open character card: ${speakerCard.data.name}`}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', marginBottom: '8px', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'var(--hc-bg-hover)', color: 'var(--hc-text-subtle)', fontSize: '11px', fontWeight: 500, fontFamily: 'inherit', border: 'none', cursor: 'pointer' }}
+          >
+            {speakerChipFace}
+          </button>
+        ) : (
           <div
-            title={speakerCard ? `Character card: ${speakerCard.data.name}` : 'No character card linked'}
+            title="No character card linked"
             style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', marginBottom: '8px', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'var(--hc-bg-hover)', color: 'var(--hc-text-subtle)', fontSize: '11px', fontWeight: 500 }}
           >
-            <span style={{ width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '50%', backgroundColor: 'var(--hc-primary)', color: 'white', fontSize: '9px' }}>{(speakerCard?.data.name || speaker).slice(0, 1).toUpperCase()}</span>
-            {speakerCard?.data.name || speaker}
+            {speakerChipFace}
           </div>
-        )}
+        ))}
         <div
           style={{
             color: 'var(--hc-text)',

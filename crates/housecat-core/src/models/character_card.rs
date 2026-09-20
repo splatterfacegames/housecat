@@ -324,6 +324,43 @@ mod tests {
         assert_eq!(VoiceVerdict::from_reply("Hard to say."), VoiceVerdict::Unclear);
     }
 
+    /// Verbatim replies captured from a real Ollama model (qwen2.5:1.5b,
+    /// aliased to translategemma:12b) answering the `check_voice_consistency`
+    /// prompt on the LocJAM EN→JA project. Guards the first-verdict-wins rule
+    /// against the shapes a small model actually emits.
+    #[test]
+    fn verdicts_are_read_from_real_model_replies() {
+        assert_eq!(
+            VoiceVerdict::from_reply(
+                "IN VOICE\nThe translated line reads as something this character would say, \
+                 maintaining her sharp, dry wit and guarded demeanor."
+            ),
+            VoiceVerdict::InVoice
+        );
+        // The model's first line is authoritative even when its own
+        // justification argues the opposite verdict.
+        assert_eq!(
+            VoiceVerdict::from_reply(
+                "IN VOICE\n\nThe translated line does not read as something this character would \
+                 say. The character is described as brusque, guarded, and dryly funny, and the \
+                 translated line is formal and polite, which is inconsistent with the character's \
+                 personality."
+            ),
+            VoiceVerdict::InVoice
+        );
+        // A bare leading label followed by the opposite label still resolves
+        // to the leading one.
+        assert_eq!(
+            VoiceVerdict::from_reply("IN VOICE\nOFF VOICE"),
+            VoiceVerdict::InVoice
+        );
+        // Echo-style justification keeps the verdict.
+        assert_eq!(
+            VoiceVerdict::from_reply("IN VOICE\n\nFine."),
+            VoiceVerdict::InVoice
+        );
+    }
+
     #[test]
     fn voice_brief_skips_empty_sections() {
         let data = CharacterCardData {

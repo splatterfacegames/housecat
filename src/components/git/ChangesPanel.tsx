@@ -228,24 +228,24 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
     try {
       await gitApi.commitTranslationChanges(owner.projectId, commitMessage.trim());
-      notifyGitChanged();
       const latest = projectOwnership(currentProject, owner.sessionToken);
       if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return;
+      // Reset the dialog before broadcasting: the git-changed subscriber reloads
+      // this panel under a fresh request token, which invalidates this commit's
+      // own continuation — checks below that key off requestToken can never pass.
       setCommitMessage('');
       setShowCommitDialog(false);
       setSelectedIds(new Set());
-      const refreshed = await loadChanges(owner);
-      if (!refreshed) return;
-      const refreshedOwner = projectOwnership(currentProject, owner.sessionToken);
-      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || refreshedOwner.projectId !== owner.projectId || refreshedOwner.sessionToken !== owner.sessionToken) return;
+      notifyGitChanged();
+      const postCommit = projectOwnership(currentProject, owner.sessionToken);
+      if (!mountedRef.current || postCommit.projectId !== owner.projectId || postCommit.sessionToken !== owner.sessionToken) return;
       onCommitComplete?.();
     } catch (err) {
       if (owner.requestToken === requestTokenRef.current) setError(errorMessage(err, 'Failed to commit changes'));
     } finally {
-      const latest = projectOwnership(currentProject, owner.sessionToken);
-      if (mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken) {
-        setIsCommitting(false);
-      }
+      // The broadcast above consumes the request token, so clearing must not be
+      // gated on it — a skipped reset leaves the modal wedged on "Committing...".
+      setIsCommitting(false);
     }
   };
 

@@ -79,6 +79,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test --workspace --locked
+      - name: Check generated TypeScript bindings are fresh
+        run: npm run types:check
       - run: cargo build --locked -p housecat-headless
       - run: npm run test:e2e
       - run: cargo clippy --workspace --locked --all-targets

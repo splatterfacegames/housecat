@@ -1,6 +1,7 @@
 //! QA (Quality Assurance) models and rules
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use uuid::Uuid;
 
 /// QA profile containing enabled rules and settings
@@ -50,8 +51,9 @@ pub struct QaRule {
 }
 
 /// QA rule categories
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum QaCategory {
     /// Consistency checks
     Consistency,
@@ -90,8 +92,9 @@ impl QaCategory {
 }
 
 /// QA severity levels
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum QaSeverity {
     /// Informational note
     Note,
@@ -144,7 +147,8 @@ pub struct QaRuleSettings {
 }
 
 /// Result of QA check on a segment
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct QaResult {
     /// Segment ID
     pub segment_id: Uuid,
@@ -189,7 +193,8 @@ impl QaResult {
 }
 
 /// A specific QA issue
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct QaIssue {
     /// Rule ID that triggered this
     pub rule_id: String,
@@ -212,7 +217,8 @@ pub struct QaIssue {
 }
 
 /// Text span for highlighting
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct TextSpan {
     pub start: usize,
     pub end: usize,
@@ -463,7 +469,8 @@ pub fn default_qa_rules() -> Vec<QaRule> {
 }
 
 /// Batch QA result for multiple segments
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct BatchQaResult {
     /// Total segments checked
     pub total_segments: u32,

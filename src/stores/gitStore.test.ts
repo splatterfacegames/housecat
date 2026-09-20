@@ -19,4 +19,40 @@ describe('git store', () => {
     await useGitStore.getState().checkpoint('project-b', 'B checkpoint');
     expect(stage).toHaveBeenCalledWith(['b1']);
   });
+  it('reports load failures without touching the stored summary', async () => {
+    vi.spyOn(gitApi, 'getUncommittedChanges').mockRejectedValue(new Error('not a repo'));
+    await useGitStore.getState().loadChanges('p1');
+    const state = useGitStore.getState();
+    expect(state.error).toBe('not a repo');
+    expect(state.summary).toBeNull();
+    expect(state.isLoading).toBe(false);
+  });
+  it('returns null from checkpoint when there are no changes', async () => {
+    const empty: ChangeSummary = { changes: [], files_changed: 0, segments_changed: 0 };
+    vi.spyOn(gitApi, 'getUncommittedChanges').mockResolvedValue(empty);
+    const stage = vi.spyOn(gitApi, 'stageSegments');
+    const commit = vi.spyOn(gitApi, 'commitTranslationChanges');
+    await expect(useGitStore.getState().checkpoint('p1', 'Nothing')).resolves.toBeNull();
+    expect(stage).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    expect(useGitStore.getState().summary).toEqual(empty);
+    expect(useGitStore.getState().summaryProjectId).toBe('p1');
+  });
+  it('surfaces checkpoint failures as an error and a null result', async () => {
+    vi.spyOn(gitApi, 'getUncommittedChanges').mockResolvedValue(summary);
+    vi.spyOn(gitApi, 'stageSegments').mockRejectedValue(new Error('stage failed'));
+    const commit = vi.spyOn(gitApi, 'commitTranslationChanges');
+    await expect(useGitStore.getState().checkpoint('p1', 'Checkpoint')).resolves.toBeNull();
+    expect(useGitStore.getState().error).toBe('stage failed');
+    expect(useGitStore.getState().isLoading).toBe(false);
+    expect(commit).not.toHaveBeenCalled();
+  });
+  it('delegates stage and unstage to the api', async () => {
+    const stage = vi.spyOn(gitApi, 'stageSegments').mockResolvedValue(2);
+    const unstage = vi.spyOn(gitApi, 'unstageSegments').mockResolvedValue(1);
+    await useGitStore.getState().stage(['s1', 's2']);
+    await useGitStore.getState().unstage(['s1']);
+    expect(stage).toHaveBeenCalledWith(['s1', 's2']);
+    expect(unstage).toHaveBeenCalledWith(['s1']);
+  });
 });

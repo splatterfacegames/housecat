@@ -385,4 +385,212 @@ describe('CharacterCardEditor save lifecycle', () => {
     expect(note.value).toBe('');
     expect(screen.queryByText('Unsaved changes')).toBeNull();
   });
+
+  // #16: queueing clears `pendingStaleCount`, which unmounts the prompt — the
+  // confirmation must live outside the prompt's lifetime to be seen at all.
+  it('keeps the queued-for-rework confirmation visible after the prompt unmounts', async () => {
+    vi.spyOn(characterApi, 'listStaleSegments').mockResolvedValue([
+      {
+        segment_id: 'stale-1',
+        index: 0,
+        source: 'source one',
+        target: 'target one',
+        speaker: 'INES',
+        modified_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        segment_id: 'stale-2',
+        index: 1,
+        source: 'source two',
+        target: 'target two',
+        speaker: 'INES',
+        modified_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    const rework = vi.spyOn(characterApi, 'requestRework').mockResolvedValue(2);
+    useCharacterStore.setState({ pendingStaleCount: 2, queuedReworkCount: null });
+
+    render(<EditorHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: /Request rework for 2 lines/ }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Queued 2 lines for rework/)).toBeTruthy()
+    );
+    expect(screen.queryByRole('button', { name: 'Review affected lines' })).toBeNull();
+    expect(rework).toHaveBeenCalledWith('editor-save', ['stale-1', 'stale-2'], undefined, 'project');
+    expect(useCharacterStore.getState().queuedReworkCount).toBe(2);
+    expect(useCharacterStore.getState().pendingStaleCount).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() =>
+      expect(screen.queryByText(/Queued 2 lines for rework/)).toBeNull()
+    );
+  });
+});
+
+describe('CharacterCardEditor rework boundary', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useCharacterStore.setState({
+      cards: [original],
+      speakers: [],
+      revisions: [],
+      staleSegments: [],
+      reworkRequests: [],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      requestGeneration: 0,
+      deletionBarriers: {},
+      pendingStaleCount: null,
+      queuedReworkCount: null,
+      isLoading: false,
+      isSaving: false,
+      error: null,
+    });
+  });
+
+  afterEach(cleanup);
+
+  it('never enqueues rework from a save, even when stale lines are reported', async () => {
+    const saved: CharacterCard = { ...original, revision: 2 };
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({
+      card: saved,
+      stale_segment_count: 2,
+    });
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listStaleSegments').mockResolvedValue([]);
+    const requestRework = vi.spyOn(characterApi, 'requestRework').mockResolvedValue(2);
+
+    render(<EditorHarness />);
+    fireEvent.change(screen.getAllByRole('textbox')[5]!, {
+      target: { value: 'a description worth saving' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+
+    // The save completes and the opt-in prompt renders — still no rework call.
+    await waitFor(() =>
+      expect(screen.getByText(/2 lines use an older character-card revision/)).toBeTruthy()
+    );
+    expect(save).toHaveBeenCalledOnce();
+    expect(requestRework).not.toHaveBeenCalled();
+    expect(useCharacterStore.getState().reworkRequests).toEqual([]);
+
+    // Even expanding the review list stays inert.
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() => expect(characterApi.listStaleSegments).toHaveBeenCalled());
+    expect(requestRework).not.toHaveBeenCalled();
+  });
+});
+
+describe('CharacterCardEditor export gating', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      pendingStaleCount: null,
+      queuedReworkCount: null,
+      revisions: [],
+      error: null,
+    });
+  });
+
+  afterEach(cleanup);
+
+  function pngExportButton() {
+    return screen.getByRole('button', { name: 'Export PNG' }) as HTMLButtonElement;
+  }
+
+  it('disables PNG export when the card has no avatar', () => {
+    render(<CharacterCardEditor card={original} projectId="project" />);
+    expect(pngExportButton().disabled).toBe(true);
+    expect(pngExportButton().title).toBe('A PNG card needs an avatar image');
+  });
+
+  it('disables PNG export when the avatar is not a PNG', () => {
+    render(
+      <CharacterCardEditor
+        card={{ ...original, avatar_path: '/tmp/portrait.jpg' }}
+        projectId="project"
+      />
+    );
+    expect(pngExportButton().disabled).toBe(true);
+    expect(pngExportButton().title).toBe('PNG export requires a PNG avatar');
+  });
+
+  it('enables PNG export with a PNG avatar', () => {
+    render(
+      <CharacterCardEditor
+        card={{ ...original, avatar_path: '/tmp/portrait.png' }}
+        projectId="project"
+      />
+    );
+    expect(pngExportButton().disabled).toBe(false);
+  });
+});
+
+describe('CharacterCardEditor lorebook', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      pendingStaleCount: null,
+      queuedReworkCount: null,
+      revisions: [],
+      error: null,
+    });
+  });
+
+  afterEach(cleanup);
+
+  const book = {
+    entries: [
+      { keys: ['tavern', 'inn'], content: 'The tavern keeper waters the ale.', insertion_order: 4, enabled: true },
+      { keys: ['dock'], content: 'Smugglers land at midnight.', insertion_order: 7, enabled: false },
+    ],
+  };
+
+  it('shows the book entries read-only while the editor stays editable elsewhere', async () => {
+    const withBook: CharacterCard = {
+      ...original,
+      data: { ...original.data, character_book: book },
+    };
+    render(<CharacterCardEditor card={withBook} projectId="project" />);
+
+    expect(screen.getByText('Lorebook (2)')).toBeTruthy();
+    const summary = screen.getByText('tavern, inn', { exact: false });
+    expect(summary.closest('summary')?.title).toBe('Insertion order: 4');
+    expect(screen.getByText('dock', { exact: false }).textContent).toContain('(disabled)');
+    expect(screen.getByText('The tavern keeper waters the ale.')).toBeTruthy();
+    // Read-only surface: no editable field inside the lorebook.
+    const lorebookField = screen.getByText('Lorebook (2)').parentElement!;
+    expect(lorebookField.querySelector('input, textarea')).toBeNull();
+  });
+
+  it('carries character_book through a save unchanged', async () => {
+    const withBook: CharacterCard = {
+      ...original,
+      data: { ...original.data, character_book: book },
+    };
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({
+      card: { ...withBook, revision: 2 },
+      stale_segment_count: 0,
+    });
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+
+    render(<CharacterCardEditor card={withBook} projectId="project" />);
+    fireEvent.change(screen.getAllByRole('textbox')[5]!, {
+      target: { value: 'edited description' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]?.[1].character_book).toEqual(book);
+  });
 });

@@ -102,9 +102,10 @@ pub fn import_tbx(
     let entries: Vec<GlossaryEntry> = parsed
         .entries
         .iter()
-        .filter(|parsed| {
-            !parsed.source_term.trim().is_empty() && !parsed.target_term.trim().is_empty()
-        })
+        // An untranslated term is pending work, not absent data: entries keep
+        // their source and every descriptive field even when no target form
+        // exists yet.
+        .filter(|parsed| !parsed.source_term.trim().is_empty())
         .map(|parsed| imported_entry(glossary_id, parsed))
         .collect();
 

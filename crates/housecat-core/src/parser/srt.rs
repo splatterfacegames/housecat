@@ -72,6 +72,9 @@ impl BilingualParser for SrtParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let raw_content = String::from_utf8_lossy(data);
         let content = raw_content.replace("\r\n", "\n");
+        // A leading UTF-8 BOM belongs to the file, not to the first cue's
+        // index line; the stored template keeps it so exports reproduce it.
+        let content = content.strip_prefix('\u{feff}').unwrap_or(content.as_str());
         let mut segments = Vec::new();
 
         // Split by blank lines (subtitle blocks)

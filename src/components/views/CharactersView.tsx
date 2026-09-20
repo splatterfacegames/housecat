@@ -13,6 +13,7 @@ import { CharacterCardEditor } from '../characters/CharacterCardEditor';
 import { CharacterCardPreview } from '../characters/CharacterCardPreview';
 import { SpeakerMappingPanel } from '../characters/SpeakerMappingPanel';
 import { ReworkQueuePanel } from '../characters/ReworkQueuePanel';
+import { RevisionHistoryPanel } from '../characters/RevisionHistoryPanel';
 import { VoiceLibraryView } from '../characters/VoiceLibraryView';
 import { openDialog } from '../../lib/tauri';
 import { Download as ArrowDownTrayIcon, Plus as PlusIcon } from 'lucide-react';
@@ -286,41 +287,11 @@ export function CharactersView() {
           </div>
         ) : (
           <div style={{ flex: 1, overflowY: 'auto', padding: '16px 24px' }}>
-            {revisions.length === 0 ? (
-              <div
-                style={{
-                  padding: '32px 0',
-                  textAlign: 'center',
-                  color: 'var(--hc-text-subtle)',
-                  fontSize: '13px',
-                }}
-              >
-                No revisions recorded yet.
-              </div>
-            ) : (
-              revisions.map((revision) => (
-                <div
-                  key={revision.revision}
-                  style={{
-                    padding: '12px 0',
-                    borderBottom: '1px solid var(--hc-border)',
-                  }}
-                >
-                  <div style={{ fontSize: '13px', color: 'var(--hc-text)', fontWeight: 500 }}>
-                    Revision {revision.revision}
-                    {revision.revision === selectedCard.revision ? ' (current)' : ''}
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
-                    {new Date(revision.created_at).toLocaleString()}
-                    {revision.note ? ` · ${revision.note}` : ''}
-                  </div>
-                  <details style={{ marginTop: '8px' }}>
-                    <summary style={{ fontSize: '12px', color: 'var(--hc-primary)', cursor: 'pointer' }}>View snapshot</summary>
-                    <pre style={{ whiteSpace: 'pre-wrap', fontSize: '12px', color: 'var(--hc-text-subtle)', margin: '8px 0 0' }}>{JSON.stringify(revision.data, null, 2)}</pre>
-                  </details>
-                </div>
-              ))
-            )}
+            <RevisionHistoryPanel
+              card={selectedCard}
+              revisions={revisions}
+              projectId={currentProject.id}
+            />
           </div>
         )}
       </div>

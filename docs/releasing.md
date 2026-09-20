@@ -35,6 +35,43 @@ and attaches each platform's SHA-256 checksum file to a draft GitHub Release. Ta
 containing `-` are marked as GitHub prereleases. Review and publish the draft
 manually.
 
+### Runner topology
+
+The Linux leg runs on the organization's self-hosted runner. Windows and macOS
+installers can only be produced on matching hosted runners (`windows-latest`,
+`macos-15`); when hosted quota is exhausted those legs queue until capacity frees.
+They never fall back to the Linux runner — an installer labeled `Windows` or
+`macOS` that was actually built on Linux would be wrong, so queuing is
+intentional. Linux bundles (`.deb`, `.rpm`, `.AppImage`) are built by Tauri's
+bundler alone; no `rpmbuild` or other host packaging tools are required.
+
+### Verifying a download
+
+Each platform uploads a `checksums-<platform>.txt` covering that platform's
+artifacts. Verify before installing:
+
+```sh
+sha256sum -c checksums-Linux.txt
+```
+
+## Installing unsigned builds
+
+With no signing secrets configured every artifact is unsigned, which produces
+platform-specific friction users should be warned about in the release notes:
+
+* **Windows**: SmartScreen shows "Windows protected your PC" → "Unrecognized
+  app". Users must click **More info → Run anyway**. This applies to both the
+  NSIS `.exe` and the `.msi`.
+* **macOS**: Gatekeeper reports the app "cannot be opened because the developer
+  cannot be verified" for the ad-hoc-signed `.dmg` contents. Users open it via
+  **right-click → Open** (or `xattr -d com.apple.quarantine HouseCat.app` after
+  copying to Applications).
+* **Linux**: `.deb` and `.rpm` packages are not cryptographically signed;
+  `dpkg -i`/`rpm -i` install them without signature warnings because package
+  signing is a repository-level concern. The `.AppImage` needs FUSE
+  (`sudo apt install libfuse2` on Ubuntu/Debian) or `--appimage-extract-and-run`
+  on systems where only FUSE 3 is present.
+
 ## Signing and notarization policy
 
 The repository does not contain signing keys. With no signing secrets configured,
@@ -75,3 +112,11 @@ clean machine and walk the golden path: create a project, import a file, transla
 a segment, create a checkpoint, and export. This repository cannot provide clean
 machines or Apple/Windows signing credentials; those checks remain release-owner
 steps.
+
+Verified on Ubuntu (2026-09-20, `npm run tauri:build` on this repo's toolchain):
+the `.AppImage` launches with a fresh database and runs the golden path end to
+end, the `.deb` installs via `sudo dpkg -i` and the installed binary launches
+and opens existing projects, and the `.rpm` is produced and checksum-covered
+(contents not install-tested — no RPM host was available). Windows and macOS
+artifacts have never been produced or installed; they remain unverified until a
+release run reaches the hosted runners.

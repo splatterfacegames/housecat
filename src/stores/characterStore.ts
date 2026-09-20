@@ -950,14 +950,16 @@ export const useCharacterStore = create<CharacterState>()(
           const selectedCardBeforeImport = get().selectedCardId;
           const shouldSelectImportedCard =
             selectedCardBeforeImport === null || selectedCardBeforeImport === card.id;
-          const selectedImportedCard = selectedCardBeforeImport === card.id;
           const importedRequestGeneration = shouldSelectImportedCard
             ? nextRequestGeneration()
             : get().requestGeneration;
           set((state) => ({
             cards: [...state.cards.filter((c) => c.id !== card.id), card],
             selectedCardId: shouldSelectImportedCard ? card.id : state.selectedCardId,
-            ...(selectedImportedCard
+            // Derived state belongs to the previously visible card; whenever
+            // the import moves the visible selection, reset it before the
+            // asynchronous revision refresh repopulates it.
+            ...(shouldSelectImportedCard
               ? {
                   revisions: [],
                   staleSegments: [],
