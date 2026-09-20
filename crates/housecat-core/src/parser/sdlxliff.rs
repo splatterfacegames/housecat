@@ -198,6 +198,46 @@ mod tests {
         assert_eq!(result.segments[1].source, "Second sentence.");
     }
 
+    const SDLXLIFF_LOCKED_NO_TARGET: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2"
+       xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0">
+  <file source-language="en-US" target-language="de-DE" datatype="x-sdlfilterframework2" original="doc.docx">
+    <body>
+      <trans-unit id="ctx-1" translate="no">
+        <source>Document title</source>
+        <sdl:seg-defs>
+          <sdl:seg id="0" locked="true"/>
+        </sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="tu-1">
+        <source>Body text</source>
+        <target>Körpertext</target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>"#;
+
+    #[test]
+    fn test_parse_sdlxliff_translate_no_without_target() {
+        let parser = SdlXliffParser::new();
+        let result = parser.parse_bytes(SDLXLIFF_LOCKED_NO_TARGET.as_bytes()).unwrap();
+
+        assert_eq!(result.segments.len(), 1);
+        assert_eq!(result.segments[0].source, "Body text");
+        assert_eq!(result.segments[0].target, "Körpertext");
+    }
+
+    #[test]
+    fn test_parse_sdlxliff_with_bom() {
+        let parser = SdlXliffParser::new();
+        let mut bommed = b"\xef\xbb\xbf".to_vec();
+        bommed.extend_from_slice(SDLXLIFF_SAMPLE.as_bytes());
+        let result = parser.parse_bytes(&bommed).unwrap();
+
+        assert!(!result.segments.is_empty());
+        assert_eq!(result.segments[0].source, "Hello World");
+    }
+
     #[test]
     fn export_rejects_unbound_sdl_origin_change() {
         let parser = SdlXliffParser::new();

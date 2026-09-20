@@ -11,7 +11,13 @@ use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
+use super::{
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult,
+    ParserError,
+};
+
+#[path = "resx_preserved.rs"]
+mod preserved;
 
 /// RESX parser for .NET resource files
 pub struct ResxParser;
@@ -35,7 +41,8 @@ impl BilingualParser for ResxParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let mut reader = Reader::from_reader(data);
+        let content = String::from_utf8_lossy(data);
+        let mut reader = Reader::from_str(&content);
         reader.config_mut().trim_text(false);
         
         let mut segments = Vec::new();
@@ -184,11 +191,23 @@ impl BilingualParser for ResxParser {
             source_lang: None,
             target_lang: None,
             format: FileFormat::Resx,
-            metadata,
+            metadata: source_metadata(&content, metadata),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        // An import-time template means the export rewrites translated
+        // <value> text in place and every other byte survives verbatim.
+        if let Some(template) = file
+            .metadata
+            .properties
+            .get(super::SOURCE_TEMPLATE_KEY)
+            .filter(|template| !template.is_empty())
+        {
+            if preserved::is_resx_document(template) {
+                return preserved::write_file(path, file, template);
+            }
+        }
         let output_file = File::create(path)?;
         let mut writer = Writer::new_with_indent(output_file, b' ', 2);
         
@@ -329,5 +348,27 @@ mod tests {
         let ok = &result.segments[1];
         assert_eq!(ok.source, "OK");
         assert_eq!(ok.context.as_deref(), Some("ButtonOK"));
+    }
+
+    #[test]
+    fn test_resx_noop_roundtrip_is_byte_identical() {
+        let parser = ResxParser::new();
+        let parsed = parser.parse_bytes(RESX_SAMPLE.as_bytes()).unwrap();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        parser.write_file(tmp.path(), &parsed).unwrap();
+        assert_eq!(std::fs::read(tmp.path()).unwrap(), RESX_SAMPLE.as_bytes());
+    }
+
+    #[test]
+    fn test_resx_edit_only_replaces_that_value() {
+        let parser = ResxParser::new();
+        let mut parsed = parser.parse_bytes(RESX_SAMPLE.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour le monde".to_string();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        parser.write_file(tmp.path(), &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(tmp.path()).unwrap()).unwrap();
+        assert!(output.contains("<value>Bonjour le monde</value>"));
+        assert!(output.contains("<comment>Greeting message</comment>"));
+        assert!(output.contains("<value>OK</value>"));
     }
 }

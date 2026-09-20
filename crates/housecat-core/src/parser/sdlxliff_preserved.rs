@@ -161,7 +161,7 @@ struct ScannedDocument {
 }
 
 pub(super) fn parse_document(content: &str) -> ParserResult<ParsedFile> {
-    let scanned = scan_document(content)?;
+    let scanned = scan_document(strip_bom(content))?;
     let file_identity = scanned.file_identity()?;
     let mut segments = Vec::with_capacity(scanned.segments.len());
     for bound in scanned.segments {
@@ -221,6 +221,11 @@ pub(super) fn parse_document(content: &str) -> ParserResult<ParsedFile> {
 }
 
 pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> ParserResult<()> {
+    // The XML lexer does not count a UTF-8 BOM in reported byte positions, so
+    // every captured range indexes the BOM-less body. The template keeps its
+    // BOM, and the export puts it back.
+    let bom = template.starts_with('\u{feff}');
+    let template = strip_bom(template);
     let scanned = scan_document(template)?;
     validate_persisted_file_identity(file, &scanned)?;
     validate_file_metadata(file, &scanned)?;
@@ -298,6 +303,12 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
         output.replace_range(start..end, &replacement);
     }
     validate_output(template, &output, &scanned, &expected_targets, no_op)?;
+    if bom {
+        let mut bytes = Vec::with_capacity(output.len() + 3);
+        bytes.extend_from_slice("\u{feff}".as_bytes());
+        bytes.extend_from_slice(output.as_bytes());
+        return publish_atomically(path, &bytes);
+    }
     publish_atomically(path, output.as_bytes())
 }
 
@@ -315,7 +326,7 @@ pub(super) fn restore_file_identity(
                 "SDLXLIFF database projection requires preserved file identity or source template",
             )
         })?;
-    scan_document(template)?.file_identity()
+    scan_document(strip_bom(template))?.file_identity()
 }
 
 impl ScannedDocument {
@@ -382,6 +393,13 @@ fn validate_xml_document(content: &str) -> ParserResult<()> {
         ));
     }
     Ok(())
+}
+
+/// Drop a UTF-8 BOM before position-sensitive scanning: quick-xml skips the
+/// mark without counting it, so byte ranges captured against the stripped
+/// body stay aligned with the string they index.
+fn strip_bom(content: &str) -> &str {
+    content.strip_prefix('\u{feff}').unwrap_or(content)
 }
 
 fn scan_document(content: &str) -> ParserResult<ScannedDocument> {
@@ -712,6 +730,11 @@ fn finalize_unit(
     } else {
         &unit.source
     };
+    // translate="no" units are context, not work: a missing target is normal
+    // for them, and their bytes ride through in the template untouched.
+    if unit.translate_locked && unit.target.is_empty() {
+        return Ok(());
+    }
     if sources.is_empty() || unit.target.is_empty() {
         return Err(invalid(format!(
             "SDLXLIFF unit {} must have source and target content",
@@ -1320,7 +1343,9 @@ fn decode_fragment(raw: &str) -> ParserResult<String> {
             }
             Ok(Event::Text(text)) => {
                 let text = text.unescape().map_err(|error| {
-                    ParserError::Xml(format!("SDLXLIFF text decode error: {error}"))
+                    ParserError::Xml(format!(
+                        "SDLXLIFF text decode error: {error} (raw: {raw:?})"
+                    ))
                 })?;
                 output.push_str(&text);
             }
