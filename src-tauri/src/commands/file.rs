@@ -347,8 +347,8 @@ fn export_template_for_file(
 fn format_needs_source_template(format: &str) -> bool {
     matches!(
         format,
-        "lua" | "srt" | "vtt" | "markdown" | "md" | "yaml" | "yml" | "po" | "pot" | "sdlxliff"
-            | "html" | "htm" | "xhtml" | "xlf" | "xliff" | "resx" | "resw"
+        "lua" | "srt" | "vtt" | "markdown" | "md" | "yaml" | "yml" | "po" | "pot" | "properties"
+            | "sdlxliff" | "html" | "htm" | "xhtml" | "xlf" | "xliff" | "resx" | "resw"
     )
 }
 

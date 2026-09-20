@@ -225,7 +225,10 @@ impl BilingualParser for PoParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let content = String::from_utf8_lossy(data);
+        let raw_content = String::from_utf8_lossy(data);
+        // A leading UTF-8 BOM is file framing, not part of the first
+        // directive; the stored template keeps it so exports reproduce it.
+        let content = raw_content.strip_prefix('\u{feff}').unwrap_or(raw_content.as_ref());
         let mut segments = Vec::new();
         let mut metadata = FileMetadata::default();
 
@@ -511,7 +514,7 @@ impl BilingualParser for PoParser {
             source_lang,
             target_lang,
             format: FileFormat::Po,
-            metadata: source_metadata(&content, metadata),
+            metadata: source_metadata(&raw_content, metadata),
         })
     }
 

@@ -50,9 +50,14 @@ description: How to launch, drive and validate the HouseCat Tauri desktop app en
 
 ## Useful in-app shortcuts
 
-- Shortcuts are handled by a global `keydown` listener, but most (including `Ctrl+Alt+T`) are **ignored
-  while focus is inside a text input/textarea** (e.g. the Target editor). If a shortcut appears dead, click
-  a non-input area (toolbar/sidebar label) first, then press it — do not report it as broken immediately.
+- Shortcuts are handled by a global `keydown` listener, but most (including `Ctrl+Alt+T` and `Ctrl+J`) are
+  **ignored while focus is inside a text input/textarea** (e.g. the Target editor, which auto-focuses when
+  you click a grid row). If a shortcut appears dead, click a non-input area (grid header/toolbar label)
+  first, then press it — do not report it as broken immediately.
+- `Ctrl+Enter` on the target editor confirms the segment AND advances to the **next untranslated**
+  segment — on a mostly-translated import (e.g. a fully-translated `.po` file) the grid can jump far ahead
+  (confirming seg 1 landed on seg 14). The grid scroll position is NOT proof the edit landed; always
+  verify with `sqlite3`: `select idx,target,status from segments where target like '%MARKER%'`.
 - `Ctrl+J` jump to segment, `Ctrl+Alt+T` **Pre-translate project** (applies the attached TM to every
   segment — the fastest way to produce a fully translated export), `Ctrl+Alt+S` statistics,
   `Ctrl+Shift+V` batch QA.
@@ -173,6 +178,24 @@ description: How to launch, drive and validate the HouseCat Tauri desktop app en
   destination is chosen (previously the first click only opened the dialog and wrote nothing). Expect the
   file within ~10-30 s of Save; poll `ls -l --time-style=full-iso <dir>` rather than clicking Export twice,
   and check for an inline red error inside the modal if nothing appears.
+- The file-row hover download icon is small and easy to miss-click (the click just selects the row).
+  **Right-click the file row → `Export`** is the reliable path to the same ExportFileModal.
+- Byte-faithful export checks for text formats: `diff` the export against the source fixture expecting
+  only the edited value line(s) to differ; confirm encoding details with `xxd` (SRT keeps BOM `efbbbf` +
+  CRLF; VTT may legitimately lack a trailing newline; UTF-8 `.properties` keeps literal accents, not
+  `\uXXXX` escapes).
+
+## Segment metadata surfaces (for parser verification)
+
+- `original_id`/`resname` surface as the grid **ID** column and the `ID:` badge in the bottom SourcePanel:
+  `.properties` keys, PO `msgctxt`, and VTT numeric cue ids all land there.
+- PO `#.` translator comments → `segments.notes` (JSON array); a sticky-note icon appears in the row's
+  status cell. The right dock's "Segment notes" tab may fail to switch panels on click (the content stayed
+  on "Matches (0)" even after accurate clicks — check the row icon + sqlite `notes` column instead of
+  fighting the tab strip).
+- In `.properties` parsing, a blank line **clears accumulated comments**, so a license header separated
+  from the first entry by a blank line attaches no notes — verify header survival via the export diff
+  instead of expecting it in the UI.
 
 ## Devin Secrets Needed
 
