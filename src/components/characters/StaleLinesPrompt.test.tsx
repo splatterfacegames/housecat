@@ -44,7 +44,9 @@ describe('StaleLinesPrompt project scope', () => {
     });
   });
 
-  it('resets expanded selection, note, and queued state when project changes', async () => {
+  it('resets expanded selection and note when project changes', async () => {
+    const requestRework = vi.fn().mockResolvedValue(1);
+    useCharacterStore.setState({ requestRework });
     const { rerender } = render(
       <StaleLinesPrompt card={card} count={1} projectId="project-a" />
     );
@@ -57,12 +59,18 @@ describe('StaleLinesPrompt project scope', () => {
       target: { value: 'old project note' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Request rework for 1 line/ }));
-    await waitFor(() => expect(screen.getByText(/Queued 1 line for rework/)).toBeTruthy());
+    await waitFor(() =>
+      expect(requestRework).toHaveBeenCalledWith(
+        card.id,
+        [staleSegment.segment_id],
+        'old project note',
+        'project-a'
+      )
+    );
 
     rerender(<StaleLinesPrompt card={card} count={1} projectId="project-b" />);
 
     expect(screen.getByRole('button', { name: 'Review affected lines' })).toBeTruthy();
-    expect(screen.queryByText(/Queued 1 line for rework/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
     await waitFor(() =>

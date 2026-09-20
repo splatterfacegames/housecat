@@ -69,6 +69,47 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().revisions).toEqual(revisions);
   });
 
+  it('clears leftover derived state when an import becomes the visible card', async () => {
+    // #16: the footer/History read `revisions` for whichever card is shown.
+    // Any residue from a previously viewed card must be gone the moment the
+    // imported card becomes the selection — not only after the refresh lands.
+    const imported = card('imported-fresh');
+    const otherCardRevision: CharacterCardRevision = {
+      ...card('other-card'), card_id: 'other-card', note: 'not this card',
+    };
+    const leftoverStale: StaleSegment = {
+      segment_id: 'leftover', index: 0, source: 's', target: 't',
+      speaker: 'MARA', modified_at: '2026-01-01T00:00:00Z',
+    };
+    vi.spyOn(characterApi, 'import').mockResolvedValue(imported);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([
+      { ...imported, card_id: imported.id, note: null },
+    ]);
+    useCharacterStore.setState({
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      selectedCardId: null,
+      revisions: [otherCardRevision],
+      staleSegments: [leftoverStale],
+      pendingStaleCount: 3,
+      queuedReworkCount: 2,
+    });
+
+    await expect(
+      useCharacterStore.getState().importCard('project', 'card.png')
+    ).resolves.toEqual(imported);
+
+    const state = useCharacterStore.getState();
+    expect(state.selectedCardId).toBe(imported.id);
+    expect(state.revisions).toEqual([
+      { ...imported, card_id: imported.id, note: null },
+    ]);
+    expect(state.revisions.every((revision) => revision.card_id === imported.id)).toBe(true);
+    expect(state.staleSegments).toEqual([]);
+    expect(state.pendingStaleCount).toBeNull();
+    expect(state.queuedReworkCount).toBeNull();
+  });
+
   it('publishes a low-revision restored card after an unrelated speaker mutation', async () => {
     const original = { ...card('restored-after-delete'), revision: 5 };
     const saved = { ...original, revision: 6 };
