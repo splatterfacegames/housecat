@@ -2,6 +2,7 @@
 
 use tauri::State;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::AppState;
 
@@ -159,8 +160,9 @@ fn redact_backend_failure(mut diagnostic: BackendFailureDiagnostic) -> BackendFa
 /// comes back `undefined` on the next launch.
 ///
 /// `serde(default)` keeps rows written by older builds loadable.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(default)]
+#[ts(export)]
 pub struct AppSettings {
     pub theme: String,
     pub language: String,

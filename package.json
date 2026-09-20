@@ -20,7 +20,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
-    "test:release": "node --test scripts/verify-release-version.test.mjs"
+    "test:release": "node --test scripts/verify-release-version.test.mjs",
+    "types:generate": "cargo test --workspace export_bindings",
+    "types:check": "node scripts/check-generated-types.mjs"
   },
   "dependencies": {
     "@jethac/tools-frontend-stack": "github:splatterfacegames/jethaforge#239eb1fb6161640ff4adf39b5d66a2a6f7d20664",

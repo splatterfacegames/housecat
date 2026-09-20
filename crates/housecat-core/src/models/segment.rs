@@ -3,10 +3,12 @@
 use chrono::{DateTime, Utc};
 use super::character::{AttributionSource, PhaseSource};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use uuid::Uuid;
 
 /// A translation segment (source + target pair)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct Segment {
     /// Unique identifier
     pub id: Uuid,
@@ -45,7 +47,11 @@ pub struct Segment {
     /// A revision-checked write presents the value it read; if the stored one
     /// has moved, the write is rejected rather than silently overwriting
     /// somebody else's edit.
+    ///
+    /// serde_json encodes `i64` as a plain JSON number, so the wire type is
+    /// `number` rather than ts-rs's default `bigint` for 64-bit ints.
     #[serde(default)]
+    #[ts(type = "number")]
     pub revision: i64,
     /// Speaker tag exactly as it appeared in the source file — the evidence.
     ///
@@ -175,9 +181,10 @@ fn count_words(text: &str) -> u32 {
 }
 
 /// Segment status
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[derive(Default)]
+#[ts(export)]
 pub enum SegmentStatus {
     /// Not yet translated
     #[default]
@@ -218,7 +225,8 @@ impl SegmentStatus {
 }
 
 /// Information about the TM match applied to a segment
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct MatchInfo {
     /// Match type
     pub match_type: MatchType,
@@ -236,8 +244,9 @@ pub struct MatchInfo {
 }
 
 /// Type of TM match
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum MatchType {
     /// 102% - both preceding and following context match
     #[serde(rename = "context_102", alias = "contextdouble")]
@@ -279,7 +288,8 @@ impl MatchType {
 }
 
 /// Segment note/comment
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct SegmentNote {
     pub id: Uuid,
     pub content: String,
@@ -301,8 +311,9 @@ impl SegmentNote {
 }
 
 /// Type of segment note
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum NoteType {
     /// General comment
     Comment,
@@ -315,7 +326,8 @@ pub enum NoteType {
 }
 
 /// Segment metadata
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct SegmentMetadata {
     /// Original segment ID from source file (e.g., XLIFF trans-unit id)
     pub original_id: Option<String>,
