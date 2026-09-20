@@ -9,8 +9,12 @@ use quick_xml::writer::Writer;
 
 use crate::models::FileFormat;
 use super::{
-    BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult,
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
+    ParserResult,
 };
+
+#[path = "xliff_preserved.rs"]
+mod preserved;
 
 /// XLIFF parser supporting both 1.2 and 2.0
 pub struct XliffParser {
@@ -40,6 +44,9 @@ impl XliffParser {
         let mut in_source = false;
         let mut in_target = false;
         let mut in_note = false;
+        // <alttran> match candidates carry their own source/target text; it is
+        // not the segment's content.
+        let mut in_alttran = false;
         let mut current_text = String::new();
 
         loop {
@@ -95,11 +102,14 @@ impl XliffParser {
                                 properties: std::collections::HashMap::new(),
                             });
                         }
-                        b"source" => {
+                        b"alttran" => {
+                            in_alttran = true;
+                        }
+                        b"source" if !in_alttran => {
                             in_source = true;
                             current_text.clear();
                         }
-                        b"target" => {
+                        b"target" if !in_alttran => {
                             in_target = true;
                             current_text.clear();
                             
@@ -112,7 +122,7 @@ impl XliffParser {
                                 }
                             }
                         }
-                        b"note" => {
+                        b"note" if !in_alttran => {
                             in_note = true;
                             current_text.clear();
                         }
@@ -143,19 +153,22 @@ impl XliffParser {
                                 }
                             }
                         }
-                        b"source" => {
+                        b"alttran" => {
+                            in_alttran = false;
+                        }
+                        b"source" if !in_alttran => {
                             if let Some(ref mut seg) = current_segment {
                                 seg.source = current_text.clone();
                             }
                             in_source = false;
                         }
-                        b"target" => {
+                        b"target" if !in_alttran => {
                             if let Some(ref mut seg) = current_segment {
                                 seg.target = current_text.clone();
                             }
                             in_target = false;
                         }
-                        b"note" => {
+                        b"note" if !in_alttran => {
                             if let Some(ref mut seg) = current_segment {
                                 if !current_text.is_empty() {
                                     seg.notes.push(current_text.clone());
@@ -175,6 +188,11 @@ impl XliffParser {
                 Ok(Event::Text(ref e)) => {
                     if in_source || in_target || in_note {
                         current_text.push_str(&e.unescape().unwrap_or_default());
+                    }
+                }
+                Ok(Event::CData(ref e)) => {
+                    if in_source || in_target || in_note {
+                        current_text.push_str(&String::from_utf8_lossy(e.as_ref()));
                     }
                 }
                 Ok(Event::Empty(ref e)) => {
@@ -222,6 +240,13 @@ impl XliffParser {
         let mut buf = Vec::new();
         let mut current_segment: Option<ParsedSegment> = None;
         let mut current_unit_id: Option<String> = None;
+        let mut current_unit_name: Option<String> = None;
+        // Segments finished inside the current unit; unit-level <notes> are
+        // attached to all of them when the unit closes.
+        let mut pending_segments: Vec<ParsedSegment> = Vec::new();
+        let mut unit_notes: Vec<String> = Vec::new();
+        let mut in_notes = false;
+        let mut in_note = false;
         let mut in_source = false;
         let mut in_target = false;
         let mut current_text = String::new();
@@ -246,17 +271,30 @@ impl XliffParser {
                         b"unit" => {
                             // Store the unit ID for use in child segments
                             for attr in e.attributes().flatten() {
-                                if attr.key.as_ref() == b"id" {
-                                    current_unit_id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                match attr.key.as_ref() {
+                                    b"id" => {
+                                        current_unit_id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    }
+                                    b"name" => {
+                                        current_unit_name = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
                         b"segment" => {
                             // Get segment ID, falling back to unit ID
                             let mut segment_id = current_unit_id.clone();
+                            let mut state = None;
                             for attr in e.attributes().flatten() {
-                                if attr.key.as_ref() == b"id" {
-                                    segment_id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                match attr.key.as_ref() {
+                                    b"id" => {
+                                        segment_id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    }
+                                    b"state" => {
+                                        state = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    }
+                                    _ => {}
                                 }
                             }
 
@@ -265,14 +303,21 @@ impl XliffParser {
                                     id: segment_id,
                                     source: String::new(),
                                     target: String::new(),
-                                    state: None,
+                                    state,
                                     notes: Vec::new(),
-                                    context: None,
+                                    context: current_unit_name.clone(),
                                     max_length: None,
                                     speaker: None,
                                     properties: std::collections::HashMap::new(),
                                 });
                             }
+                        }
+                        b"notes" if current_unit_id.is_some() => {
+                            in_notes = true;
+                        }
+                        b"note" if in_notes => {
+                            in_note = true;
+                            current_text.clear();
                         }
                         b"source" => {
                             in_source = true;
@@ -282,20 +327,53 @@ impl XliffParser {
                             in_target = true;
                             current_text.clear();
                         }
+                        // XLIFF 2.x inline codes stay markup in the segment
+                        // text so placeholders survive the round trip.
+                        b"pc" | b"cp" | b"ph" | b"sc" | b"ec" | b"mrk" | b"sm" | b"em"
+                            if self.preserve_tags && (in_source || in_target) =>
+                        {
+                            current_text.push('<');
+                            current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
+                            for attr in e.attributes().flatten() {
+                                current_text.push(' ');
+                                current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+                                current_text.push_str("=\"");
+                                current_text.push_str(&String::from_utf8_lossy(&attr.value));
+                                current_text.push('"');
+                            }
+                            current_text.push('>');
+                        }
                         _ => {}
                     }
                 }
                 Ok(Event::End(ref e)) => {
                     match e.name().as_ref() {
                         b"unit" => {
-                            current_unit_id = None;
-                        }
-                        b"segment" => {
-                            if let Some(seg) = current_segment.take() {
+                            for mut seg in pending_segments.drain(..) {
+                                seg.notes.extend(unit_notes.iter().cloned());
                                 if !seg.source.is_empty() {
                                     segments.push(seg);
                                 }
                             }
+                            unit_notes.clear();
+                            current_unit_id = None;
+                            current_unit_name = None;
+                            in_notes = false;
+                            in_note = false;
+                        }
+                        b"segment" => {
+                            if let Some(seg) = current_segment.take() {
+                                pending_segments.push(seg);
+                            }
+                        }
+                        b"notes" => {
+                            in_notes = false;
+                        }
+                        b"note" => {
+                            if in_note && !current_text.is_empty() {
+                                unit_notes.push(current_text.clone());
+                            }
+                            in_note = false;
                         }
                         b"source" => {
                             if let Some(ref mut seg) = current_segment {
@@ -309,12 +387,43 @@ impl XliffParser {
                             }
                             in_target = false;
                         }
+                        b"pc" | b"cp" | b"ph" | b"sc" | b"ec" | b"mrk" | b"sm" | b"em"
+                            if self.preserve_tags && (in_source || in_target) =>
+                        {
+                            current_text.push_str("</");
+                            current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
+                            current_text.push('>');
+                        }
                         _ => {}
                     }
                 }
                 Ok(Event::Text(ref e)) => {
-                    if in_source || in_target {
+                    if in_source || in_target || in_note {
                         current_text.push_str(&e.unescape().unwrap_or_default());
+                    }
+                }
+                Ok(Event::CData(ref e)) => {
+                    if in_source || in_target || in_note {
+                        current_text.push_str(&String::from_utf8_lossy(e.as_ref()));
+                    }
+                }
+                Ok(Event::Empty(ref e)) => {
+                    if self.preserve_tags && (in_source || in_target) {
+                        match e.name().as_ref() {
+                            b"pc" | b"cp" | b"ph" | b"sc" | b"ec" | b"mrk" | b"sm" | b"em" => {
+                                current_text.push('<');
+                                current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
+                                for attr in e.attributes().flatten() {
+                                    current_text.push(' ');
+                                    current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+                                    current_text.push_str("=\"");
+                                    current_text.push_str(&String::from_utf8_lossy(&attr.value));
+                                    current_text.push('"');
+                                }
+                                current_text.push_str("/>");
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Ok(Event::Eof) => break,
@@ -348,14 +457,28 @@ impl BilingualParser for XliffParser {
         // Detect XLIFF version
         let is_xliff_2 = content.contains("urn:oasis:names:tc:xliff:document:2");
         
-        if is_xliff_2 {
+        let mut parsed = if is_xliff_2 {
             self.parse_xliff_2_0(&mut reader)
         } else {
             self.parse_xliff_1_2(&mut reader)
-        }
+        }?;
+        parsed.metadata = source_metadata(&content, parsed.metadata);
+        Ok(parsed)
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        // An import-time template means the export rewrites target text in
+        // place and every other byte of the client's file survives verbatim.
+        if let Some(template) = file
+            .metadata
+            .properties
+            .get(super::SOURCE_TEMPLATE_KEY)
+            .filter(|template| !template.is_empty())
+        {
+            if preserved::is_xliff_document(template) {
+                return preserved::write_file(path, file, template);
+            }
+        }
         let mut output = File::create(path)?;
         let mut writer = Writer::new_with_indent(&mut output, b' ', 2);
 
@@ -474,5 +597,59 @@ mod tests {
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].source, "Hello World");
         assert_eq!(result.segments[0].target, "こんにちは世界");
+    }
+
+    const XLIFF_20_SAMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ja">
+  <file id="f1">
+    <unit id="u1" name="greeting">
+      <notes><note>Shown on the home screen</note></notes>
+      <segment>
+        <source>Hello <pc id="1">World</pc></source>
+      </segment>
+    </unit>
+  </file>
+</xliff>"#;
+
+    #[test]
+    fn test_xliff_12_noop_roundtrip_is_byte_identical() {
+        let parser = XliffParser::new();
+        let parsed = parser.parse_bytes(XLIFF_12_SAMPLE.as_bytes()).unwrap();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        parser.write_file(tmp.path(), &parsed).unwrap();
+        assert_eq!(std::fs::read(tmp.path()).unwrap(), XLIFF_12_SAMPLE.as_bytes());
+    }
+
+    #[test]
+    fn test_xliff_12_edit_only_replaces_target_inner() {
+        let parser = XliffParser::new();
+        let mut parsed = parser.parse_bytes(XLIFF_12_SAMPLE.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour".to_string();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        parser.write_file(tmp.path(), &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(tmp.path()).unwrap()).unwrap();
+        assert!(output.contains("<source>Hello World</source>\n        <target>Bonjour</target>"));
+        assert!(output.contains("<trans-unit id=\"1\">"));
+    }
+
+    #[test]
+    fn test_xliff_20_noop_roundtrip_is_byte_identical() {
+        let parser = XliffParser::new();
+        let parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        parser.write_file(tmp.path(), &parsed).unwrap();
+        assert_eq!(std::fs::read(tmp.path()).unwrap(), XLIFF_20_SAMPLE.as_bytes());
+    }
+
+    #[test]
+    fn test_xliff_20_edit_inserts_missing_target() {
+        let parser = XliffParser::new();
+        let mut parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour Monde".to_string();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        parser.write_file(tmp.path(), &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(tmp.path()).unwrap()).unwrap();
+        assert!(output.contains("<target>Bonjour Monde</target>"));
+        assert!(output.contains("<notes><note>Shown on the home screen</note></notes>"));
     }
 }

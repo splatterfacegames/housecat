@@ -411,7 +411,6 @@ impl TermbaseParser for TbxParser {
                             if let Some(entry) = current_entry.take() {
                                 if entry.lang_sets.len() >= 2
                                     && entry.lang_sets[0].terms().next().is_some()
-                                    && entry.lang_sets[1].terms().next().is_some()
                                 {
                                     let src = entry.lang_sets[0].lang.clone();
                                     let tgt = entry.lang_sets[1].lang.clone();
@@ -534,7 +533,8 @@ impl TempEntry {
     ///
     /// `source_lang`/`target_lang` are the langSet languages of this entry —
     /// the caller only invokes this for entries with at least two langSets
-    /// that each hold a non-empty term.
+    /// where the source holds a non-empty term. A target langSet with no
+    /// usable term still folds — the entry is untranslated, not absent.
     fn into_parsed(self, source_lang: &str, target_lang: &str) -> ParsedTermEntry {
         let source_set = &self.lang_sets[0];
         let target_set = &self.lang_sets[1];
@@ -568,7 +568,12 @@ impl TempEntry {
                 target_synonyms.push(tig.term.clone());
             }
         }
-        let target_term = target_term.unwrap_or_else(|| target_terms[0].term.clone());
+        // Every target tig disallowed keeps the first in the slot so the
+        // entry keeps a displayable target; no usable tig at all leaves the
+        // entry pending a translation rather than dropping it.
+        let target_term = target_term
+            .or_else(|| target_terms.first().map(|tig| tig.term.clone()))
+            .unwrap_or_default();
 
         let definition = self.definition_for(source_lang);
         let target_definition = self.definition_for(target_lang);
