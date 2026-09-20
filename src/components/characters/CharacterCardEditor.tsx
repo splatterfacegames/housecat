@@ -476,6 +476,45 @@ export function CharacterCardEditor({ card, projectId }: Props) {
         />
       </Field>
 
+      {draft.character_book?.entries?.length ? (
+        <Field
+          label={`Lorebook (${draft.character_book.entries.length})`}
+          hint="Read-only here — the entries travel with the card through save and SillyTavern export unchanged"
+        >
+          <div
+            style={{
+              border: '1px solid var(--hc-border)',
+              borderRadius: '4px',
+              backgroundColor: 'var(--hc-bg-input)',
+              padding: '2px 10px',
+            }}
+          >
+            {draft.character_book.entries.map((entry, index) => (
+              <details key={index} style={{ padding: '6px 0' }}>
+                <summary
+                  title={`Insertion order: ${entry.insertion_order}`}
+                  style={{ cursor: 'pointer', fontSize: '13px', color: 'var(--hc-text)' }}
+                >
+                  {entry.keys.join(', ') || `Entry ${index + 1}`}
+                  {entry.enabled ? '' : ' (disabled)'}
+                </summary>
+                <div
+                  style={{
+                    padding: '6px 0 2px',
+                    fontSize: '13px',
+                    lineHeight: 1.6,
+                    whiteSpace: 'pre-wrap',
+                    color: 'var(--hc-text)',
+                  }}
+                >
+                  {entry.content}
+                </div>
+              </details>
+            ))}
+          </div>
+        </Field>
+      ) : null}
+
       <Field label="Revision note" hint="Optional; stored with the revision snapshot">
         <input
           type="text"

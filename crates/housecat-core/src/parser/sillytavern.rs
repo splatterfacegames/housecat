@@ -135,6 +135,10 @@ pub fn extract_card_from_png(bytes: &[u8]) -> CardResult<CharacterCardData> {
 /// Write a card into a PNG, replacing any card the image already carries.
 ///
 /// Both `chara` and `ccv3` are written so V2-only and V3-aware readers agree.
+/// Every other chunk — image data, unrelated `tEXt`, any ancillary metadata —
+/// is copied through verbatim: only the card keywords are swapped out. That
+/// keeps a card PNG round-tripping through SillyTavern byte-faithful to the
+/// user's original file apart from the card itself.
 pub fn embed_card_in_png(png: &[u8], data: &CharacterCardData) -> CardResult<Vec<u8>> {
     let v2 = base64::engine::general_purpose::STANDARD
         .encode(to_card_json(data, CardSpec::V2)?.as_bytes());
@@ -434,6 +438,39 @@ mod tests {
             .filter(|c| c.as_ref().unwrap().chunk_type == *b"tEXt")
             .count();
         assert_eq!(text_chunks, 2);
+    }
+
+    #[test]
+    fn non_card_chunks_survive_re_embedding() {
+        // A card PNG from another tool often carries extra metadata alongside
+        // the card. Re-exporting must swap the card but keep the rest intact.
+        let mut png = PNG_SIGNATURE.to_vec();
+        let ihdr = [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0];
+        write_chunk(&mut png, b"IHDR", &ihdr);
+        write_text_chunk(&mut png, "Comment", "painted in a hurry");
+        write_chunk(&mut png, b"vpAg", &[1]);
+        write_text_chunk(&mut png, CHARA_KEYWORD, "b3JpbmFz");
+        write_chunk(&mut png, b"IEND", &[]);
+
+        let embedded = embed_card_in_png(&png, &sample_card()).unwrap();
+
+        assert_eq!(
+            read_text_chunk(&embedded, &["Comment"]).unwrap(),
+            "painted in a hurry"
+        );
+        assert!(PngChunks::new(&embedded)
+            .unwrap()
+            .any(|c| c.as_ref().unwrap().chunk_type == *b"vpAg"));
+
+        let card_chunks = PngChunks::new(&embedded)
+            .unwrap()
+            .filter(|c| {
+                let c = c.as_ref().unwrap();
+                c.chunk_type == *b"tEXt" && chunk_keyword(c.data).is_some_and(is_card_keyword)
+            })
+            .count();
+        assert_eq!(card_chunks, 2);
+        assert_eq!(extract_card_from_png(&embedded).unwrap().name, "Ines");
     }
 
     #[test]
