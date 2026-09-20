@@ -126,6 +126,10 @@ description: How to launch, drive and validate the HouseCat Tauri desktop app en
   either way.
 - The file row's Export icon only appears on hover at the row's **right edge** (≈x 150 in a 160px-wide
   sidebar) — clicking the filename/row body just selects the file.
+- Typing into the Target editor then immediately clicking Confirm can race: trailing characters
+  (e.g. `]`) may land in the NEXT segment's editor after auto-advance. Wait ~1-2 s after typing (the
+  debounced save flushes — watch the "unsaved" label clear) before Confirming, and verify with SQLite
+  (`select idx,target,status from segments`) rather than trusting the grid.
 - Since 487d419 the commit button is enabled whenever changes exist and reads **`Commit All`** at 0 selected
   (it stages every listed change). At 487d419 the confirm modal wrongly read "0 segments will be committed"
   in that state; since 3a8692c it reports the real count (`491 segments will be committed`), so zoom the
