@@ -42,6 +42,11 @@ description: How to launch, drive and validate the HouseCat Tauri desktop app en
 - Typing the path then pressing **Return** in the GTK Name field is more reliable than clicking Save.
   The export write can take ~10-30 s after the dialog closes: poll `ls -la <dir>` a few times before
   concluding the export silently no-opped.
+- **Folder chooser (New Project → Browse)**: `Ctrl+L` + typing the path + Enter only navigates INTO the
+  folder; the Open button can stay unresponsive. Reliable path: click a sidebar shortcut (Home), click the
+  target folder row once to select it, then click Open — or Enter/Alt+O.
+- `housecat --version` / `--help` launches the full GUI — there is no CLI flag handling; check
+  `wmctrl -l` after any CLI-looking invocation and kill the window if it was unintended.
 
 ## Useful in-app shortcuts
 
@@ -111,6 +116,16 @@ description: How to launch, drive and validate the HouseCat Tauri desktop app en
   3d4f768; fixed in ae36684 — errors are cleared on commit). Check `git -C <project> log --oneline` before
   believing any banner. Also verify the stored commit message is the **full** multi-word string (it was
   truncated to the first word at 3d4f768).
+- **Commit modal could wedge on "Committing..."** (seen in the 0.1.0 release bundle; fixed by
+  `devin/issue-5-release-bundle`, which resets the dialog before `notifyGitChanged()`): the commit landed
+  in git but `handleCommit`'s ownership check returned early — `notifyGitChanged()` fired the onGitChanged
+  subscriber, whose `loadChanges()` bumped `requestTokenRef`, so the commit's own requestToken looked stale
+  and `isCommitting` never reset. On builds predating the fix, Escape/backdrop/Cancel are all dead and only
+  kill+relaunch recovers (data survives). Alternative commit path: **File → Create checkpoint...**
+  (`CheckpointDialog`) — stages all and commits, shows the short hash, closes cleanly. Verify `git log`
+  either way.
+- The file row's Export icon only appears on hover at the row's **right edge** (≈x 150 in a 160px-wide
+  sidebar) — clicking the filename/row body just selects the file.
 - Since 487d419 the commit button is enabled whenever changes exist and reads **`Commit All`** at 0 selected
   (it stages every listed change). At 487d419 the confirm modal wrongly read "0 segments will be committed"
   in that state; since 3a8692c it reports the real count (`491 segments will be committed`), so zoom the
