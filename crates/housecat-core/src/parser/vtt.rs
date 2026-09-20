@@ -143,6 +143,9 @@ impl BilingualParser for VttParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let raw_content = String::from_utf8_lossy(data);
         let content = raw_content.replace("\r\n", "\n");
+        // A leading UTF-8 BOM precedes the WEBVTT signature; the stored
+        // template keeps it so exports reproduce it.
+        let content = content.strip_prefix('\u{feff}').unwrap_or(content.as_str());
         let mut segments = Vec::new();
 
         // Verify WEBVTT header
@@ -509,7 +512,13 @@ fn line_ranges<'a>(text: &'a str) -> Vec<LineRange<'a>> {
     let mut result = Vec::new();
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        let ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+        let ending = if line.ends_with("\r\n") {
+            "\r\n"
+        } else if line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
         let content_end = start + line.len() - ending.len();
         result.push(LineRange {
             start,

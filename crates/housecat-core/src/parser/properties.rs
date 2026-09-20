@@ -8,10 +8,17 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::{
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
+    ParserResult, SOURCE_TEMPLATE_KEY,
+};
 
 /// Java Properties parser
 pub struct PropertiesParser;
+
+/// File-level metadata key recording how the source bytes were decoded, so a
+/// template export can re-encode to the same byte representation.
+const SOURCE_ENCODING_KEY: &str = "source_encoding";
 
 impl PropertiesParser {
     pub fn new() -> Self {
@@ -150,20 +157,22 @@ impl BilingualParser for PropertiesParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         // Properties files can be in various encodings
         // Try UTF-8 first, fall back to ISO-8859-1
-        let content = match String::from_utf8(data.to_vec()) {
-            Ok(s) => s,
+        let (content, latin1) = match String::from_utf8(data.to_vec()) {
+            Ok(s) => (s, false),
             Err(_) => {
                 // ISO-8859-1 decoding (bytes 0-255 map directly to Unicode)
-                data.iter().map(|&b| b as char).collect()
+                (data.iter().map(|&b| b as char).collect(), true)
             }
         };
-        
+
+        // A leading BOM is byte-order framing, not part of the first key.
+        let view = content.strip_prefix('\u{feff}').unwrap_or(&content);
         let mut segments = Vec::new();
         let mut comments: Vec<String> = Vec::new();
         let mut continuation = String::new();
         let mut in_continuation = false;
-        
-        for line in content.lines() {
+
+        for line in view.lines() {
             // Handle line continuation
             if in_continuation {
                 let trimmed = line.trim_start();
@@ -266,16 +275,77 @@ impl BilingualParser for PropertiesParser {
             continuation.clear();
         }
 
+        let mut metadata = FileMetadata::default();
+        if latin1 {
+            metadata
+                .properties
+                .insert(SOURCE_ENCODING_KEY.to_string(), "latin1".to_string());
+        }
+
         Ok(ParsedFile {
             segments,
             source_lang: None,
             target_lang: None,
             format: FileFormat::Properties,
-            metadata: FileMetadata::default(),
+            // The template is the decoded source text; on export a latin1
+            // file is re-encoded through the same byte mapping.
+            metadata: source_metadata(&content, metadata),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        // Template path: splice edited values into the imported document so
+        // comments, blank lines, separators and untranslated entries survive
+        // byte-for-byte.
+        if let Some(template) = file.metadata.properties.get(SOURCE_TEMPLATE_KEY) {
+            let spans = value_spans(template);
+            if spans.len() != file.segments.len() {
+                return Err(ParserError::InvalidFormat(
+                    "properties template entry structure does not match imported segments"
+                        .to_string(),
+                ));
+            }
+            let latin1 = file
+                .metadata
+                .properties
+                .get(SOURCE_ENCODING_KEY)
+                .map(String::as_str)
+                == Some("latin1");
+            let mut output = template.clone();
+            for (segment, (start, end)) in file.segments.iter().zip(spans.iter()).rev() {
+                let value = if segment.target.is_empty() {
+                    &segment.source
+                } else {
+                    &segment.target
+                };
+                if value == &segment.source {
+                    continue;
+                }
+                // Latin-1 sources cannot hold arbitrary code points, so
+                // translations escape to \uXXXX. UTF-8 sources keep literal
+                // text, matching how the file itself is encoded.
+                let encoded = Self::encode_value(value, latin1);
+                output.replace_range(*start..*end, &encoded);
+            }
+            if latin1 {
+                // Template chars came from a Latin-1 decode (<= 0xFF) and
+                // replaced values are escaped ASCII, so this is lossless.
+                let mut bytes = Vec::with_capacity(output.len());
+                for c in output.chars() {
+                    bytes.push(u8::try_from(c as u32).map_err(|_| {
+                        ParserError::Encoding(
+                            "properties value cannot be represented in the source encoding"
+                                .to_string(),
+                        )
+                    })?);
+                }
+                std::fs::write(path, bytes)?;
+            } else {
+                std::fs::write(path, output)?;
+            }
+            return Ok(());
+        }
+
         let output_file = File::create(path)?;
         let mut writer = BufWriter::new(output_file);
         
@@ -313,6 +383,114 @@ impl BilingualParser for PropertiesParser {
     fn extensions(&self) -> &[&str] {
         &["properties"]
     }
+}
+
+/// Locate every entry's value byte span in the stored template.
+///
+/// Walks the file with exactly the same logical-line assembly as
+/// [`PropertiesParser::parse_bytes`] — continuation joins, comment and blank
+/// line skipping, and the escape-aware key/separator split — so the i-th
+/// returned span belongs to the i-th parsed segment. Everything outside
+/// these spans (comments, separators, line endings) stays verbatim on export.
+fn value_spans(template: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    // Same BOM handling as parse: framing, not content.
+    let view = template.strip_prefix('\u{feff}').unwrap_or(template);
+
+    // Slices of `view` forming the current logical line, in file order.
+    let mut pieces: Vec<&str> = Vec::new();
+    let mut in_continuation = false;
+
+    for raw in view.split_inclusive('\n') {
+        let line = raw
+            .strip_suffix('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .unwrap_or(raw);
+
+        if in_continuation {
+            let trimmed = line.trim_start();
+            if line.ends_with('\\') && !line.ends_with("\\\\") {
+                pieces.push(&trimmed[..trimmed.len() - 1]);
+                continue;
+            }
+            pieces.push(trimmed);
+            in_continuation = false;
+        } else {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            if trimmed.ends_with('\\') && !trimmed.ends_with("\\\\") {
+                pieces.push(&trimmed[..trimmed.len() - 1]);
+                in_continuation = true;
+                continue;
+            }
+            pieces.push(trimmed);
+        }
+
+        // Same escape-aware key scan and separator skip as the parser,
+        // over the joined logical line.
+        let joined = pieces.concat();
+        let bytes = joined.as_bytes();
+        let mut i = 0usize;
+        let mut escaped = false;
+        let mut key_len = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if escaped {
+                escaped = false;
+                key_len += 1;
+            } else {
+                match b {
+                    b'\\' => escaped = true,
+                    b'=' | b':' | b' ' | b'\t' => break,
+                    _ => key_len += 1,
+                }
+            }
+            i += 1;
+        }
+        while i < bytes.len() {
+            match bytes[i] {
+                b'=' | b':' => {
+                    i += 1;
+                    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                        i += 1;
+                    }
+                    break;
+                }
+                b' ' | b'\t' => i += 1,
+                _ => break,
+            }
+        }
+
+        if key_len > 0 {
+            // Map the value's start within the joined string back to a byte
+            // offset in `template` (pieces are sub-slices of `view`, which is
+            // itself a sub-slice of `template`, so pointer diffs land on
+            // template offsets including any BOM prefix). An empty value
+            // (i == joined length) maps to the end of the last piece.
+            let end = pieces
+                .last()
+                .map(|piece| {
+                    piece.as_ptr() as usize - template.as_ptr() as usize + piece.len()
+                })
+                .unwrap_or(0);
+            let mut base = 0usize;
+            let mut start = end;
+            for piece in &pieces {
+                if i < base + piece.len() {
+                    start =
+                        piece.as_ptr() as usize - template.as_ptr() as usize + (i - base);
+                    break;
+                }
+                base += piece.len();
+            }
+            spans.push((start, end.max(start)));
+        }
+        pieces.clear();
+    }
+
+    spans
 }
 
 #[cfg(test)]
