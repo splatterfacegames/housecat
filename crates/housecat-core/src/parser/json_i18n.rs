@@ -1,4 +1,10 @@
 //! JSON i18n parser (various formats)
+//!
+//! Parsing and writing go through [`JsonPreservedDocument`]: segment identity
+//! is the RFC 6901 pointer of the addressed string token, and export patches
+//! translated value spans inside the immutable original bytes. Everything not
+//! translated — formatting, key order, escaping, non-translatable scalars,
+//! arrays, and Chrome-extension metadata — comes back byte-identical.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -9,7 +15,13 @@ use std::path::Path;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::json_preserved::{
+    JsonPreservedDocument, JsonPreservedError, JsonPreservedLimits, JsonStringEdit,
+};
+use super::{
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
+    ParserResult, SOURCE_TEMPLATE_KEY,
+};
 use crate::models::FileFormat;
 
 /// JSON i18n parser supporting multiple formats
@@ -122,6 +134,49 @@ fn reject_duplicate_decoded_keys(content: &str) -> Result<(), serde_json::Error>
     deserializer.end()
 }
 
+fn map_preserved_error(error: JsonPreservedError) -> ParserError {
+    match error {
+        JsonPreservedError::Utf8(e) => {
+            ParserError::Encoding(format!("invalid_utf8: {e}"))
+        }
+        JsonPreservedError::DuplicateKey { pointer } => {
+            ParserError::InvalidFormat(format!("duplicate_decoded_key at {pointer}"))
+        }
+        other => ParserError::InvalidFormat(other.to_string()),
+    }
+}
+
+/// A JSON Pointer's parent pointer: `/a/b` → `/a`, `/a` → `""`.
+fn parent_pointer(pointer: &str) -> Option<&str> {
+    pointer.rfind('/').map(|i| &pointer[..i])
+}
+
+/// Whether a string unit is translatable content rather than opaque data.
+///
+/// String values are editable when every ancestor between the unit and the
+/// root is a plain object. Inside a Chrome-extension message object (any
+/// object with a `message` member) only `message` itself is text — the
+/// `description`, `placeholders` and friends are metadata. Array elements are
+/// never segmented: an array is structural data, not a localization unit.
+fn is_editable_unit(doc: &JsonPreservedDocument, pointer: &str) -> bool {
+    let mut current = pointer;
+    while let Some(parent) = parent_pointer(current) {
+        if parent.is_empty() {
+            // Root members are always editable — a plain key-value file may
+            // legitimately have a top-level "message" key.
+            return true;
+        }
+        if !doc.is_object(parent) {
+            return false;
+        }
+        if doc.is_chrome_object(parent) {
+            return current == format!("{parent}/message");
+        }
+        current = parent;
+    }
+    true
+}
+
 impl JsonI18nParser {
     pub fn new() -> Self {
         Self {
@@ -133,46 +188,49 @@ impl JsonI18nParser {
         Self { format }
     }
 
-    fn flatten_json(value: &Value, prefix: &str) -> Vec<(String, String)> {
-        let mut result = Vec::new();
-
-        match value {
-            Value::Object(map) => {
-                for (key, val) in map {
-                    let new_key = if prefix.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{prefix}.{key}")
-                    };
-
-                    match val {
-                        Value::String(s) => {
-                            result.push((new_key, s.clone()));
-                        }
-                        Value::Object(inner) => {
-                            // Check for Chrome extension format
-                            if inner.contains_key("message") {
-                                if let Some(Value::String(msg)) = inner.get("message") {
-                                    result.push((new_key, msg.clone()));
-                                }
-                            } else {
-                                result.extend(Self::flatten_json(val, &new_key));
-                            }
-                        }
-                        _ => {
-                            // Convert other types to string
-                            result.push((new_key, val.to_string()));
-                        }
-                    }
-                }
+    /// Rebuild a JSON document for segments with no preserved template —
+    /// i.e. content authored inside the app rather than imported from a file.
+    /// Pointer ids (`/a/b`) decode as RFC 6901; legacy dotted ids (`a.b`) are
+    /// still honoured for database rows that predate the preserved parser.
+    fn rebuild(file: &ParsedFile) -> ParserResult<Value> {
+        let mut root = Value::Object(Map::new());
+        for segment in &file.segments {
+            let key = segment
+                .id
+                .clone()
+                .or_else(|| segment.context.clone())
+                .unwrap_or_default();
+            let text = if segment.target.is_empty() {
+                segment.source.clone()
+            } else {
+                segment.target.clone()
+            };
+            if let Some(pointer) = key.strip_prefix('/') {
+                let parts: Vec<String> = pointer
+                    .split('/')
+                    .map(|c| c.replace("~1", "/").replace("~0", "~"))
+                    .collect();
+                Self::insert_pointer_parts(&mut root, &parts, text);
+            } else {
+                let parts: Vec<&str> = key.split('.').collect();
+                Self::insert_nested(&mut root, &parts, text);
             }
-            Value::String(s) => {
-                result.push((prefix.to_string(), s.clone()));
-            }
-            _ => {}
         }
+        Ok(root)
+    }
 
-        result
+    fn insert_pointer_parts(root: &mut Value, parts: &[String], value: String) {
+        let mut current = root;
+        for (i, part) in parts.iter().enumerate() {
+            let Value::Object(map) = current else { return };
+            if i == parts.len() - 1 {
+                map.insert(part.clone(), Value::String(value));
+                return;
+            }
+            current = map
+                .entry(part.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+        }
     }
 }
 
@@ -190,29 +248,32 @@ impl BilingualParser for JsonI18nParser {
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = std::str::from_utf8(data)
-            .map_err(|error| super::ParserError::Encoding(format!("invalid_utf8: {error}")))?;
+            .map_err(|error| ParserError::Encoding(format!("invalid_utf8: {error}")))?;
+        // The maintained deserializer keeps the strict error contract:
+        // duplicate decoded keys and runaway nesting surface as Json errors.
         reject_duplicate_decoded_keys(content)?;
-        let value: Value = serde_json::from_str(content)?;
-        // The current segment identity and writer only represent object roots.
-        // Reject other roots rather than exporting an empty/restructured object.
-        // Root support must be added with the preserved-document writer.
-        if !value.is_object() {
-            return Err(super::ParserError::Unsupported(
+        let doc = JsonPreservedDocument::parse(data, JsonPreservedLimits::default())
+            .map_err(map_preserved_error)?;
+        // Segment identity is pointer-bound and the writer patches value
+        // tokens in place, but only an object root maps onto that contract —
+        // reject other roots rather than restructuring them on export.
+        if !doc.is_object("") {
+            return Err(ParserError::Unsupported(
                 "unsupported_root_json_shape: expected an object root".to_owned(),
             ));
         }
 
-        let pairs = Self::flatten_json(&value, "");
-
-        let segments: Vec<ParsedSegment> = pairs
-            .into_iter()
-            .map(|(key, text)| ParsedSegment {
-                id: Some(key.clone()),
-                source: text,
+        let segments: Vec<ParsedSegment> = doc
+            .string_units()
+            .iter()
+            .filter(|unit| is_editable_unit(&doc, &unit.pointer))
+            .map(|unit| ParsedSegment {
+                id: Some(unit.pointer.clone()),
+                source: unit.source.clone(),
                 target: String::new(),
                 state: None,
                 notes: Vec::new(),
-                context: Some(key),
+                context: Some(unit.pointer.clone()),
                 max_length: None,
                 speaker: None,
                 properties: std::collections::HashMap::new(),
@@ -224,29 +285,40 @@ impl BilingualParser for JsonI18nParser {
             source_lang: None,
             target_lang: None,
             format: FileFormat::Json,
-            metadata: FileMetadata::default(),
+            metadata: source_metadata(content, FileMetadata::default()),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
-        let mut root = Value::Object(Map::new());
-
-        for segment in &file.segments {
-            let key = segment
-                .id
-                .clone()
-                .unwrap_or_else(|| segment.context.clone().unwrap_or_default());
-            let text = if segment.target.is_empty() {
-                segment.source.clone()
-            } else {
-                segment.target.clone()
-            };
-
-            // Handle nested keys using JSON pointer-style insertion
-            let parts: Vec<&str> = key.split('.').collect();
-            Self::insert_nested(&mut root, &parts, text);
+        if let Some(template) = file.metadata.properties.get(SOURCE_TEMPLATE_KEY) {
+            // The imported document is re-validated, then only the translated
+            // string tokens are patched — every other byte ships verbatim.
+            let doc =
+                JsonPreservedDocument::parse(template.as_bytes(), JsonPreservedLimits::default())
+                    .map_err(map_preserved_error)?;
+            let edits: Vec<JsonStringEdit> = file
+                .segments
+                .iter()
+                .filter(|segment| !segment.target.is_empty())
+                .map(|segment| JsonStringEdit {
+                    document_sha256: doc.sha256().to_owned(),
+                    pointer: segment
+                        .id
+                        .clone()
+                        .or_else(|| segment.context.clone())
+                        .unwrap_or_default(),
+                    expected_source: segment.source.clone(),
+                    replacement: segment.target.clone(),
+                })
+                .collect();
+            let bytes = doc.patched_bytes(&edits).map_err(map_preserved_error)?;
+            let mut output = File::create(path)?;
+            output.write_all(&bytes)?;
+            return Ok(());
         }
 
+        // No template: the content never came from a file, so rebuild it.
+        let root = Self::rebuild(file)?;
         let json = serde_json::to_string_pretty(&root)?;
         let mut output = File::create(path)?;
         output.write_all(json.as_bytes())?;
@@ -410,10 +482,11 @@ mod tests {
         let result = parser.parse_bytes(json.as_bytes()).unwrap();
 
         assert_eq!(result.segments.len(), 2);
+        // Segment identity is the string token's RFC 6901 pointer
         assert!(result
             .segments
             .iter()
-            .any(|s| s.id.as_deref() == Some("messages.hello")));
+            .any(|s| s.id.as_deref() == Some("/messages/hello")));
     }
 
     #[test]
@@ -424,5 +497,80 @@ mod tests {
 
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].source, "Hello World");
+    }
+
+    #[test]
+    fn noop_export_is_byte_identical() {
+        let input = concat!(
+            "{\r\n  \"title\" : \"Hi\\u00e9\" , \"num\": 1.2300e+10,\r\n",
+            "  \"arr\": [ \"x\", \"y\" ],\r\n",
+            "  \"app\": { \"message\": \"Hello\", \"description\": \"meta\" }\r\n}",
+        );
+        let parser = JsonI18nParser::new();
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.json");
+        parser.write_file(&path, &parsed).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), input.as_bytes());
+    }
+
+    #[test]
+    fn edit_patches_only_the_addressed_token() {
+        let input = r#"{"a": {"b": "one"}, "c": "two"}"#;
+        let parser = JsonI18nParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+        parsed.segments.iter_mut().find(|s| s.id.as_deref() == Some("/a/b")).unwrap().target =
+            "un \"quoted\"".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.json");
+        parser.write_file(&path, &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(output, r#"{"a": {"b": "un \"quoted\""}, "c": "two"}"#);
+    }
+
+    #[test]
+    fn chrome_metadata_and_arrays_and_scalars_are_opaque() {
+        let input = r#"{
+            "app": {
+                "message": "Hello",
+                "description": "shown on hover",
+                "placeholders": {"name": {"content": "$1", "example": "Ada"}}
+            },
+            "tags": ["a", "b"],
+            "count": 5,
+            "enabled": true,
+            "plain": "text"
+        }"#;
+        let parser = JsonI18nParser::new();
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let ids: Vec<&str> = parsed
+            .segments
+            .iter()
+            .map(|s| s.id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, ["/app/message", "/plain"]);
+    }
+
+    #[test]
+    fn escaped_pointer_keys_round_trip() {
+        // Keys containing '.', '/' and '~' cannot survive a dotted-path id
+        let input = r#"{"a.b": "dot", "x/y": "slash", "t~k": "tilde"}"#;
+        let parser = JsonI18nParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let ids: Vec<&str> = parsed
+            .segments
+            .iter()
+            .map(|s| s.id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, ["/a.b", "/x~1y", "/t~0k"]);
+
+        parsed.segments[1].target = "oblique".to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.json");
+        parser.write_file(&path, &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(output, r#"{"a.b": "dot", "x/y": "oblique", "t~k": "tilde"}"#);
     }
 }

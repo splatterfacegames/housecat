@@ -324,8 +324,39 @@ impl FileFormat {
                     }
                 }
             }
+            // Unconventionally-named files (aegis-strings.xml, foo.xml): sniff
+            // the root element — a <resources> root is Android resources.
+            if let Ok(data) = std::fs::read(path) {
+                let head = String::from_utf8_lossy(&data[..data.len().min(8192)]);
+                let mut rest = head.trim_start_matches('\u{feff}');
+                loop {
+                    rest = rest.trim_start();
+                    if let Some(after) = rest.strip_prefix("<?xml") {
+                        match after.find("?>") {
+                            Some(end) => rest = &after[end + 2..],
+                            None => break,
+                        }
+                    } else if let Some(after) = rest.strip_prefix("<!--") {
+                        match after.find("-->") {
+                            Some(end) => rest = &after[end + 3..],
+                            None => break,
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if rest.starts_with("<resources")
+                    && rest["<resources".len()..]
+                        .chars()
+                        .next()
+                        .map(|c| c.is_whitespace() || c == '>' || c == '/')
+                        .unwrap_or(false)
+                {
+                    return Self::AndroidXml;
+                }
+            }
         }
-        
+
         Self::from_extension(ext)
     }
 

@@ -9,7 +9,7 @@ use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
 use crate::parser::{
-    detect_format, AndroidXmlParser, BilingualParser, JsonI18nParser, LuaTableParser,
+    detect_format, AndroidXmlParser, BilingualParser, CsvParser, JsonI18nParser, LuaTableParser,
     MarkdownParser, ParsedFile, PoParser, PropertiesParser, ResxParser, SdlXliffParser, SrtParser,
     VttParser, XliffParser, XlsxParser, YamlParser,
 };
@@ -262,7 +262,17 @@ pub async fn export_file(
         parsed_file_from_database(&file_info, &segments).map_err(|error| error.to_string())?;
     // Formats that rewrite strings in place need the imported file as a template,
     // so untranslated lines and non-translatable fields survive the export.
-    if format_needs_source_template(&format) {
+    // Only inject it when the export format is the file's own — a PO file's
+    // stored template handed to the JSON writer fails the document outright.
+    let requested = {
+        let by_id = FileFormat::from_id(&format);
+        if by_id == FileFormat::Unknown {
+            FileFormat::from_extension(&format)
+        } else {
+            by_id
+        }
+    };
+    if format_needs_source_template(&format) && requested == file_info.format {
         let project = project_repo
             .get_project(&file_info.project_id)
             .map_err(|e| e.to_string())?
@@ -348,7 +358,8 @@ fn format_needs_source_template(format: &str) -> bool {
     matches!(
         format,
         "lua" | "srt" | "vtt" | "markdown" | "md" | "yaml" | "yml" | "po" | "pot" | "properties"
-            | "sdlxliff" | "html" | "htm" | "xhtml" | "xlf" | "xliff" | "resx" | "resw"
+            | "sdlxliff" | "html" | "htm" | "xhtml" | "xlf" | "xliff" | "resx" | "resw" | "json"
+            | "android_xml" | "xml"
     )
 }
 
@@ -412,6 +423,9 @@ pub(crate) fn write_parsed_file(
             .write_file(path, parsed)
             .map_err(|e| e.to_string()),
         "html" | "htm" | "xhtml" => crate::parser::HtmlParser::new()
+            .write_file(path, parsed)
+            .map_err(|e| e.to_string()),
+        "csv" => CsvParser::new()
             .write_file(path, parsed)
             .map_err(|e| e.to_string()),
         "xlsx" => XlsxParser::new()

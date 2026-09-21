@@ -18,7 +18,9 @@ use std::path::Path;
 
 use crate::models::FileFormat;
 
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::{
+    BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult,
+};
 
 /// Property key prefix for a verbatim copy of record field `i`.
 pub const PROP_FIELD_PREFIX: &str = "csv_field_";
@@ -50,7 +52,7 @@ pub const META_COLUMNS: &str = "csv_columns";
 pub const META_HAS_HEADER: &str = "csv_has_header";
 
 /// CSV parser configuration
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CsvParserConfig {
     /// Column index for source text (0-based)
     pub source_column: usize,
@@ -312,6 +314,7 @@ impl CsvParser {
         }
 
         let from_file = !fields.is_empty();
+        let verbatim_width = fields.len();
 
         if from_file {
             if let Some(mask) = segment.properties.get(PROP_QUOTED_MASK) {
@@ -351,20 +354,193 @@ impl CsvParser {
             }
         }
 
-        while fields.len() <= self.config.source_column {
-            fields.push(String::new());
-        }
-        fields[self.config.source_column] = segment.source.clone();
-
-        if let Some(column) = self.config.target_column {
-            while fields.len() <= column {
+        // A record that never had a mapped column keeps its original width:
+        // growing it only to hold text that actually changed keeps untouched
+        // rows byte-identical.
+        let grew = |column: usize, value: &str| {
+            !from_file || column < verbatim_width || !value.is_empty()
+        };
+        if grew(self.config.source_column, &segment.source) {
+            while fields.len() <= self.config.source_column {
                 fields.push(String::new());
             }
-            fields[column] = segment.target.clone();
+            fields[self.config.source_column] = segment.source.clone();
+        }
+
+        if let Some(column) = self.config.target_column {
+            if grew(column, &segment.target) {
+                while fields.len() <= column {
+                    fields.push(String::new());
+                }
+                fields[column] = segment.target.clone();
+            }
         }
 
         quoted.resize(fields.len(), false);
         (fields, quoted)
+    }
+
+    /// Pick the dominant delimiter by counting candidates across the first
+    /// lines that contain any of them. Sampling only the first line misdetects
+    /// files with a single-column `#` comment preamble (the IANA codepages
+    /// table) — their real delimiter never appears until the data rows.
+    fn sniff_delimiter(content: &str) -> char {
+        let mut counts = [(',', 0usize), (';', 0usize), ('\t', 0usize)];
+        let mut sampled = 0;
+        for line in content.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let commas = line.matches(',').count();
+            let semicolons = line.matches(';').count();
+            let tabs = line.matches('\t').count();
+            if commas + semicolons + tabs == 0 {
+                continue;
+            }
+            counts[0].1 += commas;
+            counts[1].1 += semicolons;
+            counts[2].1 += tabs;
+            sampled += 1;
+            if sampled >= 20 {
+                break;
+            }
+        }
+        let mut best = ',';
+        let mut best_n = 0;
+        for (delimiter, n) in counts {
+            if n > best_n {
+                best = delimiter;
+                best_n = n;
+            }
+        }
+        best
+    }
+
+    /// Derive a column map (and dialect) from a header row, for callers that
+    /// never supplied one. The dispatch path always builds `CsvParser::new()`,
+    /// so without this a `key,source,target` file would show its key column as
+    /// source text. Only fires when the parser carries the pure default
+    /// config — an explicitly configured parser is never second-guessed.
+    ///
+    /// The dialect is always sniffed; the column map falls back to the
+    /// positional default unless a header confidently describes a source or
+    /// target column.
+    fn sniff_config(&self, content: &str) -> (CsvParserConfig, usize) {
+        let mut config = self.config.clone();
+        config.delimiter = Self::sniff_delimiter(content);
+
+        let probe = CsvParser::with_config(config.clone());
+        let records = probe.read_records(content);
+
+        // The header candidate is the first record with 2+ fields. Leading
+        // single-field lines (`#` comment banners) are consumed as verbatim
+        // preamble either way.
+        let mut header_records = if self.config.has_header { 1 } else { 0 };
+        if let Some(i) = records
+            .iter()
+            .position(|r| !r.is_blank() && r.fields.len() >= 2)
+        {
+            if let Some(columns) = self.sniff_columns(&records[i].fields) {
+                config.source_column = columns.source_column;
+                config.target_column = columns.target_column;
+                config.id_column = columns.id_column;
+                config.speaker_column = columns.speaker_column;
+                config.context_column = columns.context_column;
+                config.max_length_column = columns.max_length_column;
+                header_records = i + 1;
+            }
+        }
+        (config, header_records)
+    }
+
+    /// Map header field names to column roles. Returns `None` unless the
+    /// header confidently describes a source or target column.
+    fn sniff_columns(&self, fields: &[String]) -> Option<CsvParserConfig> {
+        let norm = |s: &str| s.trim().to_lowercase();
+        let role = |name: &str| -> Option<&'static str> {
+            Some(match name {
+                "id" | "key" | "keys" | "#" | "string_id" | "stringid" | "name_id" => "id",
+                "source" | "src" | "source_text" | "sourcetext" | "original" => "source",
+                "target" | "dst" | "tgt" | "translation" | "translated" | "target_text" => "target",
+                "speaker" | "character" | "voice" | "actor" | "npc" => "speaker",
+                "context" | "comment" | "comments" | "note" | "notes" | "description" => "context",
+                "max_length" | "maxlength" | "max" | "length" | "limit" | "maxlen" => "max_length",
+                _ => return None,
+            })
+        };
+        let is_locale = |name: &str| -> bool {
+            matches!(name,
+                "en" | "eng" | "english" | "ja" | "jp" | "jpn" | "japanese" | "fr" | "fre" | "fra"
+                | "french" | "de" | "ger" | "deu" | "german" | "es" | "spa" | "spanish" | "zh"
+                | "chinese" | "ko" | "kor" | "korean" | "it" | "ita" | "italian" | "pt" | "por"
+                | "portuguese" | "ru" | "rus" | "russian" | "pl" | "pol" | "polish" | "nl"
+                | "dut" | "nld" | "dutch" | "tr" | "tur" | "turkish" | "ar" | "ara" | "arabic")
+        };
+
+        let mut config = CsvParserConfig {
+            source_column: usize::MAX,
+            target_column: None,
+            id_column: None,
+            speaker_column: None,
+            context_column: None,
+            max_length_column: None,
+            ..Default::default()
+        };
+        let mut claimed = vec![false; fields.len()];
+        let mut source_set = false;
+        let mut target_set = false;
+        let mut named = 0usize;
+
+        for (i, field) in fields.iter().enumerate() {
+            let Some(r) = role(&norm(field)) else { continue };
+            claimed[i] = true;
+            named += 1;
+            match r {
+                "id" => config.id_column = Some(i),
+                "source" => { config.source_column = i; source_set = true; }
+                "target" => { config.target_column = Some(i); target_set = true; }
+                "speaker" => config.speaker_column = Some(i),
+                "context" => config.context_column = Some(i),
+                "max_length" => config.max_length_column = Some(i),
+                _ => {}
+            }
+        }
+
+        // Unclaimed locale-code columns fill an unassigned source/target in
+        // column order — `#,JA,EN,DE,FR` maps JA→source, EN→target and leaves
+        // the remaining locales as verbatim fields.
+        if !source_set || !target_set {
+            for (i, field) in fields.iter().enumerate() {
+                if claimed[i] || !is_locale(&norm(field)) {
+                    continue;
+                }
+                claimed[i] = true;
+                if !source_set {
+                    config.source_column = i;
+                    source_set = true;
+                } else if !target_set {
+                    config.target_column = Some(i);
+                    target_set = true;
+                }
+            }
+        }
+
+        if !source_set && !target_set && named < 2 {
+            return None;
+        }
+        if !source_set {
+            config.source_column = self.config.source_column;
+        }
+        if config.target_column == Some(config.source_column) {
+            config.target_column = None;
+        }
+        // A named map with no target column (`id,source`) must not silently
+        // drop translations: append it past the last field. Untouched rows
+        // keep their original width via `fields_for`.
+        if config.target_column.is_none() {
+            config.target_column = Some(fields.len());
+        }
+        Some(config)
     }
 
     /// Serialize the column map for [`META_COLUMNS`]
@@ -517,12 +693,30 @@ impl BilingualParser for CsvParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let raw = String::from_utf8_lossy(data);
+        // Strict UTF-8: a Shift-JIS or Latin-1 script decoded lossy would come
+        // back with U+FFFD in place of real bytes — fail loudly instead.
+        let raw = std::str::from_utf8(data).map_err(|e| {
+            ParserError::Encoding(format!(
+                "CSV is not valid UTF-8 ({e}); convert the file before importing"
+            ))
+        })?;
         let had_bom = raw.starts_with('\u{feff}');
-        let content = if had_bom { &raw[3..] } else { raw.as_ref() };
+        let content = if had_bom { &raw[3..] } else { raw };
+
+        // A pure-default parser may derive its column map and dialect from the
+        // header row (e.g. `key,source,target`); an explicitly configured
+        // parser keeps the map it was given.
+        let mut header_records = if self.config.has_header { 1 } else { 0 };
+        let this = if self.config == CsvParserConfig::default() {
+            let (config, consumed) = self.sniff_config(content);
+            header_records = consumed;
+            CsvParser::with_config(config)
+        } else {
+            self.clone()
+        };
 
         let mut metadata = FileMetadata::default();
-        let records = self.read_records(content);
+        let records = this.read_records(content);
 
         let dominant_eol = records
             .iter()
@@ -532,19 +726,19 @@ impl BilingualParser for CsvParser {
 
         metadata
             .properties
-            .insert(META_DELIMITER.to_string(), self.config.delimiter.to_string());
+            .insert(META_DELIMITER.to_string(), this.config.delimiter.to_string());
         metadata
             .properties
-            .insert(META_QUOTE.to_string(), self.config.quote_char.to_string());
+            .insert(META_QUOTE.to_string(), this.config.quote_char.to_string());
         metadata
             .properties
             .insert(META_EOL.to_string(), dominant_eol.clone());
         metadata
             .properties
-            .insert(META_COLUMNS.to_string(), self.columns_property());
+            .insert(META_COLUMNS.to_string(), this.columns_property());
         metadata.properties.insert(
             META_HAS_HEADER.to_string(),
-            if self.config.has_header { "1" } else { "0" }.to_string(),
+            if this.config.has_header { "1" } else { "0" }.to_string(),
         );
         if had_bom {
             metadata.properties.insert(META_BOM.to_string(), "1".to_string());
@@ -552,14 +746,23 @@ impl BilingualParser for CsvParser {
 
         let mut iter = records.into_iter().peekable();
 
-        if self.config.has_header {
-            if let Some(header) = iter.next() {
+        if header_records > 0 {
+            // A multi-record preamble (comment banner + real header) is stored
+            // concatenated; each record carries its own line ending, so the
+            // header EOL is already included.
+            let mut preamble = String::new();
+            for _ in 0..header_records {
+                let Some(record) = iter.next() else { break };
+                preamble.push_str(&record.raw);
+                preamble.push_str(&record.eol);
+            }
+            if !preamble.is_empty() {
                 metadata
                     .properties
-                    .insert(META_HEADER.to_string(), header.raw.clone());
+                    .insert(META_HEADER.to_string(), preamble);
                 metadata
                     .properties
-                    .insert(META_HEADER_EOL.to_string(), header.eol.clone());
+                    .insert(META_HEADER_EOL.to_string(), String::new());
             }
         }
 
@@ -576,30 +779,30 @@ impl BilingualParser for CsvParser {
             }
 
             let fields = &record.fields;
-            let source = Self::field(fields, self.config.source_column).to_string();
-            let target = self
+            let source = Self::field(fields, this.config.source_column).to_string();
+            let target = this
                 .config
                 .target_column
                 .map(|c| Self::field(fields, c).to_string())
                 .unwrap_or_default();
 
-            let id = self
+            let id = this
                 .config
                 .id_column
                 .and_then(|c| Self::non_empty(Self::field(fields, c).trim()));
 
             // Contract: raw, trimmed only, no normalization, never guessed.
-            let speaker = self
+            let speaker = this
                 .config
                 .speaker_column
                 .and_then(|c| Self::non_empty(Self::field(fields, c).trim()));
 
-            let context = self
+            let context = this
                 .config
                 .context_column
                 .and_then(|c| Self::non_empty(Self::field(fields, c)));
 
-            let max_length = self
+            let max_length = this
                 .config
                 .max_length_column
                 .and_then(|c| Self::field(fields, c).trim().parse::<u32>().ok());
@@ -912,5 +1115,84 @@ A2,\"Smith, John\",Hello,\"Bonjour\",\r\n\
         assert_eq!(parsed.segments.len(), 2);
         // No trailing newline in, none out
         assert_eq!(parser.render(&parsed), content);
+    }
+
+    #[test]
+    fn default_parser_sniffs_named_columns() {
+        // `key,source,target` is the shape real localization CSVs ship in;
+        // a positional default would show hash keys as the source text.
+        let content = "key,source,target\nHELLO,Hello,Bonjour\nBYE,Bye,Au revoir\n";
+        let parsed = CsvParser::new().parse_bytes(content.as_bytes()).unwrap();
+
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("HELLO"));
+        assert_eq!(parsed.segments[0].source, "Hello");
+        assert_eq!(parsed.segments[0].target, "Bonjour");
+        assert_eq!(CsvParser::new().render(&parsed), content);
+    }
+
+    #[test]
+    fn default_parser_sniffs_locale_columns() {
+        // `#,JA,EN,DE,FR` datamining exports: first locale is source, second
+        // target, the rest stay verbatim.
+        let content = "#,JA,EN,DE,FR\n0,こんにちは,Hello,Hallo,Bonjour\n";
+        let parsed = CsvParser::new().parse_bytes(content.as_bytes()).unwrap();
+
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "こんにちは");
+        assert_eq!(parsed.segments[0].target, "Hello");
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("0"));
+        assert_eq!(CsvParser::new().render(&parsed), content);
+    }
+
+    #[test]
+    fn comment_preamble_and_semicolon_dialect_survive() {
+        // IANA-style file: `#` comment banner, no named header, `;` dialect.
+        // The delimiter must be sniffed from the data rows, not the banner.
+        let content = "#\n# comment about fields\n\ncp290;20290\ncp300;20300\n";
+        let parsed = CsvParser::new().parse_bytes(content.as_bytes()).unwrap();
+
+        let delimiter = parsed.metadata.properties.get(META_DELIMITER).unwrap();
+        assert_eq!(delimiter, ";");
+        assert_eq!(CsvParser::new().render(&parsed), content);
+
+        // An edited row gains its target through the file's own delimiter.
+        let mut edited = parsed.clone();
+        edited.segments.iter_mut().find(|s| s.source == "cp290").unwrap().target =
+            "translated".to_string();
+        let rendered = CsvParser::new().render(&edited);
+        assert!(rendered.contains("cp290;translated\n"));
+        assert!(rendered.contains("cp300;20300\n"));
+    }
+
+    #[test]
+    fn named_map_without_target_column_appends_one() {
+        // `id,source` has no target column; a translation must land in a new
+        // trailing field rather than vanish or clobber an existing one.
+        let content = "id,source\nk1,Hello\nk2,World\n";
+        let mut parsed = CsvParser::new().parse_bytes(content.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour".to_string();
+
+        let rendered = CsvParser::new().render(&parsed);
+        assert_eq!(rendered, "id,source\nk1,Hello,Bonjour\nk2,World\n");
+    }
+
+    #[test]
+    fn invalid_utf8_is_rejected() {
+        // A Latin-1 byte must fail loudly; lossy decode would re-encode the
+        // file with U+FFFD where the customer's byte used to be.
+        let input = b"source,target\ncaf\xE9,x\n";
+        let err = CsvParser::new().parse_bytes(input).unwrap_err();
+        assert!(matches!(err, ParserError::Encoding(_)));
+    }
+
+    #[test]
+    fn configured_parsers_are_never_second_guessed() {
+        // An explicit game-script map wins over header names: `speaker` stays
+        // the speaker even though the column map is "sniffable".
+        let parser = game_script_parser();
+        let parsed = parser.parse_bytes(GAME_SCRIPT.as_bytes()).unwrap();
+        assert_eq!(parsed.segments[0].speaker.as_deref(), Some("ミヤコ"));
+        assert_eq!(parsed.segments[0].source, "あら、いらっしゃい。");
     }
 }

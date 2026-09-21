@@ -125,6 +125,10 @@ impl BilingualParser for MarkdownParser {
                     segment_index += 1;
                     let mut properties = HashMap::new();
                     properties.insert("type".to_string(), "code".to_string());
+                    properties.insert(
+                        "original_line".to_string(),
+                        (i - code_lines.len()).to_string(),
+                    );
                     if !lang.is_empty() {
                         properties.insert("language".to_string(), lang.to_string());
                     }
@@ -349,6 +353,7 @@ impl BilingualParser for MarkdownParser {
         if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
             let mut output = template.clone();
             let crlf = template.contains("\r\n");
+            let eol = if crlf { "\r\n" } else { "\n" };
             // Work from the end of the document so line addresses remain stable.
             let mut addressed: Vec<&ParsedSegment> = file.segments.iter().collect();
             addressed.sort_by_key(|segment| {
@@ -356,6 +361,7 @@ impl BilingualParser for MarkdownParser {
                     segment
                         .properties
                         .get("original_line")
+                        .or_else(|| segment.properties.get("start_line"))
                         .and_then(|v| v.parse::<usize>().ok())
                         .unwrap_or(usize::MAX),
                 )
@@ -369,13 +375,45 @@ impl BilingualParser for MarkdownParser {
                 if value == &segment.source {
                     continue;
                 }
-                let replacement = if crlf {
-                    value.replace('\n', "\r\n")
-                } else {
-                    value.clone()
-                };
+                let kind = segment
+                    .properties
+                    .get("type")
+                    .map(String::as_str)
+                    .unwrap_or("");
                 let (start, end) = locate_markdown_segment(&output, segment)
                     .ok_or_else(|| ParserError::InvalidFormat("Markdown export could not locate the addressed source segment in the imported template".to_string()))?;
+                let normalized = value.replace("\r\n", "\n");
+                let replacement = match kind {
+                    // The captured span includes each line's `>` marker, so the
+                    // translated lines need it re-applied or they escape the
+                    // quote block.
+                    "blockquote" => {
+                        let mut marker = String::from(">");
+                        for ch in output[start + 1..].chars() {
+                            if matches!(ch, ' ' | '\t') {
+                                marker.push(ch);
+                            } else {
+                                break;
+                            }
+                        }
+                        normalized
+                            .split('\n')
+                            .map(|line| {
+                                let line = line.trim_end_matches('\r');
+                                if line.is_empty() {
+                                    ">".to_string()
+                                } else {
+                                    format!("{marker}{line}")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(eol)
+                    }
+                    // The span ends where the closing fence begins, so the
+                    // replacement must carry its own trailing terminator.
+                    "code" => format!("{}{eol}", normalized.replace('\n', eol)),
+                    _ => normalized.replace('\n', eol),
+                };
                 output.replace_range(start..end, &replacement);
             }
             std::fs::write(path, output)?;
@@ -489,7 +527,32 @@ fn locate_markdown_segment(text: &str, segment: &ParsedSegment) -> Option<(usize
     let (line_start, line_end) = *ranges.get(line_no - 1)?;
     let line = &text[line_start..line_end];
     let source = &segment.source;
-    if kind == "table-cell" {
+    if kind == "blockquote" {
+        // The segment joined every consecutive `>` line, so the span runs
+        // from the first quote line through the last one — markers included.
+        // Column-0 `>` matches the parse-side `^>` rule exactly.
+        let mut last = line_no - 1;
+        while let Some(next) = ranges.get(last + 1) {
+            if text[next.0..next.1].starts_with('>') {
+                last += 1;
+            } else {
+                break;
+            }
+        }
+        Some((line_start, ranges.get(last)?.1))
+    } else if kind == "code" {
+        // `original_line` is the opening fence; the span is the content
+        // lines up to (not including) the closing fence.
+        let start = ranges.get(line_no).map(|r| r.0)?;
+        let mut cursor = line_no;
+        while let Some(range) = ranges.get(cursor) {
+            if text[range.0..range.1].trim_start().starts_with("```") {
+                return Some((start, range.0));
+            }
+            cursor += 1;
+        }
+        Some((start, text.len()))
+    } else if kind == "table-cell" {
         let wanted: usize = segment.properties.get("column")?.parse().ok()?;
         let mut cell = 0usize;
         let mut cursor = 0usize;
