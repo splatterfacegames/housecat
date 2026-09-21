@@ -89,6 +89,13 @@ pub struct JsonPreservedDocument {
     units: Vec<JsonStringUnit>,
     string_spans: HashMap<String, StringSpan>,
     value_pointers: HashSet<String>,
+    /// Pointers naming object values — used by callers to tell object members
+    /// from array elements and to require an object root.
+    objects: HashSet<String>,
+    /// Subset of `objects` that have a `message` member (Chrome-extension
+    /// message objects), where only `message` is translatable content and
+    /// description/placeholders are metadata.
+    chrome_objects: HashSet<String>,
 }
 
 impl JsonPreservedDocument {
@@ -117,6 +124,8 @@ impl JsonPreservedDocument {
             units: scanner.units,
             string_spans: scanner.string_spans,
             value_pointers: scanner.value_pointers,
+            objects: scanner.objects,
+            chrome_objects: scanner.chrome_objects,
         })
     }
 
@@ -130,6 +139,18 @@ impl JsonPreservedDocument {
 
     pub fn original_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Whether `pointer` names an object value (`""` is the root).
+    pub fn is_object(&self, pointer: &str) -> bool {
+        self.objects.contains(pointer)
+    }
+
+    /// Whether `pointer` names an object with a `message` member — the Chrome
+    /// extension message-object shape whose siblings are metadata, not
+    /// translatable strings.
+    pub fn is_chrome_object(&self, pointer: &str) -> bool {
+        self.chrome_objects.contains(pointer)
     }
 
     /// Validate all edits before constructing any output bytes.
@@ -184,6 +205,8 @@ struct Scanner<'a> {
     units: Vec<JsonStringUnit>,
     string_spans: HashMap<String, StringSpan>,
     value_pointers: HashSet<String>,
+    objects: HashSet<String>,
+    chrome_objects: HashSet<String>,
     retained_bytes: usize,
 }
 
@@ -198,6 +221,8 @@ impl<'a> Scanner<'a> {
             units: Vec::new(),
             string_spans: HashMap::new(),
             value_pointers: HashSet::new(),
+            objects: HashSet::new(),
+            chrome_objects: HashSet::new(),
             retained_bytes: 0,
         }
     }
@@ -316,6 +341,8 @@ impl<'a> Scanner<'a> {
         }
         self.pos += 1;
         self.skip_whitespace();
+        self.reserve_record(pointer.len())?;
+        self.objects.insert(pointer.clone());
         if self.bytes.get(self.pos) == Some(&b'}') {
             self.pos += 1;
             return Ok(());
@@ -332,6 +359,10 @@ impl<'a> Scanner<'a> {
                 });
             }
             self.reserve_record(key.len())?;
+            if key == "message" {
+                self.reserve_record(pointer.len())?;
+                self.chrome_objects.insert(pointer.clone());
+            }
             let child_pointer = self.child_pointer(&pointer, &key)?;
             keys.insert(key);
             self.skip_whitespace();

@@ -8,7 +8,7 @@ use housecat_core::parser::{
     BilingualParser, detect_format, parse_file_by_format,
     XliffParser, SdlXliffParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
-    PoParser, ResxParser, PropertiesParser, ParsedFile,
+    PoParser, ResxParser, PropertiesParser, HtmlParser, CsvParser, ParsedFile,
 };
 use housecat_core::services::{tmx_io, voice};
 
@@ -193,8 +193,18 @@ impl FileArgs {
                 // imported from, so it only applies when writing that same
                 // format back. Handing a VTT template to the SRT writer asks it
                 // to patch cues into a document it did not come from.
-                let same_format =
-                    housecat_core::models::FileFormat::from_extension(&format) == file_info.format;
+                // `--format` takes format ids (`android_xml`, `sdlxliff`), not
+                // just extensions — `from_extension("android_xml")` is
+                // Unknown, which would withhold the template the writer needs.
+                let requested = {
+                    let by_id = housecat_core::models::FileFormat::from_id(&format);
+                    if by_id == housecat_core::models::FileFormat::Unknown {
+                        housecat_core::models::FileFormat::from_extension(&format)
+                    } else {
+                        by_id
+                    }
+                };
+                let same_format = requested == file_info.format;
                 let template = if same_format {
                     file_info.metadata.clone()
                 } else {
@@ -216,6 +226,10 @@ impl FileArgs {
                     "po" => PoParser::new().write_file(&path, &parsed),
                     "resx" => ResxParser::new().write_file(&path, &parsed),
                     "properties" => PropertiesParser::new().write_file(&path, &parsed),
+                    "html" | "htm" | "xhtml" => HtmlParser::new().write_file(&path, &parsed),
+                    "csv" => CsvParser::new().write_file(&path, &parsed),
+                    "xlsx" => housecat_core::parser::XlsxParser::new().write_file(&path, &parsed),
+                    "lua" => housecat_core::parser::LuaTableParser::new().write_file(&path, &parsed),
                     _ => return Err(anyhow::anyhow!("Unsupported export format: {}", format)),
                 }.map_err(|e| anyhow::anyhow!("{}", e))?;
 

@@ -615,9 +615,10 @@ mod tests {
     fn test_xliff_12_noop_roundtrip_is_byte_identical() {
         let parser = XliffParser::new();
         let parsed = parser.parse_bytes(XLIFF_12_SAMPLE.as_bytes()).unwrap();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        parser.write_file(tmp.path(), &parsed).unwrap();
-        assert_eq!(std::fs::read(tmp.path()).unwrap(), XLIFF_12_SAMPLE.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("out.xml");
+        parser.write_file(tmp.as_path(), &parsed).unwrap();
+        assert_eq!(std::fs::read(tmp.as_path()).unwrap(), XLIFF_12_SAMPLE.as_bytes());
     }
 
     #[test]
@@ -625,9 +626,10 @@ mod tests {
         let parser = XliffParser::new();
         let mut parsed = parser.parse_bytes(XLIFF_12_SAMPLE.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour".to_string();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        parser.write_file(tmp.path(), &parsed).unwrap();
-        let output = String::from_utf8(std::fs::read(tmp.path()).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("out.xml");
+        parser.write_file(tmp.as_path(), &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(tmp.as_path()).unwrap()).unwrap();
         assert!(output.contains("<source>Hello World</source>\n        <target>Bonjour</target>"));
         assert!(output.contains("<trans-unit id=\"1\">"));
     }
@@ -636,9 +638,10 @@ mod tests {
     fn test_xliff_20_noop_roundtrip_is_byte_identical() {
         let parser = XliffParser::new();
         let parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        parser.write_file(tmp.path(), &parsed).unwrap();
-        assert_eq!(std::fs::read(tmp.path()).unwrap(), XLIFF_20_SAMPLE.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("out.xml");
+        parser.write_file(tmp.as_path(), &parsed).unwrap();
+        assert_eq!(std::fs::read(tmp.as_path()).unwrap(), XLIFF_20_SAMPLE.as_bytes());
     }
 
     #[test]
@@ -646,9 +649,10 @@ mod tests {
         let parser = XliffParser::new();
         let mut parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour Monde".to_string();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        parser.write_file(tmp.path(), &parsed).unwrap();
-        let output = String::from_utf8(std::fs::read(tmp.path()).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("out.xml");
+        parser.write_file(tmp.as_path(), &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(tmp.as_path()).unwrap()).unwrap();
         assert!(output.contains("<target>Bonjour Monde</target>"));
         assert!(output.contains("<notes><note>Shown on the home screen</note></notes>"));
     }

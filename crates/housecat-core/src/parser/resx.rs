@@ -354,9 +354,10 @@ mod tests {
     fn test_resx_noop_roundtrip_is_byte_identical() {
         let parser = ResxParser::new();
         let parsed = parser.parse_bytes(RESX_SAMPLE.as_bytes()).unwrap();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        parser.write_file(tmp.path(), &parsed).unwrap();
-        assert_eq!(std::fs::read(tmp.path()).unwrap(), RESX_SAMPLE.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("out.xml");
+        parser.write_file(tmp.as_path(), &parsed).unwrap();
+        assert_eq!(std::fs::read(tmp.as_path()).unwrap(), RESX_SAMPLE.as_bytes());
     }
 
     #[test]
@@ -364,9 +365,10 @@ mod tests {
         let parser = ResxParser::new();
         let mut parsed = parser.parse_bytes(RESX_SAMPLE.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour le monde".to_string();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        parser.write_file(tmp.path(), &parsed).unwrap();
-        let output = String::from_utf8(std::fs::read(tmp.path()).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("out.xml");
+        parser.write_file(tmp.as_path(), &parsed).unwrap();
+        let output = String::from_utf8(std::fs::read(tmp.as_path()).unwrap()).unwrap();
         assert!(output.contains("<value>Bonjour le monde</value>"));
         assert!(output.contains("<comment>Greeting message</comment>"));
         assert!(output.contains("<value>OK</value>"));
