@@ -12,7 +12,7 @@ if [[ -n "${HOUSECAT_SHARED_STACK_DEPLOY_KEY:-}" ]]; then
   # GitHub's published Ed25519 key, verified through https://api.github.com/meta.
   printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$key_dir/known_hosts"
   printf "GIT_SSH_COMMAND=ssh -i '%s/id_ed25519' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='%s/known_hosts'\n" "$key_dir" "$key_dir" >> "${GITHUB_ENV:?GITHUB_ENV is required}"
-  git config --global url.ssh://git@github.com/jethac/tools-frontend-stack.insteadOf \
+  git config --global --replace-all url.ssh://git@github.com/jethac/tools-frontend-stack.insteadOf \
     https://github.com/jethac/tools-frontend-stack
   exit 0
 fi
@@ -25,7 +25,7 @@ fi
 authorization=$(printf 'x-access-token:%s' "$HOUSECAT_SHARED_STACK_READ_TOKEN" | base64 | tr -d '\r\n')
 echo "::add-mask::$authorization"
 for repository in https://github.com/jethac/tools-frontend-stack https://github.com/jethac/tools-frontend-stack.git; do
-  git config --global "http.$repository.extraheader" "AUTHORIZATION: basic $authorization"
+  git config --global --replace-all "http.$repository.extraheader" "AUTHORIZATION: basic $authorization"
 done
 git config --global url.https://github.com/jethac/tools-frontend-stack.git.insteadOf \
   ssh://git@github.com/jethac/tools-frontend-stack.git
