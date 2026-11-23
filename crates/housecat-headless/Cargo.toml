@@ -28,6 +28,12 @@ directories = "6"
 # `server` and `macros` come in via rmcp's defaults.
 rmcp = { version = "3.0.0-beta.1", optional = true, features = ["transport-io"] }
 
+[dev-dependencies]
+# tests/cli_byron.rs builds a real kit with Byron's fixture exporter. Same rev
+# as housecat-core.
+byron-formats = { git = "https://github.com/jethac/byron", rev = "2c078d2367ee96dc2e1cb6ea5d999baa24def611" }
+tempfile = "3.14"
+
 [features]
 default = ["mcp"]
 mcp = ["dep:rmcp"]
