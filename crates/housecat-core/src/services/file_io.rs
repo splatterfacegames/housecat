@@ -58,6 +58,12 @@ pub enum FileIoError {
     /// An export that cannot proceed; the text is shown to the user as is.
     #[error("{0}")]
     Export(String),
+    /// A reimport that would delete segments carrying a translation, a
+    /// status, a note or a lock. Nothing was changed.
+    #[error(
+        "Reimport refused: it would lose the work on {count} segment(s) that are no longer in the file or whose source text changed (first: \"{first_source}\"). Nothing was changed."
+    )]
+    ReimportWouldLoseWork { count: usize, first_source: String },
 }
 
 /// The result of an import.
@@ -402,6 +408,180 @@ pub fn write_parsed_file(path: &Path, format: &str, parsed: &ParsedFile) -> Resu
     .map_err(FileIoError::from)
 }
 
+// ============================================================
+// Reimport
+// ============================================================
+
+/// The result of [`reimport_file`].
+#[derive(Debug, Clone)]
+pub struct ReimportedFile {
+    pub file: ProjectFile,
+    pub segment_count: usize,
+    /// Segments that were already in the project and are still in the file.
+    /// Their id, translation, status, notes, lock and voice data are kept.
+    pub kept: usize,
+    /// Segments new in the file.
+    pub added: usize,
+    /// Segments no longer in the file. Only ever segments with no work on
+    /// them: a reimport that would drop work is refused instead.
+    pub removed: usize,
+    pub source_lang: Option<String>,
+    pub target_lang: Option<String>,
+}
+
+fn has_work(segment: &Segment) -> bool {
+    !segment.target.is_empty()
+        || segment.status != crate::models::SegmentStatus::Draft
+        || !segment.notes.is_empty()
+        || segment.locked
+}
+
+/// Read a project file from disk again without destroying the translator's
+/// work.
+///
+/// The old behaviour was to delete every segment of the file and insert the
+/// parsed ones: every translation, note, lock and status on the file was gone
+/// after one click. Now:
+///
+/// * a segment whose source text is still in the file keeps its row (same id,
+///   so revisions and phase-boundary anchors still point at it), its
+///   translation, status, notes, lock, match and voice data, and takes its new
+///   position and parser metadata. Duplicated source text is paired in file
+///   order, preferring the same external id;
+/// * a segment new in the file is inserted;
+/// * a segment gone from the file is deleted **only if it carries no work**.
+///   If any segment that has a translation, a non-draft status, a note or a
+///   lock would disappear (because it was removed, or because its source text
+///   changed), the whole reimport is refused and nothing is touched.
+///
+/// That last rule is deliberately blunt. Carrying a translation across an
+/// edited source needs a human or a real reconciliation (the rival-parity
+/// branch has one, `services::reconcile`); until that is on this branch,
+/// refusing is the only answer that cannot lose work.
+pub fn reimport_file(db: &Database, file_id: Uuid) -> Result<ReimportedFile, FileIoError> {
+    let project_repo = ProjectRepository::new(db);
+    let file = project_repo
+        .get_file(&file_id)?
+        .ok_or(FileIoError::FileNotFound)?;
+    let project = project_repo
+        .get_project(&file.project_id)?
+        .ok_or(FileIoError::ProjectNotFound)?;
+    let path = PathBuf::from(&project.path).join(&file.relative_path);
+    if !path.exists() {
+        return Err(FileIoError::Export(
+            "Imported file is unavailable".to_string(),
+        ));
+    }
+    let parsed = parse_file_by_format(&path, file.format)?;
+
+    let segment_repo = SegmentRepository::new(db);
+    let old = segment_repo.list_segments_by_file(&file_id)?;
+
+    // Pair each parsed segment with an old one that has the same source text.
+    let mut by_source: std::collections::HashMap<&str, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (index, segment) in old.iter().enumerate() {
+        by_source.entry(segment.source.as_str()).or_default().push(index);
+    }
+    let mut pairing: Vec<Option<usize>> = Vec::with_capacity(parsed.segments.len());
+    for parsed_segment in &parsed.segments {
+        let candidates = by_source.get_mut(parsed_segment.source.as_str());
+        let chosen = candidates.and_then(|candidates| {
+            if candidates.is_empty() {
+                return None;
+            }
+            let same_id = candidates.iter().position(|old_index| {
+                parsed_segment.id.is_some()
+                    && old[*old_index].metadata.original_id == parsed_segment.id
+            });
+            Some(candidates.remove(same_id.unwrap_or(0)))
+        });
+        pairing.push(chosen);
+    }
+    let kept_old: std::collections::HashSet<usize> = pairing.iter().flatten().copied().collect();
+
+    let lost: Vec<&Segment> = old
+        .iter()
+        .enumerate()
+        .filter(|(index, segment)| !kept_old.contains(index) && has_work(segment))
+        .map(|(_, segment)| segment)
+        .collect();
+    if let Some(first) = lost.first() {
+        let preview: String = first.source.chars().take(60).collect();
+        return Err(FileIoError::ReimportWouldLoseWork {
+            count: lost.len(),
+            first_source: preview,
+        });
+    }
+
+    let mut added: Vec<Segment> = Vec::new();
+    {
+        let mut conn = db.get()?;
+        let tx = conn
+            .transaction()
+            .map_err(crate::db::DbError::from)?;
+        for (index, segment) in old.iter().enumerate() {
+            if !kept_old.contains(&index) {
+                tx.execute("DELETE FROM segments WHERE id = ?1", [segment.id.to_string()])
+                    .map_err(crate::db::DbError::from)?;
+            }
+        }
+        for (position, (parsed_segment, paired)) in
+            parsed.segments.iter().zip(&pairing).enumerate()
+        {
+            // The parser's view of this position: index, metadata, speaker tag.
+            let fresh = parsed_segment_to_model(file_id, file.project_id, position as u32, parsed_segment);
+            match paired {
+                Some(old_index) => {
+                    let existing = &old[*old_index];
+                    let metadata = serde_json::to_string(&fresh.metadata)
+                        .map_err(|error| FileIoError::Export(error.to_string()))?;
+                    // The speaker tag is evidence from the file: take the new
+                    // one. A resolved speaker is only kept while the tag it
+                    // was resolved from is unchanged.
+                    let same_tag = existing.speaker_raw == fresh.speaker_raw;
+                    tx.execute(
+                        "UPDATE segments
+                         SET idx = ?1, metadata = ?2, speaker_raw = ?3,
+                             speaker_id = CASE WHEN ?4 THEN speaker_id ELSE NULL END,
+                             speaker_source = CASE WHEN ?4 THEN speaker_source ELSE NULL END,
+                             phase_id = CASE WHEN ?4 THEN phase_id ELSE NULL END,
+                             phase_source = CASE WHEN ?4 THEN phase_source ELSE NULL END
+                         WHERE id = ?5",
+                        rusqlite::params![
+                            position as i64,
+                            metadata,
+                            fresh.speaker_raw,
+                            same_tag,
+                            existing.id.to_string(),
+                        ],
+                    )
+                    .map_err(crate::db::DbError::from)?;
+                }
+                None => added.push(fresh),
+            }
+        }
+        tx.commit().map_err(crate::db::DbError::from)?;
+    }
+    segment_repo.bulk_insert_segments(&added)?;
+    project_repo.update_file_metadata(&file_id, &parsed.metadata.properties)?;
+
+    if added.iter().any(|segment| segment.speaker_raw.is_some()) {
+        // Best-effort, as on import.
+        let _ = voice::resolve_speakers(db, &file.project_id);
+    }
+
+    Ok(ReimportedFile {
+        segment_count: parsed.segments.len(),
+        kept: kept_old.len(),
+        added: added.len(),
+        removed: old.len() - kept_old.len(),
+        source_lang: parsed.source_lang,
+        target_lang: parsed.target_lang,
+        file,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,5 +804,202 @@ mod tests {
         // The second export finds it stored.
         let again = export_file(&f.db, imported.file.id, &out, "srt").unwrap();
         assert!(!again.recovered_template);
+    }
+
+    // ---- reimport
+
+    fn srt(cues: &[&str]) -> String {
+        cues.iter()
+            .enumerate()
+            .map(|(i, text)| {
+                format!(
+                    "{}\n00:00:{:02},000 --> 00:00:{:02},500\n{}\n",
+                    i + 1,
+                    i + 1,
+                    i + 1,
+                    text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// (source, target, status, locked, note count, id) in file order.
+    fn rows(db: &Database, file_id: Uuid) -> Vec<(String, String, crate::models::SegmentStatus, bool, usize, Uuid)> {
+        SegmentRepository::new(db)
+            .list_segments_by_file(&file_id)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.source, s.target, s.status, s.locked, s.notes.len(), s.id))
+            .collect()
+    }
+
+    struct Worked {
+        f: Fixture,
+        file_id: Uuid,
+        path: PathBuf,
+        ids: Vec<Uuid>,
+    }
+
+    /// A four-cue file with work on three of its segments.
+    fn worked() -> Worked {
+        use crate::models::SegmentStatus;
+        let f = fixture();
+        let path = f.project_dir.join("subs.srt");
+        std::fs::write(&path, srt(&["Alpha.", "Beta.", "Gamma.", "Delta."])).unwrap();
+        let imported =
+            import_file(&f.db, f.project_id, &path, OutsidePlacement::CopyIntoProject).unwrap();
+        let repo = SegmentRepository::new(&f.db);
+        let ids: Vec<Uuid> = imported.segments.iter().map(|s| s.id).collect();
+        repo.update_segment_target(&ids[0], "アルファ。", SegmentStatus::Reviewed).unwrap();
+        repo.update_segment_target(&ids[1], "ベータ。", SegmentStatus::Translated).unwrap();
+        repo.set_segment_locked(&ids[1], true).unwrap();
+        repo.update_segment_target(&ids[3], "デルタ。", SegmentStatus::Draft).unwrap();
+        Worked {
+            file_id: imported.file.id,
+            f,
+            path,
+            ids,
+        }
+    }
+
+    #[test]
+    fn reimporting_an_unchanged_file_keeps_every_translation_status_lock_and_id() {
+        let w = worked();
+        let before = rows(&w.f.db, w.file_id);
+        let report = reimport_file(&w.f.db, w.file_id).unwrap();
+        assert_eq!((report.kept, report.added, report.removed), (4, 0, 0));
+        assert_eq!(rows(&w.f.db, w.file_id), before);
+        assert_eq!(before[0].1, "アルファ。");
+        assert!(before[1].3, "the lock survived");
+    }
+
+    #[test]
+    fn reordered_cues_keep_their_work_and_follow_the_file_order() {
+        use crate::models::SegmentStatus;
+        let w = worked();
+        std::fs::write(&w.path, srt(&["Delta.", "Gamma.", "Beta.", "Alpha."])).unwrap();
+        let report = reimport_file(&w.f.db, w.file_id).unwrap();
+        assert_eq!((report.kept, report.added, report.removed), (4, 0, 0));
+        let after = rows(&w.f.db, w.file_id);
+        let view: Vec<(&str, &str, SegmentStatus, bool)> = after
+            .iter()
+            .map(|r| (r.0.as_str(), r.1.as_str(), r.2, r.3))
+            .collect();
+        assert_eq!(
+            view,
+            vec![
+                ("Delta.", "デルタ。", SegmentStatus::Draft, false),
+                ("Gamma.", "", SegmentStatus::Draft, false),
+                ("Beta.", "ベータ。", SegmentStatus::Translated, true),
+                ("Alpha.", "アルファ。", SegmentStatus::Reviewed, false),
+            ]
+        );
+        // Same rows, not copies: ids are unchanged.
+        assert_eq!(after[3].5, w.ids[0]);
+        assert_eq!(after[0].5, w.ids[3]);
+    }
+
+    #[test]
+    fn added_cues_are_inserted_and_untranslated_removed_cues_are_dropped() {
+        let w = worked();
+        // Gamma (no work) is gone; two new cues arrive.
+        std::fs::write(&w.path, srt(&["Alpha.", "New one.", "Beta.", "Delta.", "New two."])).unwrap();
+        let report = reimport_file(&w.f.db, w.file_id).unwrap();
+        assert_eq!((report.kept, report.added, report.removed), (3, 2, 1));
+        assert_eq!(report.segment_count, 5);
+        let after = rows(&w.f.db, w.file_id);
+        let view: Vec<(&str, &str)> = after.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
+        assert_eq!(
+            view,
+            vec![
+                ("Alpha.", "アルファ。"),
+                ("New one.", ""),
+                ("Beta.", "ベータ。"),
+                ("Delta.", "デルタ。"),
+                ("New two.", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reimport_that_would_drop_translated_work_is_refused_and_changes_nothing() {
+        let w = worked();
+        let before = rows(&w.f.db, w.file_id);
+
+        // A translated cue removed from the file.
+        std::fs::write(&w.path, srt(&["Beta.", "Gamma.", "Delta."])).unwrap();
+        let error = reimport_file(&w.f.db, w.file_id).unwrap_err();
+        assert!(
+            matches!(&error, FileIoError::ReimportWouldLoseWork { count: 1, first_source } if first_source == "Alpha."),
+            "{error}"
+        );
+        assert_eq!(rows(&w.f.db, w.file_id), before);
+
+        // A translated cue whose source text was edited: the old row has no
+        // counterpart, so its translation would be orphaned.
+        std::fs::write(&w.path, srt(&["Alpha, revised.", "Beta.", "Gamma.", "Delta."])).unwrap();
+        let error = reimport_file(&w.f.db, w.file_id).unwrap_err();
+        assert!(error.to_string().contains("would lose"), "{error}");
+        assert_eq!(rows(&w.f.db, w.file_id), before);
+
+        // Editing the source of a cue nobody has worked on is fine.
+        std::fs::write(&w.path, srt(&["Alpha.", "Beta.", "Gamma, revised.", "Delta."])).unwrap();
+        let report = reimport_file(&w.f.db, w.file_id).unwrap();
+        assert_eq!((report.kept, report.added, report.removed), (3, 1, 1));
+        let after = rows(&w.f.db, w.file_id);
+        assert_eq!(after[2].0, "Gamma, revised.");
+        assert_eq!(after[0].1, "アルファ。");
+    }
+
+    #[test]
+    fn a_locked_or_noted_segment_counts_as_work() {
+        let w = worked();
+        let repo = SegmentRepository::new(&w.f.db);
+        // Gamma has no translation, but it is locked.
+        repo.set_segment_locked(&w.ids[2], true).unwrap();
+        std::fs::write(&w.path, srt(&["Alpha.", "Beta.", "Delta."])).unwrap();
+        assert!(matches!(
+            reimport_file(&w.f.db, w.file_id),
+            Err(FileIoError::ReimportWouldLoseWork { count: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn duplicated_source_text_is_paired_in_file_order() {
+        use crate::models::SegmentStatus;
+        let f = fixture();
+        let path = f.project_dir.join("dup.srt");
+        std::fs::write(&path, srt(&["Yes.", "No.", "Yes."])).unwrap();
+        let imported =
+            import_file(&f.db, f.project_id, &path, OutsidePlacement::CopyIntoProject).unwrap();
+        let repo = SegmentRepository::new(&f.db);
+        repo.update_segment_target(&imported.segments[0].id, "はい。", SegmentStatus::Translated).unwrap();
+        repo.update_segment_target(&imported.segments[2].id, "ええ。", SegmentStatus::Translated).unwrap();
+
+        // A cue is inserted in front; both "Yes." rows keep their own text.
+        std::fs::write(&path, srt(&["Intro.", "Yes.", "No.", "Yes."])).unwrap();
+        let report = reimport_file(&f.db, imported.file.id).unwrap();
+        assert_eq!((report.kept, report.added, report.removed), (3, 1, 0));
+        let after = rows(&f.db, imported.file.id);
+        let view: Vec<(&str, &str)> = after.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
+        assert_eq!(
+            view,
+            vec![("Intro.", ""), ("Yes.", "はい。"), ("No.", ""), ("Yes.", "ええ。")]
+        );
+    }
+
+    #[test]
+    fn reimport_errors_are_named() {
+        let w = worked();
+        assert!(matches!(
+            reimport_file(&w.f.db, Uuid::new_v4()),
+            Err(FileIoError::FileNotFound)
+        ));
+        std::fs::remove_file(w.f.project_dir.join("subs.srt")).unwrap();
+        assert_eq!(
+            reimport_file(&w.f.db, w.file_id).unwrap_err().to_string(),
+            "Imported file is unavailable"
+        );
     }
 }

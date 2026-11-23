@@ -88,58 +88,19 @@ pub async fn reimport_file(
     file_id: String,
 ) -> Result<ImportResult, String> {
     let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
-    // Get file info
-    let project_repo = ProjectRepository::new(&state.db);
-    let file_info = project_repo
-        .get_file(&file_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("File not found")?;
-
-    // Get project to find absolute path
-    let project = project_repo
-        .get_project(&file_info.project_id)
-        .map_err(|e| e.to_string())?
-        .ok_or("Project not found")?;
-
-    // Construct absolute path - join handles both relative and absolute paths
-    // If relative_path is absolute, join returns it as-is
-    let project_path = PathBuf::from(&project.path);
-    let file_path = project_path.join(&file_info.relative_path);
-    if !file_path.exists() {
-        return Err("Imported file is unavailable".to_string());
-    }
-
-    // Parse file
-    let parsed = parse_file_by_format(&file_path, file_info.format)?;
-
-    // Delete existing segments for this file
-    let segment_repo = SegmentRepository::new(&state.db);
-    segment_repo
-        .delete_segments_by_file(&file_uuid)
-        .map_err(|e| e.to_string())?;
-
-    // Create new segments
-    let segments: Vec<Segment> = parsed
-        .segments
-        .iter()
-        .enumerate()
-        .map(|(i, s)| parsed_segment_to_model(file_uuid, file_info.project_id, i as u32, s))
-        .collect();
-
-    // Save segments
-    segment_repo
-        .bulk_insert_segments(&segments)
-        .map_err(|e| e.to_string())?;
-    project_repo
-        .update_file_metadata(&file_uuid, &parsed.metadata.properties)
+    // The service keeps every segment that is still in the file, with its
+    // translation, status, notes and lock, and refuses outright if any worked
+    // segment would be lost. This command used to delete all of the file's
+    // segments and insert the parsed ones.
+    let reimported = housecat_core::services::file_io::reimport_file(&state.db, file_uuid)
         .map_err(|e| e.to_string())?;
 
     Ok(ImportResult {
         file_id: file_uuid.to_string(),
-        filename: file_info.filename,
-        segment_count: segments.len(),
-        source_lang: parsed.source_lang,
-        target_lang: parsed.target_lang,
+        filename: reimported.file.filename.clone(),
+        segment_count: reimported.segment_count,
+        source_lang: reimported.source_lang,
+        target_lang: reimported.target_lang,
     })
 }
 
