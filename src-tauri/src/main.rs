@@ -301,6 +301,7 @@ fn main() {
             // File commands
             housecat_lib::commands::import_file,
             housecat_lib::commands::reimport_file,
+            housecat_lib::commands::restore_removed_segments,
             housecat_lib::commands::export_file,
             housecat_lib::commands::export_file_preserved,
             // Editable document variants (plural forms)

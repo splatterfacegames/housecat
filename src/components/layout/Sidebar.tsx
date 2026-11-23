@@ -8,6 +8,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { fileApi } from '../../lib/api';
 import type { ProjectFile } from '../../types';
 import { Plus as AddIcon, FileText as DescriptionOutlinedIcon, Download as FileDownloadOutlinedIcon, History as HistoryOutlinedIcon, File as InsertDriveFileOutlinedIcon, ChevronDown as KeyboardArrowDownIcon, BookOpen as MenuBookOutlinedIcon, RefreshCw as RefreshOutlinedIcon, Settings as SettingsOutlinedIcon, Drama as TheaterComedyOutlinedIcon, Languages as TranslateOutlinedIcon } from 'lucide-react';
 
@@ -80,6 +81,30 @@ export function Sidebar() {
       const result = await reimportFile(fileId, { projectId: projectId ?? '', fileId });
       if (!result.owned || !isImportOperationOwned(result.operationToken, projectId ?? '')) return;
       console.log('[FileReimport] completed');
+
+      // The updated file no longer contains some segments that had work on
+      // them. They are set aside, not deleted: say so, and offer them back.
+      // (A proper screen for this does not exist yet.)
+      const setAside = result.set_aside ?? 0;
+      if (setAside > 0) {
+        const wanted = window.confirm(
+          `${setAside} segment${setAside === 1 ? '' : 's'} with work on ${setAside === 1 ? 'it is' : 'them are'} ` +
+          `no longer in ${result.filename}. ${setAside === 1 ? 'It was' : 'They were'} set aside, not deleted.
+
+` +
+          `OK: put ${setAside === 1 ? 'it' : 'them'} back at the end of the file.
+` +
+          `Cancel: leave ${setAside === 1 ? 'it' : 'them'} set aside. You can restore later with ` +
+          `"housecat-headless file restore-removed ${fileId}".`
+        );
+        if (wanted) {
+          try {
+            await fileApi.restoreRemoved(fileId);
+          } catch {
+            alert('The set-aside segments could not be restored. They are still set aside.');
+          }
+        }
+      }
 
       // Reload segments if this was the current file
       const latest = useProjectStore.getState();
