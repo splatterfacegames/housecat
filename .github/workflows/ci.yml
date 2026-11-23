@@ -187,3 +187,29 @@ jobs:
             build-essential
       - name: Compile target-gated backend
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
+
+  slint:
+    name: Slint shell (housecat-slint)
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/slint"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
+          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: stable
+      # The Slint shell is its own cargo workspace (docs/slint-port.md), so
+      # `cargo test --workspace` at the root does not reach it.
+      - run: cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked
