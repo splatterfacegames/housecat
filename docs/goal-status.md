@@ -279,6 +279,28 @@ were wrong with it and are fixed on every open branch:
 **No CI run had finished green on any open PR when this was written.** The
 runs were queued behind each other on the single runner.
 
+## Later the same day
+
+- **Export moved into core:** PR https://github.com/splatterfacegames/housecat/pull/41
+  (stacked on #40). `services::file_io::export_file` is called by the desktop
+  command and the CLI. It fixes a desktop defect: exporting a VTT file as SRT
+  failed because the VTT template was handed to the SRT writer.
+- **CI:** cargo jobs keep their target directory on the runner
+  (`$HOME/.cache/housecat-ci/<job>`); the MSRV and target-gated compile jobs
+  run on master, nightly and on demand, not on pull-request pushes. Removing
+  the artifact upload broke `npm run test:release`, which required that
+  pinned line; fixed. #38's frontend job has passed in CI.
+- **Slint:** a real-key editor self-test (11 window checks through UI
+  Automation, 7 database checks) and a CI job for `crates/housecat-slint` are
+  on #39.
+- **Desktop isolation:** the Tauri app has a `--db` flag, which moves the
+  database, backups, logs and restore staging. It does not move the webview
+  profile or the credential service, and two commands always report the real
+  data directory. A PR that closes those gaps (`HOUSECAT_DATA_DIR`, an
+  isolated credential service, a refusal to self-test on real data) is in
+  progress on `desktop/isolated-data-dir`; no automated run of the Tauri app
+  happens before it.
+
 ## Open items
 
 - #38, #37, #39, #40: waiting for CI. #38 may merge into `master` when green
