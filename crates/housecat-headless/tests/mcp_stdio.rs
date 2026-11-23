@@ -63,6 +63,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "file_export",
     // L07-03: preserved DOCX delivery.
     "file_reimport",
+    "segment_variants",
+    "segment_variant_edit",
     "file_export_preserved",
     "project_backup",
     "project_restore",
