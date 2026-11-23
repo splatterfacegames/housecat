@@ -31,6 +31,9 @@ pub struct DeepLProvider {
     api_key: String,
     client: Client,
     is_free_api: bool,
+    /// Set only by [`DeepLProvider::with_base_url`]; `None` means DeepL's own
+    /// free or pro host, chosen from the key.
+    base_url_override: Option<String>,
 }
 
 impl DeepLProvider {
@@ -40,10 +43,21 @@ impl DeepLProvider {
             api_key,
             client: Client::new(),
             is_free_api,
+            base_url_override: None,
         }
     }
 
+    /// Send requests to `base_url` instead of DeepL's own host. For a
+    /// DeepL-compatible proxy, and for tests that check what goes on the wire.
+    pub fn with_base_url(mut self, base_url: String) -> Self {
+        self.base_url_override = Some(base_url.trim_end_matches('/').to_string());
+        self
+    }
+
     fn base_url(&self) -> &str {
+        if let Some(base_url) = &self.base_url_override {
+            return base_url;
+        }
         if self.is_free_api {
             "https://api-free.deepl.com/v2"
         } else {
