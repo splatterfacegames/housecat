@@ -27,8 +27,13 @@ enum Commands {
     Project(cli::project::ProjectArgs),
     File(cli::file::FileArgs),
     Segment(cli::segment::SegmentArgs),
+    /// Segmentation rules: preview boundaries, show a project's rules, and
+    /// print the per-format policy.
+    Segmentation(cli::segmentation::SegmentationArgs),
     Tm(cli::tm::TmArgs),
     Glossary(cli::glossary::GlossaryArgs),
+    /// Byron kits: read-only import, kit diff, translator returns
+    Byron(cli::byron::ByronArgs),
     Pretranslate(cli::pretranslate::PretranslateArgs),
     Mt(cli::mt::MtArgs),
     Qa(cli::qa::QaArgs),
@@ -54,8 +59,10 @@ async fn main() -> anyhow::Result<()> {
         Commands::Project(args) => args.run(&runtime).await?,
         Commands::File(args) => args.run(&runtime).await?,
         Commands::Segment(args) => args.run(&runtime).await?,
+        Commands::Segmentation(args) => args.run(&runtime).await?,
         Commands::Tm(args) => args.run(&runtime).await?,
         Commands::Glossary(args) => args.run(&runtime).await?,
+        Commands::Byron(args) => args.run(&runtime).await?,
         Commands::Pretranslate(args) => args.run(&runtime).await?,
         Commands::Mt(args) => args.run(&runtime).await?,
         Commands::Qa(args) => args.run(&runtime).await?,

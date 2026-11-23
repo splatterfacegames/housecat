@@ -3,6 +3,7 @@
 pub mod project;
 pub mod file;
 pub mod segment;
+pub mod segmentation;
 pub mod tm;
 pub mod glossary;
 pub mod pretranslate;
@@ -14,6 +15,7 @@ pub mod voice;
 pub mod context;
 pub mod prompt;
 pub mod db;
+pub mod byron;
 
 use std::path::PathBuf;
 use std::sync::Arc;

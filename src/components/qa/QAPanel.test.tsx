@@ -70,6 +70,7 @@ function segment(projectId: string, fileId: string, id: string, target = 'Target
     segment_number: 0,
     source: 'Source',
     target,
+    target_present: target !== '',
     status: 'translated',
     locked: false,
     staged: false,

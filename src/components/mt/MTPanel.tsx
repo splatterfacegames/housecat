@@ -630,11 +630,13 @@ export function MTPanel() {
   useEffect(() => {
     const verificationKey = glossaryVerificationKeyRef.current;
     const glossaryIds = currentProject?.settings.glossary_ids ?? [];
+    const requestedProjectId = currentProject?.id;
     const requestedSource = liveSegment?.source;
     if (
       !verificationKey ||
       !currentResult ||
       !resultIdentity ||
+      !requestedProjectId ||
       !requestedSource ||
       glossaryIds.length === 0
     ) {
@@ -652,7 +654,7 @@ export function MTPanel() {
     let cancelled = false;
 
     glossaryApi
-      .findMatchingTerms(requestedSource, [...glossaryIds])
+      .findMatchingTerms(requestedProjectId, requestedSource)
       .then((entries) => {
         if (cancelled) return;
         const currentHints = glossaryHintsFromEntries(entries);
@@ -950,8 +952,8 @@ export function MTPanel() {
       if (glossaryIds?.length) {
         try {
           const entries = await glossaryApi.findMatchingTerms(
-            requestedSegment.source,
-            glossaryIds
+            requestedSegment.project_id,
+            requestedSegment.source
           );
           glossaryHints = glossaryHintsFromEntries(entries);
         } catch {
@@ -1023,8 +1025,8 @@ export function MTPanel() {
         let currentGlossaryHints: GlossaryHint[];
         try {
           const currentEntries = await glossaryApi.findMatchingTerms(
-            requestedSegment.source,
-            requestedGlossaryIds
+            requestedSegment.project_id,
+            requestedSegment.source
           );
           currentGlossaryHints = glossaryHintsFromEntries(currentEntries);
         } catch {

@@ -143,28 +143,60 @@ impl<'a> CharacterCardRepository<'a> {
         let now = chrono::Utc::now();
         let json = serde_json::to_string(data).unwrap_or_else(|_| "{}".to_string());
 
-        tx.execute(
-            "UPDATE character_cards
-             SET name = ?, data = ?, avatar_path = ?, revision = ?, modified_at = ?
-             WHERE id = ?",
-            params![
-                data.name,
-                json,
-                avatar_path,
-                revision,
-                now.to_rfc3339(),
-                id.to_string(),
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO character_card_revisions (card_id, revision, data, note, created_at)
-             VALUES (?, ?, ?, ?, ?)",
-            params![id.to_string(), revision, json, note, now.to_rfc3339()],
-        )?;
+        // The writes run inside the producer's edit closure so the card's
+        // owner chain records the exact before and after of this save. A card
+        // edited outside the producers leaves a gap every later producer has
+        // to reconcile, and an archive cannot then show what changed.
+        Self::record_card_update(&tx, &super::archive_store::AssetStore::for_database(self.db), id, |tx| {
+            tx.execute(
+                "UPDATE character_cards
+                 SET name = ?, data = ?, avatar_path = ?, revision = ?, modified_at = ?
+                 WHERE id = ?",
+                params![
+                    data.name,
+                    json,
+                    avatar_path,
+                    revision,
+                    now.to_rfc3339(),
+                    id.to_string(),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO character_card_revisions (card_id, revision, data, note, created_at)
+                 VALUES (?, ?, ?, ?, ?)",
+                params![id.to_string(), revision, json, note, now.to_rfc3339()],
+            )?;
+            Ok(())
+        })?;
         let saved = Self::card_on(&tx, id)?.ok_or(super::DbError::NotInitialized)?;
         tx.commit()?;
 
         Ok(saved)
+    }
+
+    /// Record an ordinary card edit in the card's owner chain.
+    ///
+    /// A card edited outside the producers leaves a gap every later producer
+    /// has to reconcile, and an archive cannot show what changed. The rows are
+    /// already written when this runs, so the producer's own edit closure has
+    /// nothing left to do — it captures the before and after around them.
+    fn record_card_update(
+        tx: &Connection,
+        store: &super::archive_store::AssetStore,
+        id: &Uuid,
+        edit: impl FnOnce(&Connection) -> crate::db::archive_store::ArchiveStoreResult<()>,
+    ) -> DbResult<()> {
+        let owner = crate::services::assets::OwnerRef {
+            table: super::archive_store::OwnerTable::CharacterCards,
+            id: *id,
+        };
+        // A card that predates the asset catalog has no chain; adopting it here
+        // records its pre-edit state as the chain's opening fact.
+        crate::services::assets::adopt_owner_if_new_in_tx(tx, store, owner)
+            .map_err(|error| super::DbError::Validation(error.to_string()))?;
+        crate::services::assets::update_owner_in_tx(tx, store, owner, edit)
+            .map(|_| ())
+            .map_err(|error| super::DbError::Validation(error.to_string()))
     }
 
     /// Save a card through an active project context.  Shared cards retain a
@@ -195,34 +227,60 @@ impl<'a> CharacterCardRepository<'a> {
         let now = chrono::Utc::now();
         let json = serde_json::to_string(data).unwrap_or_else(|_| "{}".to_string());
 
-        tx.execute(
-            "UPDATE character_cards
-             SET name = ?, data = ?, avatar_path = ?, revision = ?, modified_at = ?
-             WHERE id = ?",
-            params![
-                data.name,
-                json,
-                avatar_path,
-                revision,
-                now.to_rfc3339(),
-                id.to_string(),
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO character_card_revisions (card_id, revision, data, note, created_at)
-             VALUES (?, ?, ?, ?, ?)",
-            params![id.to_string(), revision, json, note, now.to_rfc3339()],
-        )?;
+        Self::record_card_update(&tx, &super::archive_store::AssetStore::for_database(self.db), id, |tx| {
+            tx.execute(
+                "UPDATE character_cards
+                 SET name = ?, data = ?, avatar_path = ?, revision = ?, modified_at = ?
+                 WHERE id = ?",
+                params![
+                    data.name,
+                    json,
+                    avatar_path,
+                    revision,
+                    now.to_rfc3339(),
+                    id.to_string(),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO character_card_revisions (card_id, revision, data, note, created_at)
+                 VALUES (?, ?, ?, ?, ?)",
+                params![id.to_string(), revision, json, note, now.to_rfc3339()],
+            )?;
+            Ok(())
+        })?;
         let saved = Self::card_on(&tx, id)?.ok_or(super::DbError::NotInitialized)?;
         tx.commit()?;
         Ok(saved)
     }
 
+    /// Share a card owned by another project with `project_id`.
+    ///
+    /// This is the share-grant producer the archive contract was missing:
+    /// the link row and the `share false/true` event on the project's chain
+    /// for the card are written in one transaction (archive contract,
+    /// "Ordinary historical source/avatar retention"). The owner cannot
+    /// share its own card, and an existing link is refused rather than
+    /// recorded twice.
+    pub fn link_card_to_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        crate::services::assets::grant_share_in_tx(&tx, &store, *project_id, *id)
+            .map_err(|e| super::DbError::Validation(e.to_string()))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Remove a shared card from one project without touching its owner or any
     /// other project's state.
+    ///
+    /// The link removal is recorded as a `share true/false` event on the
+    /// project's chain for the card; a link that predates the catalog opens
+    /// that chain with `adopt true/true` first. The rest of the unlink
+    /// (speaker links, rework requests) is unchanged.
     pub fn unlink_card_from_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
         let mut conn = self.db.get()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(card) = Self::card_for_project_on(&tx, project_id, id)? else {
             return Err(super::DbError::Validation(
                 "That character card is not available in the active project".to_string(),
@@ -235,16 +293,12 @@ impl<'a> CharacterCardRepository<'a> {
             ));
         }
 
-        let removed = tx.execute(
-            "DELETE FROM project_character_cards
-             WHERE project_id = ? AND character_card_id = ?",
-            params![project_id.to_string(), id.to_string()],
-        )?;
-        if removed == 0 {
-            return Err(super::DbError::Validation(
-                "That character card is not linked to the active project".to_string(),
-            ));
-        }
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        crate::services::assets::revoke_share_in_tx(&tx, &store, *project_id, *id).map_err(|e| {
+            super::DbError::Validation(format!(
+                "That character card is not linked to the active project: {e}"
+            ))
+        })?;
         tx.execute(
             "DELETE FROM speaker_card_links WHERE project_id = ? AND card_id = ?",
             params![project_id.to_string(), id.to_string()],
@@ -273,7 +327,17 @@ impl<'a> CharacterCardRepository<'a> {
             ));
         }
 
-        tx.execute("DELETE FROM character_cards WHERE id = ?", [id.to_string()])?;
+        // The delete producer removes the row and closes the card's chain,
+        // retaining every asset generation as history.
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        let owner = crate::services::assets::OwnerRef {
+            table: super::archive_store::OwnerTable::CharacterCards,
+            id: *id,
+        };
+        crate::services::assets::adopt_owner_if_new_in_tx(&tx, &store, owner)
+            .map_err(|error| super::DbError::Validation(error.to_string()))?;
+        crate::services::assets::delete_owner_in_tx(&tx, &store, owner)
+            .map_err(|error| super::DbError::Validation(error.to_string()))?;
         tx.commit()?;
         Ok(())
     }
@@ -900,13 +964,13 @@ mod tests {
             index,
             format!("line {index}"),
         );
-        segment.target = target.to_string();
+        segment.set_target(target.to_string());
         segment.status = SegmentStatus::Translated;
         segment.metadata.resname = resname.map(str::to_string);
         conn.execute(
             "INSERT INTO segments
-             (id, file_id, project_id, idx, source, target, status, locked, staged, metadata, created_at, modified_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'translated', 0, 0, ?, ?, ?)",
+             (id, file_id, project_id, idx, source, target, target_present, status, locked, staged, metadata, created_at, modified_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'translated', 0, 0, ?, ?, ?)",
             params![
                 segment.id.to_string(),
                 file_id,
@@ -914,6 +978,7 @@ mod tests {
                 index,
                 segment.source,
                 segment.target,
+                segment.target_present,
                 serde_json::to_string(&segment.metadata).unwrap(),
                 modified_at,
                 modified_at,
@@ -940,6 +1005,60 @@ mod tests {
         assert_eq!(stored.revision, 1);
         assert_eq!(repo.list_revisions(&card.id).unwrap().len(), 1);
         assert_eq!(repo.list_cards(&project_id).unwrap().len(), 1);
+    }
+
+    /// Packet L00-02, item 7: the ordinary card paths record themselves in the
+    /// card's owner chain. A card edited or deleted outside the producers
+    /// leaves a gap every later producer has to reconcile, and an archive
+    /// cannot show what changed.
+    #[test]
+    fn ordinary_card_edits_and_deletion_are_recorded_in_the_owner_chain() {
+        let (db, project_id) = setup();
+        let repo = CharacterCardRepository::new(&db);
+        let card = card(&project_id, "Ines");
+        repo.create_card(&card).unwrap();
+
+        let actions = |card_id: &Uuid| -> Vec<String> {
+            let conn = db.get().unwrap();
+            let mut statement = conn
+                .prepare("SELECT action FROM asset_owner_events WHERE owner_row_id = ? ORDER BY sequence")
+                .unwrap();
+            let rows = statement
+                .query_map([card_id.to_string()], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>();
+            rows
+        };
+
+        // A card that predates the catalog opens its chain at its first edit,
+        // with the pre-edit state as the opening fact.
+        let edited = CharacterCardData { name: "Ines".to_string(), personality: "brusque".to_string(), ..Default::default() };
+        repo.save_card(&card.id, &edited, None, Some("tightened her voice")).unwrap();
+        assert_eq!(actions(&card.id), vec!["adopt", "update"]);
+
+        // A second edit appends one more update, not another adopt.
+        let again = CharacterCardData { name: "Ines".to_string(), personality: "warmer".to_string(), ..Default::default() };
+        repo.save_card(&card.id, &again, None, None).unwrap();
+        assert_eq!(actions(&card.id), vec!["adopt", "update", "update"]);
+
+        // The before/after of the last edit are exactly the two texts.
+        let conn = db.get().unwrap();
+        let (before, after): (String, String) = conn
+            .query_row(
+                "SELECT before_row, after_row FROM asset_owner_events WHERE owner_row_id = ? ORDER BY sequence DESC LIMIT 1",
+                [card.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(before.contains("brusque"), "{before}");
+        assert!(after.contains("warmer"), "{after}");
+        drop(conn);
+
+        // Deleting closes the chain and retains every event.
+        repo.delete_card_globally(&project_id, &card.id).unwrap();
+        assert_eq!(actions(&card.id), vec!["adopt", "update", "update", "delete"]);
+        assert!(repo.get_card(&card.id).unwrap().is_none());
     }
 
     #[test]

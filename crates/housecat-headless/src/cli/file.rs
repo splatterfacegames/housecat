@@ -4,12 +4,18 @@ use uuid::Uuid;
 use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
 use housecat_core::models::Segment;
+use housecat_core::parser::ParsedFile;
+// Import and export live in `housecat_core::services::file_io` now; the
+// tests below still exercise the parsers directly.
+#[cfg(test)]
+#[allow(unused_imports)]
 use housecat_core::parser::{
-    BilingualParser, detect_format, parse_file_by_format,
+    BilingualParser, detect_format,
     XliffParser, SdlXliffParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
-    PoParser, ResxParser, PropertiesParser, HtmlParser, CsvParser, ParsedFile,
+    PoParser, ResxParser, PropertiesParser,
 };
+use housecat_core::services::file_io::{self, ImportOutcome, OutsidePlacement};
 use housecat_core::services::{tmx_io, voice};
 
 use super::Runtime;
@@ -36,6 +42,44 @@ enum FileCommand {
         /// Format: xliff, sdlxliff, json, srt, vtt, markdown, yaml, android_xml, po, resx, properties
         #[arg(long, default_value = "xliff")]
         format: String,
+    },
+    /// Export a preserved DOCX through the accepted engine, rendering the
+    /// translated package from the committed target pairs under an export
+    /// lease. A legacy DOCX project (no preserved epoch) is refused with
+    /// `legacy_project`; run its explicit conversion first.
+    ExportPreserved {
+        file_id: String,
+        /// Output path; replaced atomically, untouched on any failure
+        output_path: String,
+    },
+    /// Reimport a file from disk, reconciling it against the stored
+    /// segments instead of replacing them.
+    ///
+    /// Unchanged units keep their identity, target presence pair, status,
+    /// notes, lock, speaker, phase and revision history; a unit whose source
+    /// changed keeps its translation and is flagged for review; a removed
+    /// unit that carried work is retained in the operation ledger. The whole
+    /// thing is one transaction and one ledger operation.
+    Reimport {
+        file_id: String,
+    },
+    /// List the worked segments reimports have removed from a file and that
+    /// can be restored
+    SetAside {
+        file_id: String,
+    },
+    /// Restore segments a reimport set aside. Restores all of them unless
+    /// --segment names some. Each comes back with its id, translation,
+    /// status, lock, notes and revision history, appended to the end of the
+    /// file. Running it twice changes nothing the second time.
+    RestoreRemoved {
+        file_id: String,
+        /// A segment id to restore; repeat for several
+        #[arg(long = "segment")]
+        segments: Vec<String>,
+        /// Report what would be restored without writing anything
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Import a TMX file into a translation memory
     ImportTmx {
@@ -73,6 +117,7 @@ enum FileCommand {
 /// an agent importing a VTT must reach the same database state a human does,
 /// or the attribution work queue comes back empty for the one caller that
 /// cannot look at the file itself.
+#[cfg_attr(not(test), allow(dead_code))] // the adapters import through services::file_io
 pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> Vec<Segment> {
     parsed
         .segments
@@ -96,6 +141,7 @@ pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id:
 ///
 /// Shared with the MCP shell. The warning goes to stderr, which is the only
 /// stream it may use there: stdout is the JSON-RPC transport.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segments: &[Segment]) {
     if !segments.iter().any(|s| s.speaker_raw.is_some()) {
         return;
@@ -106,134 +152,167 @@ pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segmen
     }
 }
 
+/// The one body behind `file import` of a `.docx` and the MCP `file_import`
+/// of one (packet L00-02, item 2): the preserved service registers the
+/// original as the file's current epoch and binds every unit. The legacy
+/// string parser is no longer an import route for DOCX; a legacy project
+/// reaches it only through `convert_legacy_docx_project`. A second import
+/// of the same path is the service's refusal naming the current epoch.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn import_docx(
+    db: &Database,
+    project_id: Uuid,
+    path: &std::path::Path,
+) -> Result<housecat_core::services::docx_delivery::DocxImportReceipt, String> {
+    use housecat_core::db::archive_store::AssetStore;
+    use housecat_core::services::docx_delivery::import_docx_preserved;
+
+    let store = AssetStore::for_database(db);
+    import_docx_preserved(db, &store, project_id, path)
+        .map_err(|error| format!("{}: {error}", error.code()))
+}
+
+/// The one body behind `file export-preserved` and the MCP
+/// `file_export_preserved` tool: the asset store beside the database, the
+/// service call, and the service's machine code in front of its message.
+pub(crate) fn export_preserved(
+    db: &Database,
+    file_id: Uuid,
+    output_path: &std::path::Path,
+) -> Result<housecat_core::services::docx_delivery::DocxExportReceipt, String> {
+    use housecat_core::db::archive_store::AssetStore;
+    use housecat_core::services::docx_delivery::{export_docx_preserved, DocxExportRequest};
+
+    let store = AssetStore::for_database(db);
+    export_docx_preserved(
+        db,
+        &store,
+        &DocxExportRequest {
+            file_id,
+            destination: output_path,
+            expected_revisions: &[],
+        },
+    )
+    .map_err(|error| format!("{}: {error}", error.code()))
+}
+
+/// Reconcile one project file against the source on disk.
+///
+/// The body the CLI subcommand and the MCP tool both run, and the same
+/// `services::reconcile::reconcile_file` the desktop `reimport_file` command
+/// calls: there is one reimport in the product, not three.
+pub(crate) fn reconcile(
+    db: &Database,
+    file_id: Uuid,
+    actor: &str,
+) -> Result<housecat_core::services::reconcile::ReconcileReceipt, String> {
+    file_io::reimport_file(db, file_id, actor).map_err(|error| error.to_string())
+}
+
+/// What `file reimport` prints and the MCP `file_reimport` tool returns: the
+/// reconciliation receipt, plus a `notice` when worked segments were set
+/// aside, saying how many and how to restore them.
+pub(crate) fn reimport_json(
+    receipt: &housecat_core::services::reconcile::ReconcileReceipt,
+) -> serde_json::Result<serde_json::Value> {
+    let mut value = serde_json::to_value(receipt)?;
+    if let (Some(notice), Some(object)) = (file_io::set_aside_notice(receipt), value.as_object_mut()) {
+        object.insert("notice".to_string(), serde_json::Value::String(notice));
+    }
+    Ok(value)
+}
+
+/// What `file import` prints, and what the MCP `file_import` tool returns.
+///
+/// A new file reports its id, name, segment count and source language, as it
+/// always has. A `.docx` reports the preserved service's receipt. A path the
+/// project already held reports the same four keys plus the reconciliation
+/// receipt under `reconciled`, so a caller can see that nothing was replaced.
+pub(crate) fn import_outcome_json(outcome: &ImportOutcome) -> serde_json::Result<serde_json::Value> {
+    match outcome {
+        ImportOutcome::PreservedDocx(receipt) => serde_json::to_value(receipt),
+        ImportOutcome::New(imported) => {
+            if let Some(warning) = &imported.speaker_resolution_warning {
+                // stderr: stdout is the JSON result (and the MCP transport).
+                eprintln!("Warning: speaker alias resolution failed after import: {warning}");
+            }
+            Ok(serde_json::json!({
+                "file_id": imported.file.id.to_string(),
+                "filename": imported.file.filename,
+                "segment_count": imported.segments.len(),
+                "source_lang": imported.source_lang,
+            }))
+        }
+        ImportOutcome::Reconciled(receipt) => Ok(serde_json::json!({
+            "file_id": receipt.file_id.to_string(),
+            "filename": receipt.filename,
+            "segment_count": receipt.segment_count,
+            "source_lang": receipt.source_lang,
+            "reconciled": reimport_json(receipt)?,
+        })),
+    }
+}
+
 impl FileArgs {
     pub async fn run(&self, rt: &Runtime) -> anyhow::Result<()> {
         match &self.cmd {
             FileCommand::Import { project_id, file_path } => {
                 let project_uuid = Uuid::parse_str(project_id)?;
                 let path = PathBuf::from(file_path);
-                let format = detect_format(&path);
-                let parsed = parse_file_by_format(&path, format).map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                let filename = path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-
-                let project_repo = ProjectRepository::new(&rt.db);
-                let project = project_repo.get_project(&project_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?
-                    .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
-
-                let project_path = PathBuf::from(&project.path);
-                let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
-                let canonical_project = project_path.canonicalize().unwrap_or_else(|_| project_path.clone());
-
-                let stored_path = if let Ok(rel) = canonical_file.strip_prefix(&canonical_project) {
-                    rel.to_path_buf()
-                } else {
-                    canonical_file
-                };
-
-                use housecat_core::models::{ProjectFile, FileStats};
-                let project_file = ProjectFile {
-                    id: Uuid::new_v4(),
-                    project_id: project_uuid,
-                    filename: filename.clone(),
-                    format,
-                    relative_path: stored_path,
-                    imported_at: chrono::Utc::now(),
-                    modified_at: chrono::Utc::now(),
-                    stats: FileStats {
-                        total_segments: parsed.segments.len() as u32,
-                        translated_segments: parsed.segments.iter().filter(|s| !s.target.is_empty()).count() as u32,
-                        total_words: 0,
-                        translated_words: 0,
-                    },
-                    // The parser's file-level metadata, kept so export can
-                    // rebuild the original document. VTT refuses to export
-                    // without its template.
-                    metadata: parsed.metadata.properties.clone(),
-                };
-
-                project_repo.add_file(&project_file)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                let segments = parsed_to_segments(&parsed, project_file.id, project_uuid);
-
-                let segment_repo = SegmentRepository::new(&rt.db);
-                segment_repo.bulk_insert_segments(&segments)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                resolve_imported_speakers(&rt.db, &project_uuid, &segments);
-
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "file_id": project_file.id.to_string(),
-                    "filename": filename,
-                    "segment_count": segments.len(),
-                    "source_lang": parsed.source_lang,
-                }))?);
+                // One implementation for desktop, CLI and MCP. The CLI leaves
+                // a file outside the project where it is.
+                let outcome = file_io::import_file(
+                    &rt.db,
+                    project_uuid,
+                    &path,
+                    OutsidePlacement::ReferenceInPlace,
+                    "cli:reimport",
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&import_outcome_json(&outcome)?)?);
             }
             FileCommand::Export { file_id, output_path, format } => {
                 let file_uuid = Uuid::parse_str(file_id)?;
-                let path = PathBuf::from(output_path);
-                let segment_repo = SegmentRepository::new(&rt.db);
-                let segments = segment_repo.list_segments_by_file(&file_uuid)
+                // One implementation for desktop, CLI and MCP.
+                file_io::export_file(&rt.db, file_uuid, &PathBuf::from(output_path), format)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                let project_repo = ProjectRepository::new(&rt.db);
-                let file_info = project_repo.get_file(&file_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?
-                    .ok_or_else(|| anyhow::anyhow!("File not found"))?;
-
-                // Core's projection, not a third copy of it: `save-all` below
-                // writes the same segments through the same function, and the
-                // two must not disagree about what a segment carries back out.
-                //
-                // The stored template describes the document this file was
-                // imported from, so it only applies when writing that same
-                // format back. Handing a VTT template to the SRT writer asks it
-                // to patch cues into a document it did not come from.
-                // `--format` takes format ids (`android_xml`, `sdlxliff`), not
-                // just extensions — `from_extension("android_xml")` is
-                // Unknown, which would withhold the template the writer needs.
-                let requested = {
-                    let by_id = housecat_core::models::FileFormat::from_id(&format);
-                    if by_id == housecat_core::models::FileFormat::Unknown {
-                        housecat_core::models::FileFormat::from_extension(&format)
-                    } else {
-                        by_id
-                    }
-                };
-                let same_format = requested == file_info.format;
-                let template = if same_format {
-                    file_info.metadata.clone()
-                } else {
-                    Default::default()
-                };
-                let parsed = housecat_core::parser::segments_to_parsed_file(
-                    &segments, file_info.format, &file_info.filename, &template,
-                )?;
-
-                match format.as_str() {
-                    "xliff" => XliffParser::new().write_file(&path, &parsed),
-                    "sdlxliff" => SdlXliffParser::new().write_file(&path, &parsed),
-                    "json" => JsonI18nParser::new().write_file(&path, &parsed),
-                    "srt" => SrtParser::new().write_file(&path, &parsed),
-                    "vtt" => VttParser::new().write_file(&path, &parsed),
-                    "markdown" | "md" => MarkdownParser::new().write_file(&path, &parsed),
-                    "yaml" | "yml" => YamlParser::new().write_file(&path, &parsed),
-                    "android_xml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed),
-                    "po" => PoParser::new().write_file(&path, &parsed),
-                    "resx" => ResxParser::new().write_file(&path, &parsed),
-                    "properties" => PropertiesParser::new().write_file(&path, &parsed),
-                    "html" | "htm" | "xhtml" => HtmlParser::new().write_file(&path, &parsed),
-                    "csv" => CsvParser::new().write_file(&path, &parsed),
-                    "xlsx" => housecat_core::parser::XlsxParser::new().write_file(&path, &parsed),
-                    "lua" => housecat_core::parser::LuaTableParser::new().write_file(&path, &parsed),
-                    _ => return Err(anyhow::anyhow!("Unsupported export format: {}", format)),
-                }.map_err(|e| anyhow::anyhow!("{}", e))?;
 
                 println!("{}", serde_json::json!({ "exported": output_path }));
+            }
+            FileCommand::ExportPreserved { file_id, output_path } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let path = PathBuf::from(output_path);
+                let receipt = export_preserved(&rt.db, file_uuid, &path)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            }
+            FileCommand::Reimport { file_id } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let receipt = reconcile(&rt.db, file_uuid, "cli:reimport")
+                    .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&reimport_json(&receipt)?)?);
+            }
+            FileCommand::SetAside { file_id } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let set_aside = file_io::list_set_aside(&rt.db, file_uuid)
+                    .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&set_aside)?);
+            }
+            FileCommand::RestoreRemoved { file_id, segments, dry_run } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let ids = segments
+                    .iter()
+                    .map(|id| Uuid::parse_str(id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let outcome = file_io::restore_set_aside(
+                    &rt.db,
+                    file_uuid,
+                    (!ids.is_empty()).then_some(ids.as_slice()),
+                    "cli:restore",
+                    *dry_run,
+                )
+                .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
             }
             FileCommand::ImportTmx { tm_id, file_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
@@ -274,9 +353,18 @@ impl FileArgs {
                     let result: anyhow::Result<()> = (|| {
                         let segments = segment_repo.list_segments_by_file(&file_info.id)
                             .map_err(|e| anyhow::anyhow!("reading segments: {}", e))?;
-                        let parsed = housecat_core::parser::segments_to_parsed_file(
+                        let mut parsed = housecat_core::parser::segments_to_parsed_file(
                             &segments, file_info.format, &file_info.filename, &file_info.metadata,
                         ).map_err(|e| anyhow::anyhow!("projecting segments: {}", e))?;
+                        housecat_core::services::variant::project_file_variants(
+                            &rt.db, &segments, &mut parsed,
+                        )
+                        .map_err(|e| anyhow::anyhow!("projecting variants: {}", e))?;
+                        housecat_core::parser::apply_project_language_fallback(
+                            &mut parsed,
+                            project.source_lang.as_str(),
+                            project.target_lang.as_str(),
+                        );
                         housecat_core::parser::write_file_by_format(&full_path, &parsed)
                             .map_err(|e| anyhow::anyhow!("writing file: {}", e))?;
                         Ok(())
@@ -672,6 +760,7 @@ mod tests {
                 id: Some("cue-1".to_string()),
                 source: "おはよう。".to_string(),
                 target: String::new(),
+                target_present: false,
                 state: Some("needs-review-translation".into()),
                 notes: vec!["確認してください".into()],
                 context: Some("scene-1".to_string()),
@@ -705,6 +794,28 @@ mod tests {
     // ---------------------------------------------------------------
     // The export half of the round trip
     // ---------------------------------------------------------------
+
+    /// The rows a legacy DOCX import left behind: the string parser's
+    /// positional segments and no preserved row.
+    fn seed_legacy_docx(rt: &Runtime, project_id: &Uuid, path: &Path, bytes: &[u8]) -> Uuid {
+        use housecat_core::models::{FileFormat, FileStats, ProjectFile};
+        let parsed = housecat_core::parser::DocxParser::new().parse_bytes(bytes).unwrap();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: *project_id,
+            filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+            format: FileFormat::Docx,
+            relative_path: PathBuf::from(path.file_name().unwrap()),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: parsed.metadata.properties.clone(),
+        };
+        ProjectRepository::new(&rt.db).add_file(&file).unwrap();
+        let segments = parsed_to_segments(&parsed, file.id, *project_id);
+        SegmentRepository::new(&rt.db).bulk_insert_segments(&segments).unwrap();
+        file.id
+    }
 
     fn only_file_id(rt: &Runtime, project_id: &Uuid) -> Uuid {
         ProjectRepository::new(&rt.db)
@@ -896,28 +1007,33 @@ SC01_0030,,ナレーション行です。,\r\n";
 
         // --- Formats that read no per-segment properties: byte-identical.
         // These strings were captured from the exporter before this change.
+        //
+        // Updated by L06-05. The captured XLIFF encoded two defects rather
+        // than any speaker behaviour: it had no `source-language`, which
+        // XLIFF 1.2 makes a required attribute of <file> (the pair now comes
+        // from the project this file belongs to), and it wrote
+        // `<target></target>` for segments that have no target at all,
+        // putting empty translations into the client's document. The segment
+        // text, ids and order — what this test is about — are unchanged.
         let xliff = export(&rt, &file_id, &tmp.path().join("out.xlf"), "xliff").await;
         assert_eq!(
             xliff,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <xliff version=\"1.2\" xmlns=\"urn:oasis:names:tc:xliff:document:1.2\">\n  \
-             <file datatype=\"plaintext\" original=\"scene.vtt\">\n    \
+             <file source-language=\"ja\" target-language=\"en\" datatype=\"plaintext\" \
+             original=\"scene.vtt\">\n    \
              <body>\n      \
              <trans-unit id=\"1\">\n        \
-             <source>おはよう。</source>\n        \
-             <target></target>\n      \
+             <source>おはよう。</source>\n      \
              </trans-unit>\n      \
              <trans-unit id=\"2\">\n        \
-             <source>The wind picked up.</source>\n        \
-             <target></target>\n      \
+             <source>The wind picked up.</source>\n      \
              </trans-unit>\n      \
              <trans-unit id=\"3\">\n        \
-             <source>またね。</source>\n        \
-             <target></target>\n      \
+             <source>またね。</source>\n      \
              </trans-unit>\n      \
              <trans-unit id=\"4\">\n        \
-             <source>Hello.\nHi.</source>\n        \
-             <target></target>\n      \
+             <source>Hello.\nHi.</source>\n      \
              </trans-unit>\n    \
              </body>\n  \
              </file>\n\
@@ -948,6 +1064,53 @@ SC01_0030,,ナレーション行です。,\r\n";
         );
     }
 
+    /// `file export-preserved` reaches the service: a legacy DOCX import is
+    /// refused with `legacy_project` naming the conversion entry, nothing
+    /// is written, and the ordinary `file export` DOCX refusal is unchanged.
+    #[tokio::test]
+    async fn export_preserved_reaches_the_service_and_export_is_untouched() {
+        const DOCX: &[u8] =
+            include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        let tmp = TempDir::new("docx-preserved");
+        let rt = runtime();
+        let project_id = make_project(&rt, tmp.path());
+        let file = tmp.path().join("legacy.docx");
+        fs::write(&file, DOCX).unwrap();
+        // A project imported before preserved delivery: the legacy string
+        // parser's rows, seeded directly. `file import` no longer produces
+        // them (L00-02, item 2); the scenario it proved is unchanged.
+        let file_id = seed_legacy_docx(&rt, &project_id, &file, DOCX);
+        let out = tmp.path().join("out.docx");
+
+        let error = FileArgs {
+            cmd: FileCommand::ExportPreserved {
+                file_id: file_id.to_string(),
+                output_path: out.to_string_lossy().into_owned(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("legacy_project: "), "{error}");
+        assert!(error.contains("convert_legacy_docx_project"), "{error}");
+        assert!(!out.exists());
+
+        let error = FileArgs {
+            cmd: FileCommand::Export {
+                file_id: file_id.to_string(),
+                output_path: out.to_string_lossy().into_owned(),
+                format: "docx".into(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(error, "Unsupported export format: docx");
+        assert!(!out.exists());
+    }
+
     /// Cross-format subtitle export must not leak one format's millisecond
     /// separator into the other. Only reachable now that properties survive:
     /// before, both writers always synthesized their own timecodes.
@@ -973,5 +1136,86 @@ SC01_0030,,ナレーション行です。,\r\n";
                 "a WebVTT millisecond separator reached an SRT file: {line}",
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod docx_import_tests {
+    //! Packet L00-02, item 2: `file import` of a `.docx` yields a preserved
+    //! epoch and bound segments; a second import is refused naming it.
+
+    use std::sync::Arc;
+
+    use uuid::Uuid;
+
+    use super::*;
+    use housecat_core::models::{LanguageCode, Project};
+    use housecat_core::AppState;
+
+    const DOCX: &[u8] = include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+
+    fn runtime() -> Runtime {
+        let db = Arc::new(Database::in_memory().expect("in-memory database"));
+        Runtime {
+            state: AppState { db: Arc::clone(&db) },
+            db,
+        }
+    }
+
+    fn count(db: &Database, sql: &str, id: &Uuid) -> i64 {
+        db.get().unwrap().query_row(sql, [id.to_string()], |row| row.get(0)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn import_routes_docx_to_the_preserved_service() {
+        let dir = std::env::temp_dir().join(format!("housecat-cli-docx-{}-{}", std::process::id(), Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("doc.docx");
+        std::fs::write(&source, DOCX).unwrap();
+        let rt = runtime();
+        let project = Project::new(
+            "docx".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            dir.clone(),
+        );
+        ProjectRepository::new(&rt.db).create_project(&project).unwrap();
+        FileArgs {
+            cmd: FileCommand::Import {
+                project_id: project.id.to_string(),
+                file_path: source.to_string_lossy().into_owned(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap();
+        let file_id: String = rt
+            .db
+            .get()
+            .unwrap()
+            .query_row("SELECT id FROM project_files WHERE project_id = ?", [project.id.to_string()], |row| row.get(0))
+            .unwrap();
+        let file_id = Uuid::parse_str(&file_id).unwrap();
+        assert_eq!(count(&rt.db, "SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", &file_id), 1);
+        assert!(count(&rt.db, "SELECT COUNT(*) FROM segments WHERE file_id = ?", &file_id) > 0);
+        assert_eq!(
+            count(&rt.db, "SELECT COUNT(*) FROM segments WHERE file_id = ? AND (target_present <> 0 OR metadata NOT LIKE '%housecat:docx-unit%')", &file_id),
+            0,
+            "every segment is absent and bound; no legacy row"
+        );
+        // A second import is refused naming the epoch; nothing new is written.
+        let error = FileArgs {
+            cmd: FileCommand::Import {
+                project_id: project.id.to_string(),
+                file_path: source.to_string_lossy().into_owned(),
+            },
+        }
+        .run(&rt)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("already_imported"), "{error}");
+        assert_eq!(count(&rt.db, "SELECT COUNT(*) FROM project_files WHERE project_id = ?", &project.id), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

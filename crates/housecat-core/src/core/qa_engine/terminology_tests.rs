@@ -39,7 +39,18 @@ fn snapshot(entries: Vec<GlossaryEntry>) -> GlossarySnapshot {
     GlossarySnapshot::new("qa-engine-test-snapshot", entries).expect("valid glossary snapshot")
 }
 
+/// An **absent** target when `target` is empty, and a present one otherwise.
+///
+/// The old body derived presence from emptiness, which cannot express the
+/// present-empty pair at all. This preserves what every existing test here
+/// meant — `segment("cat", "")` is the never-translated segment — and
+/// [`segment_with_pair`] states the other case explicitly.
 fn segment(source: &str, target: &str) -> Segment {
+    segment_with_pair(source, target, !target.is_empty())
+}
+
+fn segment_with_pair(source: &str, target: &str, present: bool) -> Segment {
+    assert!(present || target.is_empty(), "an absent target must be empty");
     let mut segment = Segment::new(
         Uuid::from_u128(0xf11e),
         Uuid::from_u128(0xcafe),
@@ -47,6 +58,7 @@ fn segment(source: &str, target: &str) -> Segment {
         source.to_owned(),
     );
     segment.target = target.to_owned();
+    segment.target_present = present;
     segment
 }
 
@@ -420,6 +432,10 @@ fn disabled_rules_severity_overrides_and_repeated_rules_are_independent() {
     );
 }
 
+/// The absent target `("", 0)`: nobody has translated this, so the preferred
+/// term really is missing. Unchanged by the presence work — see
+/// `present_empty_target_creates_no_terminology_issue` for the other half of
+/// the pair, which the old helper could not express.
 #[test]
 fn empty_target_still_creates_a_missing_issue() {
     let entry = glossary_entry(10, "cat", "猫");
@@ -447,6 +463,25 @@ fn empty_target_still_creates_a_missing_issue() {
         None,
         Some("猫"),
     );
+}
+
+#[test]
+fn present_empty_target_creates_no_terminology_issue() {
+    let entry = glossary_entry(15, "cat", "猫");
+    let snapshot = snapshot(vec![entry]);
+    let engine = QaEngine::new(profile(vec![terminology_rule(
+        "missing_terminology",
+        "Missing",
+        QaCategory::Terminology,
+        QaSeverity::Error,
+        true,
+    )]));
+
+    let result = engine
+        .check_segment_with_terminology(&segment_with_pair("cat", "", true), &context(&snapshot))
+        .expect("recognition succeeds");
+
+    assert!(result.issues.is_empty(), "{:?}", result.issues);
 }
 
 #[test]

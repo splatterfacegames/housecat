@@ -147,6 +147,7 @@ impl HtmlParser {
                 id: Some(format!("attr-{}", segments.len() + 1)),
                 source: value.to_string(),
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes: Vec::new(),
                 context: Some(format!("<{tag} {name}=…>")),
@@ -187,6 +188,7 @@ impl HtmlParser {
             id: Some(format!("seg-{}", segments.len() + 1)),
             source,
             target: String::new(),
+            target_present: false,
             state: None,
             notes: Vec::new(),
             context: Some(format!("<{}>", open.tag)),
@@ -321,7 +323,7 @@ impl HtmlParser {
         let mut addressed: Vec<&ParsedSegment> = file
             .segments
             .iter()
-            .filter(|s| !s.target.is_empty() && s.target != s.source)
+            .filter(|s| s.target_present && s.target != s.source)
             .collect();
         addressed.sort_by_key(|s| {
             std::cmp::Reverse(
@@ -464,12 +466,14 @@ mod tests {
             .find(|s| s.source.contains("Hello"))
             .unwrap();
         p.target = "Bonjour <b>le monde</b>".to_string();
+        p.target_present = true;
         let img = file
             .segments
             .iter_mut()
             .find(|s| s.source == "Greeting")
             .unwrap();
         img.target = "Salutation".to_string();
+        img.target_present = true;
 
         let mut out = Vec::new();
         HtmlParser::new().write_translated(&mut out, &file).unwrap();

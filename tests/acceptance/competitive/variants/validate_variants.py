@@ -131,6 +131,45 @@ def assert_po_edit_variant_1(actual: Path) -> None:
         fail("PO variant 1 edit did not change variant 1")
 
 
+ARABIC_FORM_COUNT = 6
+
+
+def assert_po_arabic_noop(actual: Path) -> None:
+    source = ROOT / "po-arabic-six-forms.input.po"
+    expected = ROOT / "po-arabic-six-forms.noop.expected.po"
+    if source.read_bytes() != expected.read_bytes():
+        fail("Arabic PO no-op expected fixture is not byte-identical to input")
+    if actual.read_bytes() != expected.read_bytes():
+        fail("Arabic PO no-op output differs byte-for-byte from expected")
+    entry = po_entries(actual)[1]
+    forms = entry.get("msgstr_plural")
+    if not isinstance(forms, dict) or sorted(forms) != list(range(ARABIC_FORM_COUNT)):
+        fail(f"Arabic PO no-op did not retain all six plural forms: {forms}")
+
+
+def assert_po_arabic_edit_all_forms(actual: Path) -> None:
+    """Every one of Arabic's six forms is editable, and only they changed."""
+    before = po_entries(ROOT / "po-arabic-six-forms.input.po")[1]
+    expected = po_entries(ROOT / "po-arabic-six-forms.edit-all-forms.expected.po")[1]
+    observed = po_entries(actual)[1]
+    if observed != expected:
+        fail("Arabic PO edited output does not equal expected entry semantics")
+    changed = sorted(
+        key for key in set(before) | set(observed) if before.get(key) != observed.get(key)
+    )
+    if changed != ["msgstr_plural"]:
+        fail(f"Arabic PO edit changed fields other than plural targets: {changed}")
+    observed_forms = observed["msgstr_plural"]
+    before_forms = before["msgstr_plural"]
+    if sorted(observed_forms) != list(range(ARABIC_FORM_COUNT)):
+        fail(f"Arabic PO edit changed the index set: {sorted(observed_forms)}")
+    unchanged = [i for i in range(ARABIC_FORM_COUNT) if observed_forms[i] == before_forms[i]]
+    if unchanged:
+        fail(f"Arabic PO forms that a translator could not edit: {unchanged}")
+    if len(set(observed_forms.values())) != ARABIC_FORM_COUNT:
+        fail("Arabic PO edit collapsed two forms onto the same text")
+
+
 def assert_po_noop_sparse(actual: Path) -> None:
     source = ROOT / "po-sparse-empty.input.po"
     expected = ROOT / "po-sparse-empty.noop.expected.po"
@@ -211,6 +250,8 @@ def main(argv: list[str]) -> None:
     cases = {
         "po-noop": (assert_po_noop, ROOT / "po-all-forms.noop.expected.po"),
         "po-edit-variant-1": (assert_po_edit_variant_1, ROOT / "po-all-forms.edit-variant-1.expected.po"),
+        "po-arabic-noop": (assert_po_arabic_noop, ROOT / "po-arabic-six-forms.noop.expected.po"),
+        "po-arabic-edit-all-forms": (assert_po_arabic_edit_all_forms, ROOT / "po-arabic-six-forms.edit-all-forms.expected.po"),
         "po-noop-sparse": (assert_po_noop_sparse, ROOT / "po-sparse-empty.noop.expected.po"),
         "po-noop-whitespace-separator": (assert_po_noop_whitespace_separator, ROOT / "po-whitespace-separator.noop.expected.template.po"),
         "po-noop-leading-newline": (assert_po_noop_leading_newline, ROOT / "po-leading-newline.noop.expected.po"),

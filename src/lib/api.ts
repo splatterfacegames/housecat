@@ -27,6 +27,10 @@ import type {
   TmMatch,
   Glossary,
   GlossaryEntry,
+  GlossarySourceForm,
+  GlossaryTargetForm,
+  GlossaryTermHit,
+  SegmentTerminology,
   CommitInfo,
   CommitGraph,
   BranchInfo,
@@ -56,7 +60,7 @@ import type {
   VoiceContext,
   VoiceConsistencyResult,
 } from '../types';
-import type { EditRequest, EditResponse } from '../types/operation';
+import type { ConfirmOutcome, EditRequest, EditRequestV2, EditResponse, EditResponseV2, SegmentSnapshotV2, TargetPresence } from '../types/operation';
 import { emptyCardData } from '../types';
 
 import {
@@ -82,8 +86,7 @@ import {
 } from './mockData';
 import { backendErrorMessage } from './errors';
 import { toast } from '../components/ui/Toast';
-import { glossaryEntryMatchesText } from './glossaryMatching';
-export { glossaryEntryMatchesText } from './glossaryMatching';
+import { byteToUtf16Index, utf16Span } from './textSpans';
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -147,7 +150,7 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'backup_project', 'restore_project', 'restore_project_portable', 'list_project_files',
   'get_project_stats', 'calculate_project_stats', 'pretranslate_project', 'get_segment',
   'list_segments_by_file', 'list_segments_by_project', 'update_segment_target',
-  'apply_segment_edit',
+  'apply_segment_edit', 'apply_segment_edit_v2',
   'confirm_segment', 'lock_segment', 'get_segment_with_context', 'add_segment_note',
   'get_segment_notes', 'find_in_project', 'replace_in_project', 'create_tm', 'get_tm',
   'list_tms', 'delete_tm', 'find_tm_matches', 'add_tu_to_tm', 'concordance_search',
@@ -169,7 +172,7 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'git_analyze_extensions', 'git_track_extension_lfs', 'git_track_extension_text',
   'git_is_lfs_available', 'git_get_untracked_files', 'git_get_uncommitted_changes',
   'git_stage_segments', 'git_unstage_segments', 'git_get_staged_segments',
-  'git_commit_translation_changes', 'import_file', 'reimport_file', 'export_file', 'import_tmx',
+  'git_commit_translation_changes', 'import_file', 'reimport_file', 'restore_removed_segments', 'export_file', 'import_tmx',
   'import_bilingual_to_tm', 'export_tmx', 'translate_with_deepl', 'translate_with_openai',
   'translate_with_ollama', 'test_deepl_connection', 'test_openai_connection',
   'test_ollama_connection', 'detect_ollama_server', 'list_ollama_server_models',
@@ -460,6 +463,20 @@ export class SegmentRevisionConflict extends Error {
   }
 }
 
+/**
+ * A schema-2 receipt must state presence; a snapshot that omits it is not a
+ * V2 snapshot and is refused rather than defaulted from the text. The result
+ * is the same partial-segment view V1 acknowledgements give callers, plus the
+ * pair.
+ */
+function acknowledgedSnapshotV2(snapshot: SegmentSnapshotV2): Segment {
+  if (typeof snapshot.target_present !== 'boolean' || typeof snapshot.target !== 'string' ||
+    (!snapshot.target_present && snapshot.target !== '')) {
+    throw new Error('The edit receipt did not state the target presence');
+  }
+  return snapshot as unknown as Segment;
+}
+
 export const segmentApi = {
   /**
    * A revision-checked edit: the caller presents the revision it read, and the
@@ -481,6 +498,24 @@ export const segmentApi = {
       throw new Error('Revision-checked edits require the desktop application');
     }
     return invoke('apply_segment_edit', { request }, options);
+  },
+
+  /**
+   * The schema-2 twin of `applyEdit`: the patch's `target` is an explicit
+   * `TargetChangeV2` (`'keep'`, `{ set }`, `'unset'`) and the receipt's
+   * snapshot carries `target_present`. Same revision and desktop rules.
+   */
+  applyEditV2: async (
+    request: EditRequestV2,
+    options: ApiInvokeOptions = { notification: 'interactive' }
+  ): Promise<EditResponseV2> => {
+    if (!Number.isSafeInteger(request.expected_revision)) {
+      throw new Error('Edit revision must be a safe integer');
+    }
+    if (!isTauri()) {
+      throw new Error('Revision-checked edits require the desktop application');
+    }
+    return invoke('apply_segment_edit_v2', { request }, options);
   },
 
   get: async (id: string): Promise<Segment | null> => {
@@ -521,14 +556,38 @@ export const segmentApi = {
    * Returns the acknowledged segment for a checked write, so the caller can
    * carry the new revision forward; null when there was nothing to check
    * against.
+   *
+   * With `presence` as well, the write goes through the schema-2 command and
+   * states the target explicitly: `Set(target)` when present, `Unset` when
+   * absent. The acknowledged segment then carries `target_present` from the
+   * receipt. Calls without `presence` keep the V1 command and bytes; the
+   * editor store never makes one (see `updateTargetState`), they remain for
+   * callers outside it.
    */
   updateTarget: async (
     id: string,
     target: string,
     status: SegmentStatus,
     options: ApiInvokeOptions = { notification: 'interactive' },
-    expectedRevision?: number
+    expectedRevision?: number,
+    presence?: TargetPresence
   ): Promise<Segment | null> => {
+    if (isTauri() && expectedRevision !== undefined && presence !== undefined) {
+      if (!Number.isSafeInteger(expectedRevision)) {
+        throw new Error('Edit revision must be a safe integer');
+      }
+      const response = await invoke<EditResponseV2>('apply_segment_edit_v2', {
+        request: {
+          operation_id: crypto.randomUUID(),
+          segment_id: id,
+          expected_revision: expectedRevision,
+          patch: { target: presence === 'present' ? { set: target } : 'unset', status: { set: status } },
+        },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return acknowledgedSnapshotV2(response.outcome.applied.value.segment);
+    }
     if (isTauri() && expectedRevision !== undefined) {
       if (!Number.isSafeInteger(expectedRevision)) {
         throw new Error('Edit revision must be a safe integer');
@@ -553,22 +612,87 @@ export const segmentApi = {
     return null;
   },
 
+  /**
+   * Write the complete target state the editor holds.
+   *
+   * Every target is stated explicitly on the schema-2 wire against the
+   * revision the caller read: `Set(text)`, `Set("")` when present and empty,
+   * `Unset` when absent. The acknowledged segment carries `target_present`
+   * from the receipt. Presence itself is state — it is never computed from
+   * the text here or anywhere else.
+   *
+   * Returns the underlying promise directly: the editor's save queue counts
+   * on the write starting synchronously and settling in one hop.
+   */
+  updateTargetState: (
+    id: string,
+    state: { target: string; present: boolean },
+    status: SegmentStatus,
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision: number
+  ): Promise<Segment | null> => {
+    return segmentApi.updateTarget(id, state.target, status, options, expectedRevision, state.present ? 'present' : 'absent');
+  },
+
+  /**
+   * A status change that leaves the target exactly as it is: schema 2 with
+   * `target: "keep"`, revision-checked. The row's text and presence are the
+   * backend's to keep, so nothing about them travels.
+   */
+  updateStatus: async (
+    id: string,
+    status: SegmentStatus,
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision: number
+  ): Promise<Segment | null> => {
+    if (isTauri()) {
+      const response = await segmentApi.applyEditV2({
+        operation_id: crypto.randomUUID(), segment_id: id,
+        expected_revision: expectedRevision, patch: { target: 'keep', status: { set: status } },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return acknowledgedSnapshotV2(response.outcome.applied.value.segment);
+    }
+    await delay(50);
+    const current = mockSegments.find(s => s.id === id);
+    mockState.updateSegment(id, current?.target ?? '', status);
+    return null;
+  },
+
+  /**
+   * Confirm (mark reviewed) against the revision the caller read. The target
+   * is kept, never restated: a confirmation is a status change.
+   *
+   * This routes to `confirm_segment`, never to `updateStatus`. It used to do
+   * the opposite whenever it had an `expectedRevision` — which under Tauri is
+   * always — so Ctrl+Enter reached `apply_segment_edit_v2` and the segment was
+   * marked reviewed without the project memory ever learning what it said.
+   * Confirm-to-TM was reachable from the desktop *command*, the CLI and MCP,
+   * and not from the editor: the one place a translator actually confirms.
+   *
+   * `confirm_segment` is now itself an edit under the hood, so the operation
+   * journal keeps its row and the memory gets its unit, in one transaction.
+   */
   confirm: async (
     id: string,
     options: ApiInvokeOptions = { notification: 'interactive' },
     expectedRevision?: number
   ): Promise<Segment | void> => {
-    if (isTauri() && expectedRevision !== undefined) {
-      const response = await segmentApi.applyEdit({
-        operation_id: crypto.randomUUID(), segment_id: id,
-        expected_revision: expectedRevision, patch: { status: { set: 'reviewed' } },
-      }, options);
-      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
-      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
-      return response.outcome.applied.value.segment as unknown as Segment;
-    }
     if (isTauri()) {
-      return invoke('confirm_segment', { id }, options);
+      if (expectedRevision !== undefined && !Number.isSafeInteger(expectedRevision)) {
+        throw new Error('Edit revision must be a safe integer');
+      }
+      const outcome = await invoke<ConfirmOutcome>(
+        'confirm_segment',
+        { id, expectedRevision: expectedRevision ?? null },
+        options
+      );
+      if ('conflict' in outcome) throw new SegmentRevisionConflict();
+      const receipt = outcome.confirmed;
+      // The editor's save queue reads the acknowledged revision and nothing
+      // else off this; the receipt is what the backend actually settled on.
+      return { revision: receipt.revision, status: receipt.status } as unknown as Segment;
     }
     await delay(50);
     mockState.updateSegment(id, '', 'approved');
@@ -719,12 +843,19 @@ export const tmApi = {
     precedingSource: string | undefined,
     followingSource: string | undefined,
     fuzzyThreshold: number | undefined,
-    options: ApiInvokeOptions
+    options: ApiInvokeOptions,
+    /**
+     * The segment being looked up. The backend resolves its voice scope from
+     * it when the project has voice matching enabled, which is the only way
+     * a voice-aware match can reach the editor. Omitted, or with voice off,
+     * the lookup behaves exactly as it did before.
+     */
+    segmentId?: string
   ): Promise<TmMatch[]> => {
     if (isTauri()) {
       return invoke('find_tm_matches', {
         request: { sourceText, sourceLang, targetLang, tmIds, projectId,
-          precedingSource, followingSource, fuzzyThreshold },
+          precedingSource, followingSource, fuzzyThreshold, segmentId },
       }, options);
     }
     await delay(150);
@@ -877,6 +1008,59 @@ function fromNativeGlossaryEntry(entry: NativeGlossaryEntry): GlossaryEntry {
     status: entry.status,
     created_at: entry.created_at,
     modified_at: entry.modified_at,
+  };
+}
+
+type NativeTermHit = {
+  entry_id: string;
+  form: GlossarySourceForm | GlossaryTargetForm;
+  matched_text: string;
+  span: { start: number; end: number };
+};
+
+type NativeSegmentTerminology = {
+  snapshot_id: string;
+  comparison_profile_id: string;
+  source_locale: string;
+  target_locale: string;
+  source_hits: NativeTermHit[];
+  target_hits: NativeTermHit[];
+  entries: NativeGlossaryEntry[];
+};
+
+/**
+ * Convert one recognition result at the IPC boundary: native byte spans become
+ * UTF-16 offsets exactly once, and a hit whose span is not on a scalar
+ * boundary is dropped rather than rendered in the wrong place.
+ */
+function fromNativeSegmentTerminology(
+  native: NativeSegmentTerminology,
+  source: string,
+  target: string | undefined
+): SegmentTerminology {
+  const entries = (native.entries ?? []).map(fromNativeGlossaryEntry);
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const convert = (hits: NativeTermHit[], text: string): GlossaryTermHit[] => {
+    const index = byteToUtf16Index(text);
+    return hits.flatMap(hit => {
+      const entry = byId.get(hit.entry_id);
+      const span = utf16Span(hit.span, index);
+      if (!entry || !span) return [];
+      return [{
+        entry,
+        form: hit.form,
+        matchedText: hit.matched_text,
+        start: span.start,
+        end: span.end,
+      }];
+    });
+  };
+  return {
+    snapshotId: native.snapshot_id,
+    comparisonProfileId: native.comparison_profile_id,
+    entries,
+    sourceHits: convert(native.source_hits ?? [], source),
+    targetHits: target === undefined ? [] : convert(native.target_hits ?? [], target),
   };
 }
 
@@ -1080,26 +1264,42 @@ export const glossaryApi = {
     return entries;
   },
 
-  findMatchingTerms: async (
+  /**
+   * Recognize the project's approved terminology in a segment's text.
+   *
+   * There is exactly one matcher, and it is in Rust: this returns the native
+   * recognizer's hits with their spans converted to UTF-16 once, here. No
+   * component may re-scan the text.
+   */
+  recognizeTerms: async (
+    projectId: string,
     text: string,
-    glossaryIds: string[]
-  ): Promise<GlossaryEntry[]> => {
+    target?: string
+  ): Promise<SegmentTerminology> => {
     if (isTauri()) {
-      const nativeEntries = await invoke<NativeGlossaryEntry[]>(
+      const native = await invoke<NativeSegmentTerminology>(
         'find_matching_terms',
-        { text, glossaryIds },
+        { projectId, text, ...(target === undefined ? {} : { target }) },
         {
           notification: 'silent',
           operation: 'glossary-match-refresh',
-          context: { glossaryCount: glossaryIds.length },
+          context: { projectId },
         }
       );
-      return nativeEntries.map(fromNativeGlossaryEntry);
+      return fromNativeSegmentTerminology(native, text, target);
     }
     await delay();
-    return mockGlossaryEntries.filter(e =>
-      glossaryIds.includes(e.glossary_id) && e.status === 'approved' && glossaryEntryMatchesText(e, text)
-    );
+    // The browser mock has no recognizer. Returning nothing is the honest
+    // answer: a JavaScript stand-in was the third implementation this slice
+    // deleted, and a demo that highlights different terms from the product is
+    // worse than one that highlights none.
+    return {
+      snapshotId: 'mock',
+      comparisonProfileId: 'mock',
+      entries: [],
+      sourceHits: [],
+      targetHits: [],
+    };
   },
 
   /** Import a local TBX file into a glossary. Returns the entries inserted. */
@@ -1118,6 +1318,12 @@ export const glossaryApi = {
     }
     await delay(500);
   },
+  /** The activated entries only, for panels that show terms without spans. */
+  findMatchingTerms: async (
+    projectId: string,
+    text: string
+  ): Promise<GlossaryEntry[]> =>
+    (await glossaryApi.recognizeTerms(projectId, text)).entries,
 };
 
 // =============================================================================
@@ -1475,6 +1681,19 @@ export const fileApi = {
       filename,
       segment_count: 25,
     };
+  },
+
+  /** Restore every segment reimports set aside from a file; resolves to how many came back. */
+  restoreRemoved: async (fileId: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke(
+        'restore_removed_segments',
+        { fileId },
+        { notification: 'silent', operation: 'file-restore-removed', context: { fileId } }
+      );
+    }
+    await delay(200);
+    return 0;
   },
 
   reimport: async (fileId: string): Promise<ImportResult> => {

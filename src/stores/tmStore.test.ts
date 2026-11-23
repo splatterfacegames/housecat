@@ -112,8 +112,11 @@ describe('TM request ownership', () => {
       50, { notification: 'silent' }, ownerA
     );
 
+    // L04-05 item 4: the lookup also carries the segment id, which is what
+    // lets the backend resolve a voice scope for a voice-enabled project.
     expect(findMatches).toHaveBeenCalledWith(
-      'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined, 50, expect.anything()
+      'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined, 50,
+      expect.anything(), ownerA.segmentId
     );
     const request = useTmStore.getState().matchRequest!;
     expect(request.matchThreshold).toBe(50);

@@ -9,13 +9,13 @@
 import { memo } from 'react';
 import { highlightTags } from './TagRenderer';
 import { GlossaryHighlighter } from './GlossaryHighlighter';
-import type { GlossaryEntry } from '../../types';
+import type { GlossaryTermHit } from '../../types';
 
 interface SourceTextProps {
   /** Source text to render */
   text: string;
-  /** Glossary terms to highlight */
-  glossaryTerms?: GlossaryEntry[];
+  /** Recognized term occurrences, already in UTF-16 offsets */
+  glossaryHits?: GlossaryTermHit[];
   /** Additional className */
   className?: string;
 }
@@ -25,11 +25,11 @@ interface SourceTextProps {
  */
 export const SourceText = memo(function SourceText({
   text,
-  glossaryTerms = [],
+  glossaryHits = [],
   className = '',
 }: SourceTextProps) {
-  // If no glossary terms, just render with tag highlighting
-  if (!glossaryTerms.length) {
+  // If nothing was recognized, just render with tag highlighting
+  if (!glossaryHits.length) {
     return (
       <span className={className}>
         {highlightTags(text)}
@@ -43,7 +43,7 @@ export const SourceText = memo(function SourceText({
   return (
     <GlossaryHighlighter
       text={text}
-      glossaryTerms={glossaryTerms}
+      glossaryHits={glossaryHits}
       className={className}
       renderText={(segment) => highlightTags(segment)}
     />

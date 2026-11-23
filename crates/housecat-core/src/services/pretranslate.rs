@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{TmContext, TmEngine, TmEngineConfig, VoiceLookup};
-use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
+use crate::db::{Database, DbError, ProjectRepository, SegmentRepository, TmRepository};
 use crate::models::translation_unit::TmMatchType;
 use crate::models::{MatchInfo, MatchType, SegmentStatus};
 use crate::services::tm_match::VoiceScopeResolver;
@@ -159,11 +159,13 @@ fn parse_target_status(name: &str) -> SegmentStatus {
 
 /// Pre-translate every segment of a project from the given translation memories.
 ///
-/// Segments that are locked, or already translated when
+/// Segments that are locked, or whose target is present (`target_present`,
+/// which includes a deliberately empty target) when
 /// `settings.only_untranslated` is set, are counted as skipped and left
 /// untouched. For every remaining segment the best TM match is looked up and
-/// applied when [`classify_match`] says so. A repository failure while writing
-/// one segment is recorded in `errors` and the run continues.
+/// applied when [`classify_match`] says so and the unit carries nonempty
+/// target text. A repository failure while writing one segment is recorded in
+/// `errors` and the run continues.
 pub fn pretranslate_project(
     db: &Arc<Database>,
     project_id: Uuid,
@@ -174,6 +176,18 @@ pub fn pretranslate_project(
     let project = project_repo
         .get_project(&project_id)?
         .ok_or(PretranslateError::ProjectNotFound)?;
+
+    // The memories to pre-translate from: those the caller named, or — when
+    // it named none — the project's own, from `project_tm_links` in priority
+    // order. `settings.tm_ids` is a mirror and is never read here.
+    let resolved;
+    let tm_ids = if tm_ids.is_empty() {
+        let conn = db.get()?;
+        resolved = crate::services::project_resources::project_tm_ids(&conn, &project_id)?;
+        resolved.as_slice()
+    } else {
+        tm_ids
+    };
 
     let segment_repo = SegmentRepository::new(db);
     let segments = segment_repo.list_segments_by_project(&project_id)?;
@@ -203,8 +217,10 @@ pub fn pretranslate_project(
     let mut voice_resolver = VoiceScopeResolver::new(db);
 
     for segment in &segments {
-        // Skip if already translated and only_untranslated is set
-        if settings.only_untranslated && !segment.target.trim().is_empty() {
+        // Recipient eligibility is presence, not text: a present target — a
+        // deliberately blanked line included — is translated and is protected
+        // when `only_untranslated` is set. Only an absent target is filled.
+        if settings.only_untranslated && segment.target_present {
             result.skipped_segments += 1;
             continue;
         }
@@ -254,7 +270,12 @@ pub fn pretranslate_project(
         if let Some(best_match) = matches.first() {
             let decision = classify_match(best_match.match_type, best_match.score, settings);
 
-            if decision != MatchDecision::Skip {
+            // A donor must carry nonempty target text, by the same admission
+            // rule TM writes use. Applying an empty unit would mint a
+            // present-empty target nobody asked for.
+            let donor_has_text = !best_match.tu.target.trim().is_empty();
+
+            if decision != MatchDecision::Skip && donor_has_text {
                 let match_type = match best_match.match_type {
                     TmMatchType::ContextDouble => MatchType::ContextDouble,
                     TmMatchType::ContextSingle => MatchType::ContextSingle,
@@ -287,6 +308,17 @@ pub fn pretranslate_project(
                     // Counted as neither processed nor skipped, as before.
                     result.errors.push(format!("Segment {}: {}", segment.index, e));
                     continue;
+                }
+
+                // The unit was used. `usage_count` is in the `ORDER BY` of
+                // both retrieval queries and had never been incremented by
+                // anything, so the ordering term was dead. A failure to
+                // record it must not fail a pre-translation that already
+                // wrote the segment, so it is recorded like the lock below.
+                if let Err(e) = TmRepository::new(db).record_tu_usage(&best_match.tu.id) {
+                    result
+                        .errors
+                        .push(format!("Segment {}: recording TM usage: {}", segment.index, e));
                 }
 
                 result.processed_segments += 1;
@@ -479,6 +511,140 @@ mod tests {
         assert_eq!(parse_target_status("nonsense"), SegmentStatus::Draft);
     }
 
+    // ---------------------------------------------------------
+    // Target presence (packet L08-03): recipients must be absent,
+    // donors must carry nonempty text.
+    // ---------------------------------------------------------
+
+    mod presence {
+        use super::*;
+        use crate::db::{SegmentRepository, TmRepository};
+        use crate::models::operation_v2::TargetState;
+        use crate::models::{LanguageCode, Segment, TranslationMemory, TranslationUnit};
+
+        fn en() -> LanguageCode {
+            LanguageCode::new_unchecked("en")
+        }
+
+        fn fr() -> LanguageCode {
+            LanguageCode::new_unchecked("fr")
+        }
+
+        struct Fixture {
+            db: Arc<Database>,
+            project: Uuid,
+            file: Uuid,
+            tm: Uuid,
+        }
+
+        fn fixture(donor_target: &str) -> Fixture {
+            let db = Arc::new(Database::in_memory().unwrap());
+            let project = Uuid::new_v4();
+            let file = Uuid::new_v4();
+            {
+                let conn = db.get().unwrap();
+                conn.execute(
+                    "INSERT INTO projects (id,name,source_lang,target_lang,path,settings)
+                     VALUES (?,'Presence','en','fr','.','{}')",
+                    [project.to_string()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO project_files (id,project_id,filename,format,relative_path)
+                     VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+                    rusqlite::params![file.to_string(), project.to_string()],
+                )
+                .unwrap();
+            }
+            let tm_repo = TmRepository::new(&db);
+            let tm = TranslationMemory::new_master("Donor TM".to_string(), en(), fr());
+            tm_repo.create_tm(&tm).unwrap();
+            let tu = TranslationUnit::new(tm.id, en(), fr(), "Hello".into(), donor_target.into());
+            tm_repo.add_tu(&tu).unwrap();
+            Fixture { db, project, file, tm: tm.id }
+        }
+
+        /// Test setup writes the pair explicitly; nothing derives it.
+        fn seed_segment(fixture: &Fixture, index: u32, state: TargetState) -> Uuid {
+            let mut segment = Segment::new(fixture.file, fixture.project, index, "Hello".into());
+            segment.set_target_state(state);
+            segment.status = SegmentStatus::Draft;
+            SegmentRepository::new(&fixture.db).create_segment(&segment).unwrap();
+            segment.id
+        }
+
+        fn pair(fixture: &Fixture, id: Uuid) -> (String, bool) {
+            let segment = SegmentRepository::new(&fixture.db)
+                .get_segment(&id)
+                .unwrap()
+                .unwrap();
+            (segment.target, segment.target_present)
+        }
+
+        #[test]
+        fn present_empty_recipient_is_protected_and_absent_recipient_is_filled() {
+            let fixture = fixture("Bonjour");
+            let absent = seed_segment(&fixture, 0, TargetState::absent());
+            let present_empty = seed_segment(&fixture, 1, TargetState::present(String::new()));
+            let translated = seed_segment(&fixture, 2, TargetState::present("Salut".into()));
+
+            let result = pretranslate_project(
+                &fixture.db,
+                fixture.project,
+                &[fixture.tm],
+                &PreTranslationSettings::default(),
+            )
+            .unwrap();
+
+            assert_eq!(pair(&fixture, absent), ("Bonjour".to_string(), true));
+            assert_eq!(
+                pair(&fixture, present_empty),
+                (String::new(), true),
+                "a deliberately blanked line is a present target and not a recipient"
+            );
+            assert_eq!(pair(&fixture, translated), ("Salut".to_string(), true));
+            assert_eq!(result.processed_segments, 1);
+            assert_eq!(result.skipped_segments, 2);
+        }
+
+        #[test]
+        fn donor_without_target_text_is_refused() {
+            let fixture = fixture("");
+            let absent = seed_segment(&fixture, 0, TargetState::absent());
+
+            let result = pretranslate_project(
+                &fixture.db,
+                fixture.project,
+                &[fixture.tm],
+                &PreTranslationSettings::default(),
+            )
+            .unwrap();
+
+            assert_eq!(
+                pair(&fixture, absent),
+                (String::new(), false),
+                "an empty-target unit must never be applied, not even as (\"\", true)"
+            );
+            assert_eq!(result.processed_segments, 0);
+            assert_eq!(result.skipped_segments, 1);
+            assert!(result.errors.is_empty());
+        }
+
+        #[test]
+        fn whitespace_only_donor_is_refused_like_tm_write_admission() {
+            let fixture = fixture("   ");
+            let absent = seed_segment(&fixture, 0, TargetState::absent());
+            pretranslate_project(
+                &fixture.db,
+                fixture.project,
+                &[fixture.tm],
+                &PreTranslationSettings::default(),
+            )
+            .unwrap();
+            assert_eq!(pair(&fixture, absent), (String::new(), false));
+        }
+    }
+
     #[test]
     fn result_json_shape_is_stable() {
         let json = serde_json::to_value(PreTranslationResult {
@@ -504,5 +670,138 @@ mod tests {
                 "errors": ["Segment 1: boom"],
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod link_and_usage_tests {
+    //! L04-06 items 3 and 5: pre-translation resolves the project's memories
+    //! from `project_tm_links`, and applying a match records the use.
+
+    use super::*;
+
+    use crate::db::test_support::{insert_test_file, insert_test_project};
+    use crate::db::{SegmentRepository, TmRepository};
+    use crate::models::{LanguageCode, Segment, TmType, TranslationMemory, TranslationUnit};
+
+    /// A project with one absent-target segment, and a linked project memory
+    /// holding an exact match for it. Returns `(db, project, tm, tu, segment)`.
+    fn fixture() -> (Arc<Database>, Uuid, Uuid, Uuid, Uuid) {
+        let db = Arc::new(Database::in_memory().unwrap());
+        let project_id = insert_test_project(&db);
+        let file_id = insert_test_file(&db, &project_id);
+
+        let mut tm = TranslationMemory::new_master(
+            "Project".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        tm.tm_type = TmType::Project;
+        let tm_repo = TmRepository::new(&db);
+        tm_repo.create_tm(&tm).unwrap();
+        let tu = TranslationUnit::new(
+            tm.id,
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            "きらい".to_string(),
+            "I hate you.".to_string(),
+        );
+        tm_repo.add_tu(&tu).unwrap();
+
+        let segment = Segment::new(file_id, project_id, 0, "きらい".to_string());
+        SegmentRepository::new(&db)
+            .bulk_insert_segments(std::slice::from_ref(&segment))
+            .unwrap();
+
+        (db, project_id, tm.id, tu.id, segment.id)
+    }
+
+    fn usage_count(db: &Database, tu_id: &Uuid) -> i64 {
+        db.get()
+            .unwrap()
+            .query_row(
+                "SELECT usage_count FROM translation_units WHERE id = ?",
+                [tu_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn target_of(db: &Database, segment_id: &Uuid) -> (String, bool) {
+        db.get()
+            .unwrap()
+            .query_row(
+                "SELECT target, target_present FROM segments WHERE id = ?",
+                [segment_id.to_string()],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+            )
+            .unwrap()
+    }
+
+    /// Item 3: the caller names no memory, and pre-translation uses the
+    /// project's links rather than nothing.
+    #[test]
+    fn pretranslation_with_no_named_memories_uses_the_projects_links() {
+        let (db, project, tm, _, segment) = fixture();
+        crate::services::project_resources::link_tm(&db, &project, &tm, None, false).unwrap();
+
+        let result = pretranslate_project(&db, project, &[], &PreTranslationSettings::default())
+            .unwrap();
+
+        assert_eq!(result.processed_segments, 1, "{result:?}");
+        assert_eq!(result.exact_matches, 1);
+        assert_eq!(target_of(&db, &segment), ("I hate you.".to_string(), true));
+    }
+
+    #[test]
+    fn pretranslation_with_no_links_and_no_named_memories_applies_nothing() {
+        let (db, project, _, _, segment) = fixture();
+
+        let result = pretranslate_project(&db, project, &[], &PreTranslationSettings::default())
+            .unwrap();
+
+        assert_eq!(result.processed_segments, 0, "{result:?}");
+        assert_eq!(result.skipped_segments, 1);
+        assert_eq!(target_of(&db, &segment), (String::new(), false));
+    }
+
+    /// Item 5: `usage_count` is in the `ORDER BY` of both retrieval queries
+    /// and had never been incremented by anything. Applying a match through
+    /// pre-translation records the use exactly once.
+    #[test]
+    fn applying_a_match_records_the_use_exactly_once() {
+        let (db, project, tm, tu, _) = fixture();
+        crate::services::project_resources::link_tm(&db, &project, &tm, None, false).unwrap();
+        assert_eq!(usage_count(&db, &tu), 0, "nothing has used it yet");
+
+        pretranslate_project(&db, project, &[], &PreTranslationSettings::default()).unwrap();
+        assert_eq!(usage_count(&db, &tu), 1);
+
+        // A second run finds the target present and skips it, so nothing is
+        // applied and nothing is counted.
+        let second =
+            pretranslate_project(&db, project, &[], &PreTranslationSettings::default()).unwrap();
+        assert_eq!(second.processed_segments, 0);
+        assert_eq!(usage_count(&db, &tu), 1, "a skipped segment is not a use");
+    }
+
+    /// A match the settings refuse is not a use.
+    #[test]
+    fn a_match_that_is_not_applied_is_not_a_use() {
+        let (db, project, tm, tu, _) = fixture();
+        crate::services::project_resources::link_tm(&db, &project, &tm, None, false).unwrap();
+
+        pretranslate_project(
+            &db,
+            project,
+            &[],
+            &PreTranslationSettings {
+                apply_exact_matches: false,
+                ..PreTranslationSettings::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(usage_count(&db, &tu), 0);
     }
 }

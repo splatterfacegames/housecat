@@ -10,7 +10,7 @@
  */
 
 import { memo, useState, useCallback, useId } from 'react';
-import type { Segment, GlossaryEntry, SegmentStatus } from '../../types';
+import type { Segment, GlossaryTermHit, SegmentStatus } from '../../types';
 import { highlightTags } from './TagRenderer';
 import { SourceText } from './SourceText';
 import { StatusIndicator } from './StatusIndicator';
@@ -32,7 +32,7 @@ interface SegmentRowProps {
   onSelect: () => void;
   compactColumns?: boolean;
   /** Glossary terms to highlight in source (optional) */
-  glossaryTerms?: GlossaryEntry[] | undefined;
+  glossaryHits?: GlossaryTermHit[] | undefined;
 }
 
 export const SegmentRow = memo(function SegmentRow({
@@ -42,7 +42,7 @@ export const SegmentRow = memo(function SegmentRow({
   isSelected,
   onSelect,
   compactColumns = false,
-  glossaryTerms = [],
+  glossaryHits = [],
 }: SegmentRowProps) {
   // _index and _displayIndex are available for future use
   void _index;
@@ -384,7 +384,7 @@ export const SegmentRow = memo(function SegmentRow({
         >
           <SourceText
             text={segment.source}
-            glossaryTerms={glossaryTerms}
+            glossaryHits={glossaryHits}
           />
         </div>
       </div>
@@ -410,6 +410,19 @@ export const SegmentRow = memo(function SegmentRow({
             }}
           >
             {highlightTags(segment.target)}
+          </div>
+        ) : segment.target_present ? (
+          // Present with no text: the translator chose an empty line. It is
+          // distinguishable from a segment nobody has translated yet.
+          <div
+            data-target-presence="present-empty"
+            title="Intentionally empty translation"
+            style={{
+              color: 'var(--hc-text-subtle)',
+              fontStyle: 'italic',
+            }}
+          >
+            (empty)
           </div>
         ) : (
           <div
