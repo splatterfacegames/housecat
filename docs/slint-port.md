@@ -124,7 +124,7 @@ before the React editor is deleted). Unticked means not done or not checked.
 - [ ] Reimport with reconciliation
 - [x] Open a project and a file; segments in file order (tested in `workspace.rs`)
 - [x] Edit a target; it is saved through the revision-checked edit service (tested)
-- [x] Confirm sets `reviewed` and advances (tested for the state change; the advance is window code, not tested)
+- [x] Confirm sets `reviewed` and advances (unit-tested for the state change; the advance, autosave, Ctrl+S and grid keys are covered by the real-key editor check below)
 - [x] A concurrent edit is refused and the row reloads (tested)
 - [x] A locked segment refuses edits (tested)
 - [ ] Segment filter and search; find and replace
@@ -189,6 +189,26 @@ called from Slint without copying it, which the architecture rule forbids:
 Each needs a `services::` function that the Tauri command, the CLI and the
 Slint shell all call. The headless CLI has its own copy of import and export
 today (`crates/housecat-headless/src/cli/file.rs`), which is the same problem.
+
+## Editor check (automated, real keys)
+
+`crates/housecat-slint/checks/editor-check.sh <housecat-slint.exe>
+<housecat-headless.exe> <ui-harness dir> <work dir>` builds a scratch database
+(one project, a four-line Japanese file), drives the window with real key
+presses through jethaForge's `tools/ui-harness`, reads the window back through
+UI Automation, then reads the database.
+
+Run on 2026-11-23 (harness at `eb635f9`): **11 window checks and 7 database
+checks passed, 0 failed.** It types a target, sees "Unsaved", confirms with
+Ctrl+Enter and lands on segment 2 with an empty editor and "1 reviewed" in the
+status bar; types again and waits for autosave; Esc, Down, Enter into segment
+3, types, Ctrl+S; goes back up and finds segment 2's saved text. The database
+then holds segment 1 `reviewed` at revision 1, segments 2 and 3 as drafts with
+the typed text, segment 4 untouched, and exactly three `edit_segment`
+operations by `desktop:local`.
+
+This is the selftest pattern for later slices: a scenario script per slice,
+window state through UI Automation, stored state from the database.
 
 ## IME check (automated)
 
