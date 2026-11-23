@@ -556,15 +556,27 @@ fn every_adapter_reaches_the_shared_variant_service() {
     for adapter in file_adapters {
         let source = std::fs::read_to_string(repo.join(adapter))
             .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        // An adapter either does it itself or, since import and export moved
+        // into `services::file_io`, calls the one service that does.
         assert!(
-            source.contains("index_po_file_variants"),
+            source.contains("index_po_file_variants") || source.contains("file_io::import_file("),
             "{adapter} imports without making plural forms editable",
         );
         assert!(
-            source.contains("project_file_variants"),
+            source.contains("project_file_variants") || source.contains("file_io::export_file("),
             "{adapter} exports without reading the variant rows",
         );
     }
+    let service = std::fs::read_to_string(repo.join("crates/housecat-core/src/services/file_io.rs"))
+        .expect("services/file_io.rs is readable");
+    assert!(
+        service.contains("variant::index_po_file_variants("),
+        "the shared import does not make plural forms editable",
+    );
+    assert!(
+        service.contains("variant::project_file_variants("),
+        "the shared export does not read the variant rows",
+    );
 }
 
 /// Gate 8 — the presence pair is representable end to end through the model

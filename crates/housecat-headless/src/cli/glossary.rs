@@ -177,6 +177,7 @@ impl GlossaryArgs {
                 )
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::json!({ "glossary_id": glossary_id, "exported": output }));
+            }
             GlossaryCommand::Links { project_id } => {
                 let links =
                     project_resources::list_glossary_links(&rt.db, &Uuid::parse_str(project_id)?)

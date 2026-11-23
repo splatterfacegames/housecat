@@ -1396,6 +1396,7 @@ interface EditorState {
    * The target editor claims and clears it when applying.
    */
   pendingTargetInsert: { text: string; selectionToken: string } | null;
+  /**
    * The draft's presence, the other half of the pair. Every read sets it from
    * the row; every edit sets it explicitly. It is never inferred from
    * `editingTarget === ''`: an empty present draft saves as `Set("")`, an

@@ -10,11 +10,142 @@ use quick_xml::writer::Writer;
 use crate::models::FileFormat;
 use super::{
     source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
-    ParserResult,
+    ParserResult, SOURCE_LANGUAGE_KEY, TARGET_LANGUAGE_KEY,
 };
 
 #[path = "xliff_preserved.rs"]
 mod preserved;
+
+/// The XLIFF 1.2 inline elements the reader reconstructs into segment text
+/// and the writer must therefore emit back as markup rather than as escaped
+/// text. Any other `<` in a segment is content and is escaped.
+const INLINE_ELEMENTS: [&str; 9] = ["g", "x", "bx", "ex", "bpt", "ept", "ph", "it", "mrk"];
+
+fn is_inline_element(name: &str) -> bool {
+    INLINE_ELEMENTS.contains(&name)
+}
+
+/// Append a start/empty/end tag for an inline element, with **escaped**
+/// attribute values.
+///
+/// The reader used to re-emit attribute values exactly as it decoded them, so
+/// a value containing `"` or `&` produced a segment string that is not
+/// well-formed XML — and the writer then either escaped the whole tag into
+/// visible text or emitted the malformed attribute.
+fn push_inline_tag(out: &mut String, element: &BytesStart, self_closing: bool) {
+    out.push('<');
+    out.push_str(&String::from_utf8_lossy(element.name().as_ref()));
+    for attr in element.attributes().flatten() {
+        let value = attr
+            .unescape_value()
+            .map(|value| value.into_owned())
+            .unwrap_or_else(|_| String::from_utf8_lossy(&attr.value).to_string());
+        out.push(' ');
+        out.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+        out.push_str("=\"");
+        out.push_str(&quick_xml::escape::escape(&value));
+        out.push('"');
+    }
+    if self_closing {
+        out.push_str("/>");
+    } else {
+        out.push('>');
+    }
+}
+
+/// Length of the inline tag starting at `text[0] == '<'`, or `None` if what
+/// starts there is not one of [`INLINE_ELEMENTS`].
+fn inline_tag_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = 1;
+    if bytes.get(index) == Some(&b'/') {
+        index += 1;
+    }
+    let name_start = index;
+    while bytes
+        .get(index)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+    {
+        index += 1;
+    }
+    if !is_inline_element(&text[name_start..index]) {
+        return None;
+    }
+    // The name must end the tag or be followed by a separator, so `<gone>` is
+    // not mistaken for a `<g>`.
+    match bytes.get(index) {
+        Some(b'>') | Some(b'/') => {}
+        Some(byte) if byte.is_ascii_whitespace() => {}
+        _ => return None,
+    }
+    let mut quote: Option<u8> = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(index + 1),
+            None => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Serialize a segment string for writing: inline markup stays markup,
+/// everything else is escaped content.
+///
+/// The writer previously handed the whole string to `BytesText::new`, which
+/// escapes it, so a reconstructed `<g id="1">` came back out of a round trip
+/// as the visible text `&lt;g id="1"&gt;` — markup turned into words in the
+/// client's deliverable. Escaping only the content keeps `parse → write →
+/// parse` stable in both directions.
+pub(crate) fn serialize_inline_fragment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(offset) = rest.find('<') {
+        out.push_str(&quick_xml::escape::escape(&rest[..offset]));
+        let tail = &rest[offset..];
+        match inline_tag_len(tail) {
+            Some(length) => {
+                out.push_str(&tail[..length]);
+                rest = &tail[length..];
+            }
+            None => {
+                out.push_str("&lt;");
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(&quick_xml::escape::escape(rest));
+    out
+}
+
+/// File-level property naming the XLIFF version a document declared.
+///
+/// It exists because `ProjectFile::format` cannot carry it: a 2.x document
+/// named `.xlf` is detected from its extension as [`FileFormat::Xliff`], so
+/// the stored format says 1.2 while the reader parsed 2.0. Without this the
+/// export had no way to know it was about to downgrade a document.
+pub const XLIFF_VERSION_KEY: &str = "housecat:xliff-version";
+
+/// Record the language pair a document declared into the file-level property
+/// map, so the import adapters persist it and the database projection can
+/// hand it back to the writer. XLIFF 1.2 requires `source-language` on
+/// `<file>`; without this the pair was read, shown to the caller and dropped.
+fn persist_language_pair(
+    metadata: &mut FileMetadata,
+    source_lang: Option<&String>,
+    target_lang: Option<&String>,
+) {
+    if let Some(lang) = source_lang {
+        metadata.properties.insert(SOURCE_LANGUAGE_KEY.to_string(), lang.clone());
+    }
+    if let Some(lang) = target_lang {
+        metadata.properties.insert(TARGET_LANGUAGE_KEY.to_string(), lang.clone());
+    }
+}
 
 /// XLIFF parser supporting both 1.2 and 2.0
 pub struct XliffParser {
@@ -249,6 +380,7 @@ impl XliffParser {
         let mut unit_notes: Vec<String> = Vec::new();
         let mut in_notes = false;
         let mut in_note = false;
+        let mut version = None;
         let mut in_source = false;
         let mut in_target = false;
         let mut current_text = String::new();
@@ -309,6 +441,7 @@ impl XliffParser {
                                     id: segment_id,
                                     source: String::new(),
                                     target: String::new(),
+                                    target_present: false,
                                     state,
                                     notes: Vec::new(),
                                     context: current_unit_name.clone(),
@@ -358,8 +491,6 @@ impl XliffParser {
                             for mut seg in pending_segments.drain(..) {
                                 seg.notes.extend(unit_notes.iter().cloned());
                                 if !seg.source.is_empty() {
-                                    // Import lift, as for 1.2.
-                                    seg.target_present = !seg.target.is_empty();
                                     segments.push(seg);
                                 }
                             }
@@ -370,7 +501,9 @@ impl XliffParser {
                             in_note = false;
                         }
                         b"segment" => {
-                            if let Some(seg) = current_segment.take() {
+                            if let Some(mut seg) = current_segment.take() {
+                                // Import lift, as for 1.2.
+                                seg.target_present = !seg.target.is_empty();
                                 pending_segments.push(seg);
                             }
                         }
@@ -492,6 +625,41 @@ impl BilingualParser for XliffParser {
                 return preserved::write_file(path, file, template);
             }
         }
+        // This writer emits XLIFF 1.2 and only 1.2. A 2.x document must not
+        // leave under its own filename as a 1.2 file as though nothing had
+        // happened — refusing by name is honest; downgrading in silence is
+        // not. The stored format cannot be trusted for this (a 2.x file named
+        // `.xlf` is detected as `Xliff`), so the version the reader recorded
+        // decides.
+        let declared_version = file
+            .metadata
+            .properties
+            .get(XLIFF_VERSION_KEY)
+            .map(String::as_str);
+        if file.format == FileFormat::Xliff2
+            || declared_version.is_some_and(|version| version.starts_with('2'))
+        {
+            return Err(ParserError::Unsupported(format!(
+                "this XLIFF was read as version {} and HouseCat can only write XLIFF 1.2; \
+                 writing it would silently downgrade the client's document. Export it to a \
+                 different format, or re-import it as 1.2.",
+                declared_version.unwrap_or("2.0"),
+            )));
+        }
+
+        // XLIFF 1.2 makes `source-language` required on `<file>`. Emitting the
+        // document without it produces a deliverable a client's tool is
+        // entitled to refuse, and silence is the defect: fail by name, before
+        // anything is created, so no invalid artifact is left behind.
+        let source_lang = file.source_lang.as_deref().filter(|lang| !lang.is_empty()).ok_or_else(|| {
+            ParserError::InvalidFormat(
+                "XLIFF export requires a source language: XLIFF 1.2 makes source-language a \
+                 required attribute of <file>. The file declared none at import and the \
+                 project has none to fall back on."
+                    .to_string(),
+            )
+        })?;
+
         let mut output = File::create(path)?;
         let mut writer = Writer::new_with_indent(&mut output, b' ', 2);
 
@@ -732,6 +900,17 @@ mod tests {
         );
 
         let directory = tempfile::tempdir().unwrap();
+
+        // With the import template the export patches the client's own 2.0
+        // document, so there is nothing to downgrade: it leaves as 2.0.
+        let kept = directory.path().join("kept.xlf");
+        parser.write_file(&kept, &parsed).expect("a 2.0 document exports as itself");
+        assert_eq!(std::fs::read(&kept).unwrap(), XLIFF_20_SAMPLE.as_bytes());
+
+        // Without it (a file imported before templates were stored) the only
+        // writer left is the 1.2 generator, and that is refused.
+        let mut parsed = parsed;
+        parsed.metadata.properties.remove(crate::parser::SOURCE_TEMPLATE_KEY);
         let path = directory.path().join("downgraded.xlf");
         let error = parser
             .write_file(&path, &parsed)
@@ -1037,7 +1216,7 @@ mod tests {
         assert_eq!(result.segments[0].target, "こんにちは世界");
     }
 
-    const XLIFF_20_SAMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    const XLIFF_20_ANNOTATED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ja">
   <file id="f1">
     <unit id="u1" name="greeting">
@@ -1075,17 +1254,17 @@ mod tests {
     #[test]
     fn test_xliff_20_noop_roundtrip_is_byte_identical() {
         let parser = XliffParser::new();
-        let parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
+        let parsed = parser.parse_bytes(XLIFF_20_ANNOTATED.as_bytes()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("out.xml");
         parser.write_file(tmp.as_path(), &parsed).unwrap();
-        assert_eq!(std::fs::read(tmp.as_path()).unwrap(), XLIFF_20_SAMPLE.as_bytes());
+        assert_eq!(std::fs::read(tmp.as_path()).unwrap(), XLIFF_20_ANNOTATED.as_bytes());
     }
 
     #[test]
     fn test_xliff_20_edit_inserts_missing_target() {
         let parser = XliffParser::new();
-        let mut parsed = parser.parse_bytes(XLIFF_20_SAMPLE.as_bytes()).unwrap();
+        let mut parsed = parser.parse_bytes(XLIFF_20_ANNOTATED.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour Monde".to_string();
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("out.xml");

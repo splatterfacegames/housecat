@@ -314,12 +314,8 @@ impl BilingualParser for PropertiesParser {
                 == Some("latin1");
             let mut output = template.clone();
             for (segment, (start, end)) in file.segments.iter().zip(spans.iter()).rev() {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
-                if value == &segment.source {
+                let value = segment.export_text();
+                if value == segment.source {
                     continue;
                 }
                 // Latin-1 sources cannot hold arbitrary code points, so

@@ -77,7 +77,7 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
         // Untranslated segments keep the imported bytes verbatim — the export
         // contract for RESX is that the source string stands in for a missing
         // translation, and the document already contains it.
-        if segment.target.is_empty() || segment.target == entry.decoded_source {
+        if !segment.target_present || segment.target == entry.decoded_source {
             continue;
         }
         replacements.push((
@@ -91,7 +91,7 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
     for (start, end, replacement) in &replacements {
         output.replace_range(*start..*end, replacement);
     }
-    validate_output(&output, &bound, file)?;
+    validate_output(template, &output, &bound, file)?;
     if bom {
         let mut bytes = Vec::with_capacity(output.len() + 3);
         bytes.extend_from_slice("\u{feff}".as_bytes());
@@ -127,27 +127,41 @@ fn validate_segment_identity(
 }
 
 /// Re-scan the produced bytes and prove only the intended values changed.
+///
+/// Both documents are scanned with empty values kept: a translation the
+/// translator deliberately cleared is written as `<value></value>`, which the
+/// import scan would skip, and skipping it here would make a correct export
+/// look like a resource had disappeared.
 fn validate_output(
+    template: &str,
     output: &str,
-    before: &[BoundData],
+    bound: &[BoundData],
     file: &ParsedFile,
 ) -> ParserResult<()> {
-    let after = scan_document(output)?;
+    let before = scan_entries(template, true)?;
+    let after = scan_entries(output, true)?;
     if after.len() != before.len() {
         return Err(invalid("validated RESX output changed resource structure"));
     }
     for (index, (before_entry, after_entry)) in before.iter().zip(after.iter()).enumerate() {
         if after_entry.name != before_entry.name {
             return Err(invalid(format!(
-                "validated RESX output changed resource name at bound entry {index}"
+                "validated RESX output changed resource name at entry {index}"
             )));
         }
         if after_entry.decoded_source != before_entry.decoded_source {
-            // The only legitimate change is a replaced translation.
-            let expected = &file.segments[index].target;
-            if expected.is_empty() || after_entry.decoded_source != *expected {
+            // The only legitimate change is a replaced translation on a bound
+            // entry whose segment carries a target.
+            let segment = bound
+                .iter()
+                .position(|entry| entry.value_inner.start == before_entry.value_inner.start)
+                .map(|bound_index| &file.segments[bound_index]);
+            let intended = segment.is_some_and(|segment| {
+                segment.target_present && after_entry.decoded_source == segment.target
+            });
+            if !intended {
                 return Err(invalid(format!(
-                    "validated RESX output value mismatch at bound entry {index}"
+                    "validated RESX output value mismatch at entry {index}"
                 )));
             }
         }
@@ -155,7 +169,12 @@ fn validate_output(
     Ok(())
 }
 
+/// The translatable entries of a document: the import scan.
 fn scan_document(content: &str) -> ParserResult<Vec<BoundData>> {
+    scan_entries(content, false)
+}
+
+fn scan_entries(content: &str, keep_empty: bool) -> ParserResult<Vec<BoundData>> {
     let mut reader = Reader::from_str(content);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -205,7 +224,7 @@ fn scan_document(content: &str) -> ParserResult<Vec<BoundData>> {
                     if !data_has_typed_payload && data_name.is_some() {
                         if let Some(inner) = value_inner.take() {
                             let decoded_source = decode_text(&content[inner.clone()])?;
-                            if !decoded_source.trim().is_empty() {
+                            if keep_empty || !decoded_source.trim().is_empty() {
                                 bound.push(BoundData {
                                     name: data_name.take(),
                                     value_inner: inner,

@@ -802,7 +802,8 @@ CREATE TABLE IF NOT EXISTS byron_notes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_byron_notes_project ON byron_notes(project_id, created_at, id);
-=======
+
+-- ============================================================
 -- Archive successor storage (L14-04). Retained history for the next
 -- archive format: preserved originals, asset generations, per-project
 -- owner-event chains and operation provenance. None of these relations

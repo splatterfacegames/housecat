@@ -420,7 +420,10 @@ fn properties_writer_chooses_on_presence() {
         .parse_bytes(b"cleared=Cleared\nfilled=Filled\nuntouched=Untouched\n")
         .unwrap();
     stage_three(&mut parsed, "Rempli");
-    let output = write_to_string(&parser, "presence.properties", &parsed);
+    // The template writer adds no header line, so the first key starts the
+    // file; a leading newline lets one pattern cover every line.
+    let output = format!("
+{}", write_to_string(&parser, "presence.properties", &parsed));
     assert!(output.contains("\ncleared=\n"), "{output}");
     assert!(output.contains("\nfilled=Rempli\n"), "{output}");
     assert!(output.contains("\nuntouched=Untouched\n"), "{output}");
@@ -633,14 +636,16 @@ fn xliff_writer_has_no_fallback_and_writes_present_empty_as_empty_target() {
     let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
     stage_three(&mut parsed, "Rempli");
     let output = write_to_string(&parser, "presence.xlf", &parsed);
-    let flat = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The export patches the imported document, so the whitespace between
+    // elements is the document's own; compare with it removed.
+    let flat = output.split_whitespace().collect::<Vec<_>>().join(" ").replace("> <", "><");
     assert!(
-        flat.contains("<source>Cleared</source> <target state=\"translated\"></target>"),
+        flat.contains("<source>Cleared</source><target state=\"translated\"></target>"),
         "present-empty keeps the state metadata the format already carried: {output}"
     );
     assert!(flat.contains("<target state=\"new\">Rempli</target>"), "{output}");
     assert!(
-        flat.contains("<source>Untouched</source> <target state=\"new\"></target>"),
+        flat.contains("<source>Untouched</source><target state=\"new\"></target>"),
         "absent writes an empty target, never the source: {output}"
     );
 }

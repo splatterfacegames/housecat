@@ -1679,6 +1679,36 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     Ok(Closure { tables, assets, projections, catalog_owners })
 }
 
+/// The Byron kit tables (`services::byron_kit`).
+const BYRON_TABLES: [&str; 4] = ["byron_kits", "byron_segment_chunks", "byron_kit_records", "byron_notes"];
+
+/// A project that holds an imported Byron kit cannot be claimed complete by
+/// this archive format: the kit bindings and the translator's notes for the
+/// author live in tables the format does not carry, and extending
+/// `CONTENT_TABLES` changes the manifest arity the codec pins. Refused by
+/// name, with what to do instead, rather than archived without them.
+fn refuse_byron_kit_content(conn: &Connection, project_id: Uuid) -> ArchiveResult<()> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'byron_kits')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_table {
+        return Ok(());
+    }
+    let kits: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM byron_kits WHERE project_id = ?1",
+        [project_id.to_string()],
+        |r| r.get(0),
+    )?;
+    if kits == 0 {
+        return Ok(());
+    }
+    Err(ArchiveError::DependencyUnavailable(format!(
+        "this project holds {kits} imported Byron kit(s), and a project archive does not carry kit bindings or translator notes yet.          Export the notes first (`housecat-headless byron export-returns`), and use the whole-database backup to keep the kit data"
+    )))
+}
+
 /// Contract "Inclusion": an unknown live user table with unclassified
 /// ownership blocks a complete project claim.
 fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
@@ -1713,6 +1743,11 @@ fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
         .chain(["document_units", "document_variants", "document_file_snapshots"])
         .chain(WORKSPACE_TABLES)
         .chain(["project_character_cards_legacy"])
+        // Byron kit data. Classified here so its mere existence does not
+        // block every archive; a project that actually holds kit rows is
+        // refused by name in `refuse_byron_kit_content`, because this format
+        // does not carry them.
+        .chain(BYRON_TABLES)
         .collect();
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
@@ -1885,6 +1920,7 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
         return Err(ArchiveError::AdmissionBlocked { restore_id, reason: "an unresolved restore journal names this project".into() });
     }
     refuse_unknown_tables(&tx)?;
+    refuse_byron_kit_content(&tx, project_id)?;
     let closure = select_closure(&tx, project_id)?;
     let mut extra_leases = Vec::new();
     for owner in &closure.catalog_owners {

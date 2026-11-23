@@ -200,11 +200,8 @@ impl JsonI18nParser {
                 .clone()
                 .or_else(|| segment.context.clone())
                 .unwrap_or_default();
-            let text = if segment.target.is_empty() {
-                segment.source.clone()
-            } else {
-                segment.target.clone()
-            };
+            // Presence decides: present-empty writes "", absent writes the source.
+            let text = segment.export_text().to_string();
             if let Some(pointer) = key.strip_prefix('/') {
                 let parts: Vec<String> = pointer
                     .split('/')
@@ -300,7 +297,7 @@ impl BilingualParser for JsonI18nParser {
             let edits: Vec<JsonStringEdit> = file
                 .segments
                 .iter()
-                .filter(|segment| !segment.target.is_empty())
+                .filter(|segment| segment.target_present)
                 .map(|segment| JsonStringEdit {
                     document_sha256: doc.sha256().to_owned(),
                     pointer: segment
@@ -521,8 +518,9 @@ mod tests {
         let parser = JsonI18nParser::new();
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         assert_eq!(parsed.segments.len(), 2);
-        parsed.segments.iter_mut().find(|s| s.id.as_deref() == Some("/a/b")).unwrap().target =
-            "un \"quoted\"".to_string();
+        let edited = parsed.segments.iter_mut().find(|s| s.id.as_deref() == Some("/a/b")).unwrap();
+        edited.target = "un \"quoted\"".to_string();
+        edited.target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.json");
@@ -568,6 +566,7 @@ mod tests {
         assert_eq!(ids, ["/a.b", "/x~1y", "/t~0k"]);
 
         parsed.segments[1].target = "oblique".to_string();
+        parsed.segments[1].target_present = true;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.json");
         parser.write_file(&path, &parsed).unwrap();

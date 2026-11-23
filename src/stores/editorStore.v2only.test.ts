@@ -63,6 +63,7 @@ const NON_WRITERS = [
   'nextUntranslated', 'nextTranslated', 'previousUntranslated', 'nextWithNote', 'previousWithNote',
   'nextUniqueSegment', 'setEditingTarget', 'markTargetIntentionallyEmpty', 'clearTargetToUntranslated',
   'refreshCommittedSegments', 'discardConflictedDraft', 'copySourceToTarget', 'insertMatch', 'cycleCase',
+  'requestTargetInsert', 'consumeTargetInsert',
   'insertAllMissingTags', 'getIdenticalSegments', 'setFilterStatus', 'setFilterMatchType', 'setFilterQaIssues',
   'setSearchQuery', 'loadQaResults', 'undo', 'redo', 'canUndo', 'canRedo', 'pushHistory', 'historyBack',
   'historyForward', 'canHistoryBack', 'canHistoryForward', 'toggleBookmark', 'isBookmarked', 'nextBookmark',
@@ -312,6 +313,7 @@ describe('editor store is V2-only for user actions', () => {
     await store.discardConflictedDraft();
     // Draft edits stay in the editor until a save is asked for.
     store.setEditingTarget('draft'); store.copySourceToTarget(); store.insertMatch('match'); store.cycleCase();
+    store.requestTargetInsert('term'); store.consumeTargetInsert();
     store.insertAllMissingTags(); store.markTargetIntentionallyEmpty(); store.clearTargetToUntranslated();
     store.pushHistory('a', 'b'); store.undo(); store.redo(); store.canUndo(); store.canRedo();
     store.clearError();

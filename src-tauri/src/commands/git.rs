@@ -874,7 +874,7 @@ mod tests {
         // still holds the source); the absent row is not.
         let summary = uncommitted_changes_inner(&db, &project.id.to_string()).unwrap();
         assert_eq!(summary.segments_changed, 1);
-        assert_eq!(summary.changes[0].original_id.as_deref(), Some("blank"));
+        assert_eq!(summary.changes[0].original_id.as_deref(), Some("/blank"));
         assert_eq!(summary.changes[0].new_target, "");
         assert!(summary.changes[0].new_target_present);
 

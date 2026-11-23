@@ -362,6 +362,7 @@ mod tests {
         let parser = ResxParser::new();
         let mut parsed = parser.parse_bytes(RESX_SAMPLE.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour le monde".to_string();
+        parsed.segments[0].target_present = true;
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("out.xml");
         parser.write_file(tmp.as_path(), &parsed).unwrap();

@@ -340,8 +340,8 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
         );
         // The fixture predates the archive successor relations (L14-04), the
         // admission record (L14-05), the draft source contexts (L14-06) and
-        // the editable document variants (L08-04), so convergence has
-        // exactly those nine tables and their indexes to create, and no
+        // the editable document variants (L08-04) and the Byron kit tables, so convergence has
+        // exactly those thirteen tables and their indexes to create, and no
         // column to add; the unconvergeable column is still reported by name
         // rather than hidden behind that work.
         let mut created_tables = report.created_tables.clone();
@@ -351,6 +351,10 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
             vec![
                 "asset_owner_events".to_string(),
                 "asset_versions".to_string(),
+"byron_kit_records".to_string(),
+"byron_kits".to_string(),
+"byron_notes".to_string(),
+"byron_segment_chunks".to_string(),
                 "document_file_snapshots".to_string(),
                 "document_units".to_string(),
                 "document_variants".to_string(),
@@ -362,7 +366,8 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
         );
         assert!(
             report.created_indexes.iter().all(|index| {
-                index.starts_with("idx_asset_owner_events_")
+                index.starts_with("idx_byron_")
+                    || index.starts_with("idx_asset_owner_events_")
                     || index.starts_with("idx_asset_versions_")
                     || index.starts_with("idx_draft_source_contexts_")
                     || index.starts_with("idx_operation_project_provenance_")
