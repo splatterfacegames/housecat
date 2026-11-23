@@ -16,3 +16,4 @@ pub mod tm_write;
 pub mod tmx_io;
 pub mod voice;
 pub mod batch_edit;
+pub mod byron_kit;

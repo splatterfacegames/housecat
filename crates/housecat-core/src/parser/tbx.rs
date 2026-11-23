@@ -408,7 +408,17 @@ impl TermbaseParser for TbxParser {
                 Ok(Event::End(ref e)) => {
                     match e.name().as_ref() {
                         b"termEntry" | b"conceptEntry" => {
-                            if let Some(entry) = current_entry.take() {
+                            if let Some(mut entry) = current_entry.take() {
+                                // A termEntry with one langSet is a
+                                // monolingual termbase row (a source-language
+                                // glossary with nothing translated yet, which
+                                // is what a Byron kit delivers). It is pending
+                                // work, not absent data: keep it with an empty
+                                // target instead of dropping it.
+                                let monolingual = entry.lang_sets.len() == 1;
+                                if monolingual {
+                                    entry.lang_sets.push(TempLangSet::default());
+                                }
                                 if entry.lang_sets.len() >= 2
                                     && entry.lang_sets[0].terms().next().is_some()
                                 {
@@ -416,9 +426,17 @@ impl TermbaseParser for TbxParser {
                                     let tgt = entry.lang_sets[1].lang.clone();
                                     if source_lang.is_none() {
                                         source_lang = Some(src.clone());
+                                    }
+                                    if target_lang.is_none() && !monolingual {
                                         target_lang = Some(tgt.clone());
                                     }
-                                    entries.push(entry.into_parsed(&src, &tgt));
+                                    let mut parsed = entry.into_parsed(&src, &tgt);
+                                    if monolingual {
+                                        // There is no target language for an
+                                        // entry-level definition to describe.
+                                        parsed.target_definition = None;
+                                    }
+                                    entries.push(parsed);
                                 }
                             }
                         }
@@ -786,5 +804,41 @@ mod tests {
         };
         let mut output = Vec::new();
         assert!(TbxParser::new().write_to(&mut output, &termbase).is_err());
+    }
+
+    #[test]
+    fn a_monolingual_entry_is_kept_as_untranslated() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<martif type="TBX" xml:lang="en">
+<text><body>
+    <termEntry id="ent_mira">
+      <descrip type="definition">character</descrip>
+      <langSet xml:lang="en">
+        <tig><term>Mira</term></tig>
+        <tig><term>ミラ</term></tig>
+      </langSet>
+    </termEntry>
+    <termEntry id="pair">
+      <langSet xml:lang="en"><tig><term>ship</term></tig></langSet>
+      <langSet xml:lang="ja"><tig><term>船</term></tig></langSet>
+    </termEntry>
+</body></text>
+</martif>"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mono.tbx");
+        std::fs::write(&path, xml).unwrap();
+        let result = TbxParser::new().parse_file(&path).unwrap();
+        assert_eq!(result.entries.len(), 2);
+        let mono = &result.entries[0];
+        assert_eq!(mono.source_term, "Mira");
+        assert_eq!(mono.source_synonyms, vec!["ミラ".to_string()]);
+        assert_eq!(mono.target_term, "");
+        assert!(mono.target_synonyms.is_empty());
+        assert_eq!(mono.definition.as_deref(), Some("character"));
+        assert_eq!(mono.target_definition, None);
+        // The file's languages come from the entries that have them.
+        assert_eq!(result.source_lang.as_deref(), Some("en"));
+        assert_eq!(result.target_lang.as_deref(), Some("ja"));
+        assert_eq!(result.entries[1].target_term, "船");
     }
 }
