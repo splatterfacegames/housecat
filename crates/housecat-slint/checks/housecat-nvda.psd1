@@ -19,6 +19,10 @@
         @{ Name = 'typing in the palette is echoed'; Type = 'theme'; Expect = 'm' }
         @{ Name = 'the highlighted command is read'; Press = 'down'; Expect = 'Toggle theme' }
         @{ Name = 'Esc closes the palette'; Press = 'esc'; Absent = 'Command palette' }
+        @{ Name = 'the palette opens again'; Press = 'ctrl+k'; Expect = 'Command palette' }
+        @{ Name = 'a registry action is found by typing'; Type = 'aside'; Expect = 'e' }
+        @{ Name = 'the registry action is read by its title'; Press = 'down'; Expect = 'Show segments set aside by reimport' }
+        @{ Name = 'Enter runs it and the palette closes'; Press = 'enter'; Absent = 'Command palette' }
         @{ Name = 'a menu button is announced'; Focus = 'Segment'; Expect = 'Segment', 'button' }
         @{ Name = 'a menu opens on its first item, which is read'; Press = 'enter'; Expect = 'Confirm segment and go to the next' }
         @{ Name = 'Esc closes the menu'; Press = 'esc'; Expect = 'Segment', 'button' }

@@ -416,6 +416,48 @@ only their automated tests behind them here.
   that binary: editor 11 + 7, IME 17 of 17, NVDA 25 of 25. See
   `docs/slint-port.md`.
 
+- PR #39 merged as `1fc86bd`; `cargo test --workspace` on that `master` was
+  1542 passed, 0 failed. Deleted `slint/shell-slice-1` (tip
+  `8f4ef513a3a98790389cd076a857b4565e194f2c`).
+
+## The action registry and the MCP kit tools
+
+`housecat_core::services::actions` is one description per action, from which
+the MCP tool, the `housecat-headless do <action>` subcommand and the Slint
+palette entry are generated. `docs/agents.md` has the rules and the table.
+
+- Nine actions are in it: `kit_import`, `kit_list`, `kit_diff`,
+  `kit_note_add`, `kit_note_list`, `kit_note_delete`, `returns_export`
+  (journeys H-35 to H-37, A-05) and `file_set_aside`, `file_restore_removed`
+  (H-05; these replace the two hand-written MCP tools added in #47).
+- Every write has `dry_run`, reports `changed`, and is safe to repeat;
+  failures are `{ error, next }`. `kit_import` of a kit that is already
+  imported now succeeds with `changed: false` (the `byron import-kit`
+  subcommand still refuses, as before).
+- Tests: `crates/housecat-core/tests/actions_registry.rs` (6, against a kit
+  exported by Byron's fixture exporter: dry runs write nothing to the
+  database or disk and predict the real run; repeats write nothing; refusals
+  carry `next`), `cli::actions` (2), `tests/cli_do.rs` (the real binary: JSON on
+  stdout, a refusal on stderr as `{ error, next }` with exit 1), and two MCP tests (every registry action
+  is a tool with the registry's schema; refusals are tool results with
+  `isError` and `{ error, next }`; the session project stands in).
+- Slint: the palette and a new Actions menu list the registry actions the
+  window can supply arguments for (currently the two `file_*` actions and the
+  two kit lists). The NVDA check opens the palette, finds "Show segments set
+  aside by reimport" by typing, and runs it: 29 of 29. Editor check 11 + 7.
+- Not done: the other 65 MCP tools are still hand-written, without dry runs or
+  `next`. No action that needs a path (kit import, returns export) can run
+  from the Slint window yet; that needs the kit screens. The MCP translation
+  scenario for H-40 and the two-server scenario with Byron are not written.
+
+- Gates on the registry branch: `cargo test --workspace --no-fail-fast` 1552
+  passed and 1 failed (the new `cli_do` test, on `do --help`); after the fix
+  `cargo test -p housecat-headless` was 107 passed, 0 failed. The full
+  workspace suite was not run again after that one-attribute fix. In an
+  earlier run of the suite, made while a Slint build and the NVDA check were
+  running, `services::assets::tests::a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves`
+  failed once; it passed in three runs alone and in the next full run.
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted

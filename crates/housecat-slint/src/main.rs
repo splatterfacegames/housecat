@@ -363,6 +363,21 @@ impl App {
         self.model.notify.reset();
     }
 
+    /// Run a registry action from the palette or the Actions menu, and show
+    /// what it did (or why it did not, and what to do next) as a toast.
+    fn run_registry_action(&self, id: &str) {
+        if !self.flush() {
+            return;
+        }
+        let result = self.workspace.borrow_mut().run_action(id);
+        match result {
+            Ok(message) => drop(self.toasts.info(message)),
+            Err(message) => drop(self.toasts.error(message)),
+        }
+        self.refresh_lists();
+        self.reset_grid();
+    }
+
     /// Confirm the current segment with what is in the editor, then move to
     /// the next untranslated segment, or the next segment when none is left.
     fn confirm(&self) {
@@ -472,6 +487,23 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             }),
         ),
     ];
+    // Every registry action the window can supply the arguments for is a
+    // command: in the palette (Ctrl+K) and under the Actions menu. Nothing
+    // here names one; a new registry entry appears by itself.
+    let mut actions = actions;
+    let mut registry_ids: Vec<String> = Vec::new();
+    for spec in Workspace::palette_actions() {
+        let id = format!("action.{}", spec.id);
+        let weak = Rc::downgrade(app);
+        let action_id = spec.id;
+        actions.push(Action::new(id.as_str(), spec.title).group("Actions").on_invoke(move || {
+            if let Some(app) = weak.upgrade() {
+                app.run_registry_action(action_id);
+            }
+        }));
+        registry_ids.push(id);
+    }
+    let registry_items: Vec<&str> = registry_ids.iter().map(String::as_str).collect();
     let menu = |id: &str, label: &str, items: &[&str]| {
         Menu::new(
             id,
@@ -490,6 +522,7 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                 "Segment",
                 &["segment.confirm", "segment.next", "segment.previous"],
             ),
+            menu("actions", "Actions", &registry_items),
         ],
     ))
 }

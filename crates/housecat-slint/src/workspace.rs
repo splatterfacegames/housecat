@@ -149,6 +149,58 @@ impl Workspace {
         Ok(())
     }
 
+    /// The registry actions the command palette offers: those whose required
+    /// arguments are all things the window knows (the open project, the open
+    /// file). The list is fixed; whether one can run right now is decided
+    /// when it is invoked.
+    pub fn palette_actions() -> Vec<&'static housecat_core::services::actions::Spec> {
+        use housecat_core::services::actions::{palette, Context};
+        palette(&[Context::Project, Context::File])
+    }
+
+    /// Run a registry action with the open project and file as its
+    /// arguments, and say in one line what happened. The segments are read
+    /// again afterwards, since an action may have changed them.
+    pub fn run_action(&mut self, id: &str) -> Result<String, String> {
+        use housecat_core::services::actions::{self, Context};
+
+        let action = actions::find(id).ok_or_else(|| format!("There is no action named {id}."))?;
+        let mut arguments = serde_json::Map::new();
+        for param in action.spec.params.iter().filter(|param| param.required) {
+            let value = match param.context {
+                Some(Context::Project) => self
+                    .current_project()
+                    .map(|project| project.id)
+                    .ok_or("Open a project first.")?,
+                Some(Context::File) => self
+                    .current_file()
+                    .map(|file| file.id)
+                    .ok_or("Open a file first.")?,
+                _ => return Err(format!("{} needs more than the window can supply.", action.spec.title)),
+            };
+            arguments.insert(param.name.to_string(), serde_json::Value::String(value.to_string()));
+        }
+        let result = actions::run(&self.db, id, &arguments, "desktop:local")
+            .map_err(|failure| format!("{} {}", failure.error, failure.next))?;
+        if let Some(index) = self.file {
+            self.open_file(index)?;
+        }
+
+        let title = action.spec.title;
+        let count = |key: &str| result.get(key).and_then(serde_json::Value::as_array).map(Vec::len);
+        Ok(if let Some(restored) = count("restored") {
+            match restored {
+                0 => format!("{title}: nothing to restore."),
+                1 => format!("{title}: 1 segment restored at the end of the file."),
+                n => format!("{title}: {n} segments restored at the end of the file."),
+            }
+        } else if let Some(found) = result.get("count").and_then(serde_json::Value::as_u64) {
+            format!("{title}: {found}.")
+        } else {
+            format!("{title}: done.")
+        })
+    }
+
     /// Open a file of the current project (`list_segments_by_file`).
     pub fn open_file(&mut self, index: usize) -> Result<(), String> {
         let file = self
@@ -461,6 +513,29 @@ mod tests {
         assert_eq!(stored.target, "Good morning.");
         // After the reload the same translator can try again and succeed.
         assert_eq!(second.set_target(0, "Morning!"), Ok(true));
+    }
+
+    #[test]
+    fn palette_actions_come_from_the_registry_and_run_on_the_open_file() {
+        let ids: Vec<&str> = Workspace::palette_actions().iter().map(|spec| spec.id).collect();
+        assert!(ids.contains(&"file_set_aside") && ids.contains(&"file_restore_removed"), "{ids:?}");
+        assert!(!ids.contains(&"kit_import"), "an action that needs a path is not a one-key command");
+
+        let fixture = fixture(&["おはよう。"]);
+        let mut closed = Workspace::new(fixture.db.clone()).unwrap();
+        assert_eq!(closed.run_action("file_set_aside").unwrap_err(), "Open a file first.");
+
+        let mut workspace = opened(&fixture);
+        assert_eq!(
+            workspace.run_action("file_set_aside").unwrap(),
+            "Show segments set aside by reimport: 0."
+        );
+        assert_eq!(
+            workspace.run_action("file_restore_removed").unwrap(),
+            "Restore segments set aside by reimport: nothing to restore."
+        );
+        assert_eq!(workspace.run_action("kit_list").unwrap(), "List imported Byron kits: 0.");
+        assert_eq!(workspace.segments.len(), 1, "the grid's segments are still loaded");
     }
 
     #[test]

@@ -151,7 +151,15 @@ User types in TargetEditor
 
 ## Extending the Codebase
 
-**Adding an operation:**
+**Adding an operation:** new operations go in the action registry,
+`crates/housecat-core/src/services/actions.rs`: one entry (id, title,
+description, parameters, a function over a service) and the MCP tool, the
+`housecat-headless do <action>` subcommand and the Slint palette entry are
+generated from it. A write must honour `dry_run`, report `changed`, be safe to
+repeat, and fail with an error and a `next` instruction; see `docs/agents.md`.
+The steps below are the older, hand-written route, still used by everything
+that predates the registry and by the React app's Tauri commands.
+
 1. Put the logic in `crates/housecat-core/src/services/<name>.rs` if it
    orchestrates anything; otherwise the relevant core module
 2. Add a thin handler in `src-tauri/src/commands/<module>.rs` that parses args,
