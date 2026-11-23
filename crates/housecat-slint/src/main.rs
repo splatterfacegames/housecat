@@ -1,0 +1,582 @@
+//! HouseCat's desktop shell on jethaForge's Slint shell.
+//!
+//! Slice 1: project open, file open, the segment grid, target editing and
+//! confirm. Everything else is still only in the Tauri + React shell; see
+//! docs/slint-port.md for the slice plan and what each slice maps to.
+//!
+//! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
+//! It decides nothing about translation data.
+
+mod workspace;
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
+use tools_frontend_slint::marks::{self, MarkColors};
+use tools_frontend_slint::toasts::ToastManager;
+use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
+use workspace::{RowStatus, Workspace};
+
+slint::include_modules!();
+tools_frontend_slint::shell_window!(AppWindow);
+
+/// How long typing may sit unsaved before it is written.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
+
+struct Options {
+    /// Database file. `None` is the desktop app's own database.
+    db: Option<PathBuf>,
+    dark: bool,
+    /// Open the project at this position in the list on start.
+    open_project: Option<usize>,
+    /// Quit after this many seconds (for a launch check).
+    hold: Option<u64>,
+    /// With `--hold`: write the window's own pixels to this PNG before quitting.
+    snapshot: Option<PathBuf>,
+    /// With `--hold`: type this into the target editor's row and confirm it,
+    /// through the same code the keyboard reaches.
+    confirm_with: Option<String>,
+}
+
+fn options() -> Options {
+    let mut options = Options {
+        db: std::env::var_os("HOUSECAT_DB").map(PathBuf::from),
+        dark: false,
+        open_project: None,
+        hold: None,
+        snapshot: None,
+        confirm_with: None,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--db" => options.db = args.next().map(PathBuf::from),
+            "--dark" => options.dark = true,
+            "--open-project" => options.open_project = args.next().and_then(|v| v.parse().ok()),
+            "--hold" => options.hold = args.next().and_then(|v| v.parse().ok()),
+            "--snapshot" => options.snapshot = args.next().map(PathBuf::from),
+            "--confirm-with" => options.confirm_with = args.next(),
+            other => eprintln!("ignoring unknown argument {other}"),
+        }
+    }
+    options
+}
+
+fn badge(status: RowStatus) -> SegmentStatus {
+    match status {
+        RowStatus::Untranslated => SegmentStatus::Untranslated,
+        RowStatus::Draft => SegmentStatus::Draft,
+        RowStatus::Translated => SegmentStatus::Translated,
+        RowStatus::Reviewed => SegmentStatus::Reviewed,
+        RowStatus::Rejected => SegmentStatus::Rejected,
+    }
+}
+
+/// The grid's rows, built on demand from the workspace's segments. Only the
+/// rows on screen are ever built.
+struct SegmentModel {
+    workspace: Rc<RefCell<Workspace>>,
+    colors: Cell<MarkColors>,
+    notify: ModelNotify,
+}
+
+impl Model for SegmentModel {
+    type Data = SegmentRow;
+
+    fn row_count(&self) -> usize {
+        self.workspace.borrow().segments.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<SegmentRow> {
+        let workspace = self.workspace.borrow();
+        let segment = workspace.segments.get(row)?;
+        Some(SegmentRow {
+            number: segment.index as i32 + 1,
+            status: badge(RowStatus::of(segment)),
+            source: marks::styled(&segment.source, &[], &self.colors.get()),
+            source_plain: segment.source.as_str().into(),
+            target: segment.target.as_str().into(),
+            locked: segment.locked,
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+struct App {
+    window: AppWindow,
+    workspace: Rc<RefCell<Workspace>>,
+    model: Rc<SegmentModel>,
+    toasts: ToastManager,
+    dark: Cell<bool>,
+    /// Text typed into the target editor that has not been saved yet, and the
+    /// row it belongs to.
+    pending: RefCell<Option<(usize, String)>>,
+    autosave: slint::Timer,
+}
+
+impl App {
+    fn colors(&self) -> MarkColors {
+        MarkColors::from(self.theme().palette())
+    }
+
+    fn theme(&self) -> ThemeName {
+        if self.dark.get() {
+            ThemeName::Dark
+        } else {
+            ThemeName::Light
+        }
+    }
+
+    fn set_theme(&self, dark: bool) {
+        self.dark.set(dark);
+        self.window.set_theme(self.theme());
+        self.model.colors.set(self.colors());
+        self.model.notify.reset();
+        self.show_row(self.window.get_current_row().max(0) as usize);
+    }
+
+    fn entries(items: Vec<(String, String)>) -> ModelRc<ListEntry> {
+        ModelRc::new(VecModel::from(
+            items
+                .into_iter()
+                .map(|(title, detail)| ListEntry {
+                    title: title.into(),
+                    detail: detail.into(),
+                })
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    /// Push the project and file lists and the status bar to the window.
+    fn refresh_lists(&self) {
+        let workspace = self.workspace.borrow();
+        self.window.set_projects(Self::entries(
+            workspace
+                .projects
+                .iter()
+                .map(|project| {
+                    (
+                        project.name.clone(),
+                        format!(
+                            "{} → {}",
+                            project.source_lang.as_str(),
+                            project.target_lang.as_str()
+                        ),
+                    )
+                })
+                .collect(),
+        ));
+        self.window
+            .set_current_project(workspace.project.map_or(-1, |index| index as i32));
+        self.window.set_files(Self::entries(
+            workspace
+                .files
+                .iter()
+                .map(|file| {
+                    (
+                        file.filename.clone(),
+                        format!("{} segments", file.stats.total_segments),
+                    )
+                })
+                .collect(),
+        ));
+        self.window
+            .set_current_file(workspace.file.map_or(-1, |index| index as i32));
+        drop(workspace);
+        self.refresh_status();
+    }
+
+    fn refresh_status(&self) {
+        let workspace = self.workspace.borrow();
+        let mut items: Vec<SharedString> = Vec::new();
+        match workspace.current_project() {
+            Some(project) => items.push(project.name.as_str().into()),
+            None => items.push("No project open".into()),
+        }
+        if let Some(file) = workspace.current_file() {
+            let progress = workspace.progress();
+            let row = self.window.get_current_row().max(0) as usize;
+            items.push(file.filename.as_str().into());
+            if progress.total > 0 {
+                items.push(format!("Segment {} of {}", row + 1, progress.total).into());
+                items.push(
+                    format!(
+                        "{} reviewed · {} translated · {} draft · {} untranslated",
+                        progress.reviewed,
+                        progress.translated,
+                        progress.draft,
+                        progress.untranslated
+                    )
+                    .into(),
+                );
+            }
+        }
+        if self.pending.borrow().is_some() {
+            items.push("Unsaved".into());
+        }
+        self.window
+            .set_status_items(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Load `row` into the source pane and the target editor.
+    fn show_row(&self, row: usize) {
+        let workspace = self.workspace.borrow();
+        let (source, target, locked) = workspace
+            .segments
+            .get(row)
+            .map(|segment| (segment.source.clone(), segment.target.clone(), segment.locked))
+            .unwrap_or_default();
+        drop(workspace);
+        self.window
+            .set_source_marks(marks::styled(&source, &[], &self.colors()));
+        self.window.set_source_text(source.into());
+        self.window.set_target_read_only(locked);
+        self.window.set_target_text(target.into());
+        self.refresh_status();
+    }
+
+    /// Write any unsaved typing. Returns `false` if it could not be saved, in
+    /// which case the text is still in the editor and a toast says why.
+    fn flush(&self) -> bool {
+        self.autosave.stop();
+        let Some((row, text)) = self.pending.borrow_mut().take() else {
+            return true;
+        };
+        let result = self.workspace.borrow_mut().set_target(row, &text);
+        self.model.notify.row_changed(row);
+        let saved = match result {
+            Ok(_) => true,
+            Err(problem) => {
+                self.toasts.error(problem.to_string());
+                false
+            }
+        };
+        self.refresh_status();
+        saved
+    }
+
+    fn typed(self: &Rc<Self>, text: String) {
+        let row = self.window.get_current_row().max(0) as usize;
+        *self.pending.borrow_mut() = Some((row, text));
+        let weak = Rc::downgrade(self);
+        self.autosave
+            .start(slint::TimerMode::SingleShot, AUTOSAVE_DELAY, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.flush();
+                }
+            });
+        self.refresh_status();
+    }
+
+    fn reset_grid(&self) {
+        self.model.notify.reset();
+        self.window.set_current_row(0);
+        self.window.invoke_scroll_to_top();
+        self.show_row(0);
+    }
+
+    fn open_project(&self, index: usize) {
+        if !self.flush() {
+            return;
+        }
+        let result = self.workspace.borrow_mut().open_project(index);
+        if let Err(message) = result {
+            self.toasts.error(message);
+        }
+        self.refresh_lists();
+        self.reset_grid();
+    }
+
+    fn open_file(&self, index: usize) {
+        if !self.flush() {
+            return;
+        }
+        let result = self.workspace.borrow_mut().open_file(index);
+        if let Err(message) = result {
+            self.toasts.error(message);
+        }
+        self.refresh_lists();
+        self.reset_grid();
+    }
+
+    fn reload_projects(&self) {
+        if !self.flush() {
+            return;
+        }
+        let result = self.workspace.borrow_mut().refresh_projects();
+        match result {
+            Ok(()) => drop(self.toasts.info("Project list reloaded.")),
+            Err(message) => drop(self.toasts.error(message)),
+        }
+        self.refresh_lists();
+        self.model.notify.reset();
+    }
+
+    /// Confirm the current segment with what is in the editor, then move to
+    /// the next untranslated segment, or the next segment when none is left.
+    fn confirm(&self) {
+        self.autosave.stop();
+        let row = self.window.get_current_row().max(0) as usize;
+        let text = self
+            .pending
+            .borrow_mut()
+            .take()
+            .map(|(_, text)| text)
+            .unwrap_or_else(|| self.window.get_target_text().to_string());
+        let result = self.workspace.borrow_mut().confirm(row, &text);
+        self.model.notify.row_changed(row);
+        match result {
+            Ok(_) => {
+                let next = self.workspace.borrow().next_untranslated(row);
+                let count = self.workspace.borrow().segments.len();
+                match next {
+                    Some(next) => self.window.invoke_select_row(next as i32),
+                    None if row + 1 < count => self.window.invoke_select_row(row as i32 + 1),
+                    None => self.show_row(row),
+                }
+            }
+            Err(problem) => {
+                self.toasts.error(problem.to_string());
+                self.show_row(row);
+            }
+        }
+    }
+}
+
+fn commands(app: &Rc<App>) -> Rc<Commands> {
+    let action = |id: &str, label: &str, shortcut: &str, group: &str, run: Box<dyn Fn(&App)>| {
+        let app = Rc::downgrade(app);
+        Action::new(id, label)
+            .shortcut(shortcut)
+            .group(group)
+            .on_invoke(move || {
+                if let Some(app) = app.upgrade() {
+                    run(&app);
+                }
+            })
+    };
+    let actions = vec![
+        action(
+            "file.reload-projects",
+            "Reload the project list",
+            "Ctrl O",
+            "File",
+            Box::new(App::reload_projects),
+        ),
+        action(
+            "file.save",
+            "Save the current segment",
+            "Ctrl S",
+            "File",
+            Box::new(|app| {
+                app.flush();
+            }),
+        ),
+        action(
+            "view.theme",
+            "Toggle theme",
+            "Ctrl Shift D",
+            "View",
+            Box::new(|app| app.set_theme(!app.dark.get())),
+        ),
+        action(
+            "go.grid",
+            "Focus the segment grid",
+            "Ctrl G",
+            "Go",
+            Box::new(|app| app.window.invoke_focus_grid()),
+        ),
+        action(
+            "go.target",
+            "Focus the target editor",
+            "Ctrl T",
+            "Go",
+            Box::new(|app| app.window.invoke_focus_target()),
+        ),
+        action(
+            "segment.confirm",
+            "Confirm segment and go to the next",
+            "Ctrl Enter",
+            "Segment",
+            Box::new(App::confirm),
+        ),
+        action(
+            "segment.next",
+            "Next segment",
+            "Alt Down",
+            "Segment",
+            Box::new(|app| {
+                app.window
+                    .invoke_select_row(app.window.get_current_row() + 1)
+            }),
+        ),
+        action(
+            "segment.previous",
+            "Previous segment",
+            "Alt Up",
+            "Segment",
+            Box::new(|app| {
+                app.window
+                    .invoke_select_row(app.window.get_current_row() - 1)
+            }),
+        ),
+    ];
+    let menu = |id: &str, label: &str, items: &[&str]| {
+        Menu::new(
+            id,
+            label,
+            items.iter().map(|item| MenuItem::of(*item)).collect(),
+        )
+    };
+    Rc::new(Commands::new(
+        actions,
+        vec![
+            menu("file", "File", &["file.reload-projects", "file.save"]),
+            menu("view", "View", &["view.theme"]),
+            menu("go", "Go", &["go.grid", "go.target"]),
+            menu(
+                "segment",
+                "Segment",
+                &["segment.confirm", "segment.next", "segment.previous"],
+            ),
+        ],
+    ))
+}
+
+/// Write what the window has rendered (its own pixels, nothing else on the
+/// desktop) to a PNG.
+fn write_snapshot(window: &AppWindow, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let snapshot = window.window().take_snapshot()?;
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, snapshot.width(), snapshot.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()?
+        .write_image_data(snapshot.as_bytes())?;
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let options = options();
+    let db = housecat_core::init::initialize_database(options.db.clone())
+        .map_err(|error| format!("opening the database: {error}"))?;
+    let workspace = Rc::new(RefCell::new(Workspace::new(std::sync::Arc::new(db))?));
+
+    let window = AppWindow::new()?;
+    window.install_runtime();
+    let toasts = tools_frontend_slint::install_toasts(&window);
+    let theme = if options.dark {
+        ThemeName::Dark
+    } else {
+        ThemeName::Light
+    };
+    let model = Rc::new(SegmentModel {
+        workspace: workspace.clone(),
+        colors: Cell::new(MarkColors::from(theme.palette())),
+        notify: ModelNotify::default(),
+    });
+    let app = Rc::new(App {
+        window,
+        workspace,
+        model: model.clone(),
+        toasts,
+        dark: Cell::new(options.dark),
+        pending: RefCell::new(None),
+        autosave: slint::Timer::default(),
+    });
+    let window = &app.window;
+    window.set_theme(theme);
+    window.set_commands(commands(&app));
+    window.set_segments(ModelRc::from(model));
+    app.refresh_lists();
+    app.show_row(0);
+
+    let weak = Rc::downgrade(&app);
+    window.on_project_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.open_project(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_file_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.open_file(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_target_edited(move |text| {
+        if let Some(app) = weak.upgrade() {
+            app.typed(text.to_string());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_row_selected(move |index| {
+        if let Some(app) = weak.upgrade() {
+            // Typing belongs to the row it was typed in: save it before the
+            // editor is given another row's text.
+            app.flush();
+            app.show_row(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.window().on_close_requested(move || {
+        if let Some(app) = weak.upgrade() {
+            app.flush();
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    if let Some(index) = options.open_project {
+        app.open_project(index);
+    }
+
+    window.show()?;
+    window.invoke_focus_grid();
+    if let Some(text) = options.confirm_with.clone() {
+        // Half a second in, so the window has laid out and the grid has rows.
+        let weak = Rc::downgrade(&app);
+        slint::Timer::single_shot(Duration::from_millis(500), move || {
+            if let Some(app) = weak.upgrade() {
+                app.window.set_target_text(text.as_str().into());
+                app.typed(text.clone());
+                app.confirm();
+            }
+        });
+    }
+    if let Some(seconds) = options.hold {
+        let weak = Rc::downgrade(&app);
+        let snapshot = options.snapshot.clone();
+        slint::Timer::single_shot(Duration::from_secs(seconds), move || {
+            if let Some(app) = weak.upgrade() {
+                app.flush();
+                if let Some(path) = &snapshot {
+                    match write_snapshot(&app.window, path) {
+                        Ok(()) => eprintln!("housecat-slint: snapshot written to {}", path.display()),
+                        Err(error) => eprintln!("housecat-slint: snapshot failed: {error}"),
+                    }
+                }
+                let workspace = app.workspace.borrow();
+                eprintln!(
+                    "housecat-slint: held {seconds}s; {} project(s), {} file(s), {} segment row(s) in the grid model",
+                    workspace.projects.len(),
+                    workspace.files.len(),
+                    workspace.segments.len()
+                );
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
+    slint::run_event_loop()?;
+    Ok(())
+}
