@@ -37,9 +37,13 @@ byron-core    = { git = "https://github.com/jethac/byron", rev = "<pinned>" }
 
 The pinned rev is in `crates/housecat-core/Cargo.toml`. `byron-core` is named
 in production code only for `Position`. The Byron repo is private, so a build
-needs read access to it: locally your git credentials, in CI a read
-credential (the same pattern as the jethaForge deploy key). If cargo's
-built-in git cannot authenticate, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+needs read access to it. Locally that is your own git credentials (set
+`CARGO_NET_GIT_FETCH_WITH_CLI=true` if cargo's built-in git cannot
+authenticate). In CI, `scripts/configure-byron-auth.sh` installs the
+read-only deploy key from the `HOUSECAT_BYRON_DEPLOY_KEY` secret and rewrites
+`https://github.com/jethac/byron`, and only that URL, to an ssh host alias
+that uses it. The rewrite lives in the job's environment, not in the runner's
+global git config.
 
 Both repos use rusqlite 0.32 (libsqlite3-sys 0.30.1). If either moves, cargo
 will report a `links = "sqlite3"` conflict; fix it by aligning versions, not
