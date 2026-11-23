@@ -16,11 +16,13 @@ Last updated: 2026-11-23.
 |---|---|
 | 0. Fetch and update `master` | Done. Already at `origin/master` `5158c36`. The GitLab remote timed out and was not fetched. |
 | 0. Gates on `master` | All four pass. |
-| 0. Review `attack/l08-04-editable-variants` | Reviewed, one test fixed, gates pass. PR #35 against `integration/attack-plan`. Not merged. |
-| 0. Review `attack/l09-02-segmentation-wiring` | Reviewed, one test fixed, gates pass. PR #36 against `integration/attack-plan`. Not merged. |
-| 0. Issues #8, #10, #12 | Progress made without keys; a manual checklist covers the rest. None closed. |
-| 4. Byron integration | Interface agreed with the Byron lane. Kit import, kit diff and translator-returns export implemented in `housecat_core::services::byron_kit` with CLI coverage. Housecat's half of the round trip passes. PR open. Not merged. |
-| 3. Port to the Slint shell | Not started. No `SPIKE-VERDICT` had arrived from the jethaForge lane when this was written. |
+| 0. `attack/l08-04-editable-variants` | Reviewed, one test fixed, **merged** into `integration/attack-plan` (PR #35) on local gates. Branch deleted. |
+| 0. `attack/l09-02-segmentation-wiring` | Reviewed, one test fixed, conflict with #35 resolved, **merged** into `integration/attack-plan` (PR #36) on local gates. Branch deleted. |
+| 0. Issues #8, #10, #12 | #10: live run through OpenRouter, a prompt-injection defect found and fixed, DeepL still open. #8 and #12: no automated desktop run yet. None closed. PR #38. |
+| 4. Byron integration | Kit import, kit diff and translator-returns export with CLI coverage; both halves of the round trip pass locally. PR #37, not merged (CI, re-pin). |
+| 3. Port to the Slint shell | Slice 1 started: `housecat-slint` opens a project, shows the grid, edits and confirms; real-IME check 17 of 17. PR #39, not merged. Import moved into core: PR #40, not merged. No React deleted. |
+
+Nothing has been merged into `master`.
 
 ## Step 0: gates on `master` (`5158c36`)
 
@@ -57,6 +59,7 @@ React files that make up most of the conflict.
 
 https://github.com/splatterfacegames/housecat/pull/35
 
+- Merged; see "Merges, deletions and CI".
 - As handed over (`f95d105`), `cargo test --workspace` **failed**:
   `stdio_handshake_lists_tools_and_honors_the_session_project`, "unexpected
   tool count ... left: 62 right: 60". The branch adds two MCP tools and
@@ -215,5 +218,79 @@ Needs a human or the coordinator:
 
 ## Step 3: Slint port
 
-Not started. It is gated on the jethaForge lane's `SPIKE-VERDICT`, which had
-not arrived. Nothing in the React tree was touched.
+The jethaForge lane's verdict was go with caveats. Plan, command map and
+parity checklist: `docs/slint-port.md` on branch `slint/shell-slice-1`.
+
+PR: https://github.com/splatterfacegames/housecat/pull/39 (against `master`,
+not merged).
+
+- `crates/housecat-slint`, its own cargo workspace (sharing a lockfile with
+  Tauri breaks the Slint tree), pinned to jethaForge `main` `f32c66f`.
+- Works: project list, file list, virtualised segment grid, source pane,
+  target editor, autosave, Ctrl+Enter confirm. Every write goes through
+  `services::edit::apply_edit`.
+- `cargo test --manifest-path crates/housecat-slint/Cargo.toml`: 6 passed.
+- Launched on a scratch database; the window's own snapshot and the database
+  afterwards agree (segment 0 `reviewed`, one `edit_segment` operation by
+  `desktop:local`). That launch drove confirm from a timer.
+- Real Microsoft Japanese IME, real key presses, through jethaForge's
+  `tools/ui-harness` at `eb635f9`: 17 passed, 0 failed
+  (`crates/housecat-slint/checks/ime-check.sh`).
+- Not done: everything unticked in the slice 1 parity list (create, import,
+  export, search, tags, notes, batch edit, undo), the NVDA check, and CI for
+  this crate. No React file was deleted.
+
+Core work the port needs, PR https://github.com/splatterfacegames/housecat/pull/40
+(against `master`, not merged): file import was implemented three times with
+four behavioural differences; it is now `services::file_io::import_file`,
+called by the desktop command, the CLI and the MCP tool.
+`cargo test --workspace --no-fail-fast`: 929 passed, 0 failed. Export,
+reimport, find/replace and project statistics are still in `src-tauri`.
+
+## Merges, deletions and CI
+
+Merged, with the coordinator's OK, into `integration/attack-plan` only:
+
+| PR | Merge commit | Head branch (deleted) | Tip |
+|---|---|---|---|
+| #35 | `d4a6b29` | `attack/l08-04-editable-variants` | `cca57dbf9ed145136ee60687611791b0781d18b2` |
+| #36 | `0a408fb` | `attack/l09-02-segmentation-wiring` | `b518bb5a91b014a687331f3cbab6f6b9a92deffa` |
+
+Both were merged on local gates because GitHub would not start their hosted
+CI jobs ("recent account payments have failed", run 45151431374). The merged
+tree of #36 on top of #35: `cargo test --workspace --no-fail-fast` 1382
+passed, 0 failed.
+
+CI on `master`-based branches runs on one self-hosted runner. Three things
+were wrong with it and are fixed on every open branch:
+
+1. Every job died in `scripts/configure-shared-stack-auth.sh` ("cannot
+   overwrite multiple values with a single value"): `git config --global`
+   persists on the runner. Now `--replace-all`.
+2. `actions/upload-artifact` failed a frontend job whose real steps had all
+   passed, and a cache save hung a job on another repo's runner. The workflow
+   no longer uses the hosted cache or artifacts, and every job has a time
+   limit. Without the Rust cache each job builds from scratch.
+3. #37 needs read access to the private `jethac/byron`:
+   `scripts/configure-byron-auth.sh` installs the read-only deploy key from
+   `HOUSECAT_BYRON_DEPLOY_KEY`, scoped to that one repository, through the
+   job's environment rather than the runner's global git config.
+
+**No CI run had finished green on any open PR when this was written.** The
+runs were queued behind each other on the single runner.
+
+## Open items
+
+- #38, #37, #39, #40: waiting for CI. #38 may merge into `master` when green
+  (coordinator's OK). #37 also needs re-pinning to Byron `main` once Byron
+  PR #103 lands there.
+- #8 and #12 through the real app with real input (a selftest mode): not
+  started. The Slint app has no import, export or character-card UI yet, so
+  this needs either those slices or a WebDriver run of the Tauri app.
+- #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel
+  does not show the new reply flags.
+- NVDA check of the segment grid: needs jethaForge PR #67's `Announcement`
+  pattern (the grid is silent in NVDA without it).
+- `integration/attack-plan` to `master`: deferred by the coordinator.
+- Build output is under `D:\build\housecat` (`target`, `target2`, `target3`,
+  logs). Nothing was built onto `B:`.
