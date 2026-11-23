@@ -19,10 +19,10 @@ Rules:
 
 | What | Pin |
 |---|---|
-| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `b5d03a5a8ba170038d487dde18328decd14b0c21` (PR #66, branch `slint/text-tools`, not on `main` yet) |
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `f32c66fa7da728abe58bead6c12b682ee2d779b0` (jethaForge `main`, after PR #66) |
 | `slint`, `slint-build` | `jethac/slint` rev `f40541c88eefb16bf6f8544fc87ad65f27469772` (Slint 1.20), the same line and features as in `tools-frontend-slint/Cargo.toml` |
 
-Re-pin `tools-frontend-slint` when PR #66 reaches jethaForge `main`.
+The next re-pin brings the Slint fork change for insert-at-caret that keeps undo; the jethaForge lane will announce it.
 
 ### Why `housecat-slint` is its own cargo workspace
 
