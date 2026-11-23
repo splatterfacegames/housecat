@@ -94,10 +94,13 @@ https://github.com/splatterfacegames/housecat/pull/36
 
 ## Step 0: issues #8, #10, #12
 
-Checked on this machine: no credential under `com.housecat.app` in Windows
-Credential Manager (`cmdkey /list`), nothing listening on `localhost:11434`
-or `localhost:1234`. **No live MT request was made.** Nothing below is a
-provider pass.
+There is no DeepL or OpenAI key on this machine (`cmdkey /list`, `bws`), and
+no local Ollama or LM Studio. A live run was made later the same day through
+OpenRouter with the OpenAI-compatible provider: `tests/mt_live.rs`, 5 passed
+on `anthropic/claude-haiku-5.5`; on `google/gemini-2.5-flash-lite` the
+prompt-injection test failed (the model obeyed the source text). Details,
+cost and what is still open (DeepL, the desktop panel) are in
+`docs/acceptance/manual-checklists-8-10-12.md`.
 
 Branch `goal/step0-housekeeping`:
 

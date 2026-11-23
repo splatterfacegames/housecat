@@ -254,3 +254,18 @@ async fn openai_maps_401_to_auth_failure() {
     ));
     server.await.unwrap();
 }
+
+/// Seen live (claude-haiku-5.5 through OpenRouter, 2026-11-23): the reply
+/// began with the `Translation:` label the prompt ends with.
+#[tokio::test]
+async fn openai_strips_the_prompts_own_label_from_the_reply_and_nothing_else() {
+    let (base, server) = serve_once(
+        "200 OK",
+        r#"{"choices":[{"message":{"role":"assistant","content":"Translation: 何度も言っただろう。\nTranslation: は残る。"}}]}"#,
+    )
+    .await;
+    let provider = OpenAIProvider::new("sk-test".to_string(), None).with_base_url(base);
+    let response = provider.translate(&request(None)).await.expect("translate");
+    server.await.unwrap();
+    assert_eq!(response.translation, "何度も言っただろう。\nTranslation: は残る。");
+}

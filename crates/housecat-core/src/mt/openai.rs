@@ -102,6 +102,18 @@ impl OpenAIProvider {
     }
 }
 
+/// The user prompt ends with the label `Translation:`, and some models repeat
+/// it at the start of the reply. Remove exactly that label (the one this
+/// provider wrote) and surrounding whitespace; nothing else in the reply is
+/// touched.
+fn strip_prompt_label(reply: &str) -> &str {
+    let reply = reply.trim();
+    reply
+        .strip_prefix("Translation:")
+        .map(str::trim_start)
+        .unwrap_or(reply)
+}
+
 #[async_trait]
 impl MtProvider for OpenAIProvider {
     fn name(&self) -> &'static str {
@@ -154,7 +166,7 @@ impl MtProvider for OpenAIProvider {
 
         if let Some(choice) = result.choices.first() {
             Ok(TranslationResponse {
-                translation: choice.message.content.trim().to_string(),
+                translation: strip_prompt_label(&choice.message.content).to_string(),
                 detected_source_lang: None,
                 confidence: None,
                 alternatives: Vec::new(),
