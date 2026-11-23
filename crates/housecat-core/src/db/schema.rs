@@ -890,6 +890,90 @@ CREATE TABLE IF NOT EXISTS workspace_admission (
     ready_epoch TEXT NOT NULL CHECK (ready_epoch GLOB '????????-????-????-????-????????????' AND ready_epoch NOT GLOB '*[^0-9a-f-]*' AND ready_epoch <> '00000000-0000-0000-0000-000000000000'),
     pending_restore_id TEXT CHECK (pending_restore_id IS NULL OR pending_restore_id <> '')
 );
+
+-- ============================================================
+-- Editable document variants (L08-04, from the frozen L08 variant
+-- contract). A plural form, an ICU branch or a typed JSON leaf is an
+-- addressable thing a translator edits: it has a persistent identity, a
+-- selector, a revision, a receipt and a conflict rule. A form held only in
+-- `SegmentMetadata.properties` has none of those and is not editable
+-- support.
+-- ============================================================
+
+-- One row per HouseCat unit that has explicit variants. `unit_id` **is** the
+-- segment's own UUID: a unit is not a second identity for a segment, it is
+-- the structure a segment already has, made addressable. Everything the
+-- contract's `DocumentUnit` names that `segments` already carries — file,
+-- project, source, common metadata — is read from the segment row and is
+-- deliberately not duplicated here.
+--
+-- `format_identity` is the immutable external-structure witness used by
+-- import and reconciliation, never by an edit request. It is stored as its
+-- typed kind plus a JSON object, not a concatenated string, because a PO
+-- gettext key's components (msgctxt, msgid, msgid_plural) can contain any
+-- delimiter one would choose.
+--
+-- `source_epoch` guards source/template/structure changes only. It is
+-- advanced by import and reconciliation, never by a variant edit, which is
+-- what lets two translators edit two forms of the same unit at once.
+CREATE TABLE IF NOT EXISTS document_units (
+    unit_id TEXT PRIMARY KEY CHECK (unit_id GLOB '????????-????-????-????-????????????' AND unit_id NOT GLOB '*[^0-9a-f-]*' AND unit_id <> '00000000-0000-0000-0000-000000000000'),
+    file_id TEXT NOT NULL CHECK (file_id GLOB '????????-????-????-????-????????????' AND file_id NOT GLOB '*[^0-9a-f-]*' AND file_id <> '00000000-0000-0000-0000-000000000000'),
+    format_identity_kind TEXT NOT NULL CHECK (format_identity_kind IN ('po_gettext', 'json_pointer', 'opaque')),
+    format_identity TEXT NOT NULL CHECK (json_type(format_identity) = 'object'),
+    source_epoch INTEGER NOT NULL DEFAULT 0 CHECK (source_epoch >= 0),
+    FOREIGN KEY (unit_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_units_file ON document_units(file_id);
+
+-- One row per editable form. The selector is stored as its typed kind plus
+-- a JSON object for the same reason `format_identity` is: an ICU branch
+-- selector carries a free-text argument name, and a JSON pointer carries
+-- escaped tokens.
+--
+-- `content_text IS NULL` marks **the projected variant** — the one legacy
+-- single-string callers see as `Segment.target`. Its text, its presence and
+-- its revision live in the `segments` row (`target`, `target_present`,
+-- `edit_revision`) and nowhere else, so `Segment.target` is a projection of
+-- this model rather than a second authority that can drift from it. Every
+-- other variant stores its own text and its own revision here. The partial
+-- unique index below allows at most one projected variant per unit.
+--
+-- Absence is one level down from the target presence pair and is expressed
+-- structurally: a PO form the file never wrote has **no row**, and a form
+-- written as `msgstr[N] ""` has a row whose text is empty. Nothing
+-- synthesizes a row for an absent index, and index order is never identity.
+CREATE TABLE IF NOT EXISTS document_variants (
+    variant_id TEXT PRIMARY KEY CHECK (variant_id GLOB '????????-????-????-????-????????????' AND variant_id NOT GLOB '*[^0-9a-f-]*' AND variant_id <> '00000000-0000-0000-0000-000000000000'),
+    unit_id TEXT NOT NULL CHECK (unit_id GLOB '????????-????-????-????-????????????' AND unit_id NOT GLOB '*[^0-9a-f-]*' AND unit_id <> '00000000-0000-0000-0000-000000000000'),
+    selector_kind TEXT NOT NULL CHECK (selector_kind IN ('singular', 'po_plural_index', 'icu_branch', 'json_pointer')),
+    selector TEXT NOT NULL CHECK (json_type(selector) = 'object'),
+    display_order INTEGER NOT NULL CHECK (display_order >= 0),
+    content_text TEXT CHECK (content_text IS NULL OR typeof(content_text) = 'text'),
+    inline_codes TEXT CHECK (inline_codes IS NULL OR json_valid(inline_codes)),
+    revision INTEGER CHECK (revision IS NULL OR revision >= 0),
+    CHECK ((content_text IS NULL AND revision IS NULL) OR (content_text IS NOT NULL AND revision IS NOT NULL)),
+    FOREIGN KEY (unit_id) REFERENCES document_units(unit_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_document_variants_selector
+    ON document_variants(unit_id, selector_kind, selector);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_document_variants_projection
+    ON document_variants(unit_id) WHERE content_text IS NULL;
+CREATE INDEX IF NOT EXISTS idx_document_variants_unit
+    ON document_variants(unit_id, display_order);
+
+-- The aggregate observation a reader uses to see a coherent file. It moves
+-- after any committed variant mutation and is deliberately **not** an
+-- expected-revision write guard: only the per-variant revision and the
+-- unit's source epoch guard a write.
+CREATE TABLE IF NOT EXISTS document_file_snapshots (
+    file_id TEXT PRIMARY KEY CHECK (file_id GLOB '????????-????-????-????-????????????' AND file_id NOT GLOB '*[^0-9a-f-]*' AND file_id <> '00000000-0000-0000-0000-000000000000'),
+    snapshot_revision INTEGER NOT NULL DEFAULT 0 CHECK (snapshot_revision >= 0),
+    FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE
+);
 "#;
 
 /// Current schema version. It refuses a database written by a newer build and

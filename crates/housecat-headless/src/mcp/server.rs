@@ -910,6 +910,39 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "segment_variants",
+            "List every editable variant of a segment. A PO plural entry has one variant per              `msgstr[N]` — six of them in Arabic — each with a persistent `variant_id`, a typed              selector and its own revision. Returns the unit (with its `file_id` and              `source_epoch`), the file snapshot revision, and the variants in display order.              `projects_segment_target` marks the one form that legacy single-string callers see              as the segment's target.",
+            schema(
+                json!({
+                    "unit_id": p_str("Segment (unit) UUID"),
+                }),
+                &["unit_id"],
+            ),
+        ),
+        Tool::new(
+            "segment_variant_edit",
+            "Edit exactly one variant (plural form) of a segment. Present the `variant_id`, the              variant's own `expected_variant_revision` and the unit's `expected_source_epoch`              from `segment_variants`. Two callers editing two different forms of the same unit              both succeed: revisions are per variant and an edit never advances the source              epoch. Returns `{operation_id, outcome}`; rejections are named              (`not_found`, `unknown_variant`, `variant_not_in_unit`, `stale_variant_revision`,              `stale_source_epoch`, `segment_locked`, `invalid_content`, `operation_id_reused`).",
+            schema(
+                json!({
+                    "unit_id": p_str("Segment (unit) UUID"),
+                    "variant_id": p_str("The variant's persistent UUID"),
+                    "text": p_str("New text for this form"),
+                    "expected_variant_revision": p_int("This variant's revision, from segment_variants"),
+                    "expected_source_epoch": p_int("The unit's source epoch, from segment_variants"),
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact edit"},
+                }),
+                &[
+                    "unit_id",
+                    "variant_id",
+                    "text",
+                    "expected_variant_revision",
+                    "expected_source_epoch",
+                    "operation_id",
+                ],
+            ),
+        ),
+        Tool::new(
             "file_export_preserved",
             "Export a preserved DOCX through the accepted engine: the translated package is              rendered from the committed target pairs of every segment under an export lease              and published atomically; an untouched import exports byte-identical to the              original. Refuses a legacy DOCX project (no preserved epoch) with              `legacy_project`, naming its explicit conversion entry. Never falls back to the              string writer.",
             schema(
@@ -1218,6 +1251,8 @@ impl HousecatMcp {
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
             "file_reimport" => self.file_reimport(params).await,
+            "segment_variants" => self.segment_variants(params).await,
+            "segment_variant_edit" => self.segment_variant_edit(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
             "project_backup" => self.project_backup(params).await,
             "project_restore" => self.project_restore(params).await,
@@ -2265,6 +2300,11 @@ impl HousecatMcp {
             .bulk_insert_segments(&segments)
             .map_err(internal)?;
 
+        // Make every plural form a real, editable variant. The rows carry a
+        // foreign key to segments(id), so this cannot run before the insert.
+        housecat_core::services::variant::index_po_file_variants(&self.rt.db, project_file.id)
+            .map_err(internal)?;
+
         // Without this an agent's import leaves every tag unattributed, and
         // `voice_unattributed_speakers` — the tool built for exactly this
         // moment — has nothing to report back. Warnings go to stderr; stdout
@@ -2320,6 +2360,9 @@ impl HousecatMcp {
         };
         let mut parsed = segments_to_parsed_file(&segments, format, &file_info.filename, &template)
             .map_err(internal)?;
+        // A plural form is a variant row, not metadata.
+        housecat_core::services::variant::project_file_variants(&self.rt.db, &segments, &mut parsed)
+            .map_err(internal)?;
         // The project's declared pair covers a file imported before languages
         // were persisted, and a cross-format export, which drops the source
         // format's properties along with its template.
@@ -2339,6 +2382,60 @@ impl HousecatMcp {
             "segment_count": segments.len(),
             "format": format,
         }))
+    }
+
+    /// L08-04: the third adapter over `services::variant`. Before this, a
+    /// plural form beyond zero could not be written by anything at all.
+    async fn segment_variants(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let unit_id = req_uuid(params, "unit_id")?;
+        let variants = housecat_core::services::variant::read_unit_variants(&self.rt.db, unit_id)
+            .map_err(internal)?;
+        Self::json_response(serde_json::to_value(variants).map_err(internal)?)
+    }
+
+    async fn segment_variant_edit(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::models::{
+            ApplyOutcome, EditDocumentVariantRequest, OperationId, RevisionToken, VariantContent,
+        };
+        let unit_id = req_uuid(params, "unit_id")?;
+        let variant_id = req_uuid(params, "variant_id")?;
+        let operation_id = OperationId(req_uuid(params, "operation_id")?);
+        let text = req_str(params, "text")?;
+        let expected_variant_revision = opt_i64(params, "expected_variant_revision")
+            .ok_or_else(|| invalid("missing required argument `expected_variant_revision`"))?;
+        let expected_source_epoch = opt_i64(params, "expected_source_epoch")
+            .ok_or_else(|| invalid("missing required argument `expected_source_epoch`"))?;
+        // The unit read supplies the file the edit is scoped to, so a caller
+        // never has to restate a file id it did not choose.
+        let unit = housecat_core::services::variant::read_unit_variants(&self.rt.db, unit_id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid(format!("segment {unit_id} has no editable variants")))?;
+        let outcome = housecat_core::services::variant::edit_document_variant(
+            &self.rt.db,
+            &EditDocumentVariantRequest {
+                operation_id,
+                actor_id: mcp_actor(),
+                file_id: unit.unit.file_id,
+                unit_id,
+                variant_id,
+                content: VariantContent::text(text),
+                expected_variant_revision: RevisionToken(expected_variant_revision),
+                expected_source_epoch: RevisionToken(expected_source_epoch),
+                draft_key: None,
+            },
+        )
+        .map_err(internal)?;
+        let applied = matches!(outcome, ApplyOutcome::Applied { .. });
+        outcome_response(
+            json!({
+                "operation_id": operation_id,
+                "outcome": serde_json::to_value(&outcome).map_err(internal)?,
+            }),
+            applied,
+        )
     }
 
     /// L02-11: the third adapter over `services::reconcile`. Before this,
@@ -2856,6 +2953,9 @@ mod tests {
         "file_export",
         // L02-11: source reconciliation, reachable headlessly at last.
         "file_reimport",
+        // L08-04: a plural form is an editable thing with an identity.
+        "segment_variants",
+        "segment_variant_edit",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
         "project_backup",
@@ -2900,12 +3000,13 @@ mod tests {
     /// four archive tools: 49; L04-05 added `segment_confirm` and
     /// `tm_import_bilingual`: 51; L04-06 added the four project-TM link
     /// operations: 55; L05-04 added the four project-glossary link
-    /// operations: 59; L02-11 added `file_reimport`: 60; L09-02 added
-    /// `segmentation_preview`: 61.
+    /// operations: 59; L02-11 added `file_reimport`: 60; L08-04 added
+    /// `segment_variants` and `segment_variant_edit`: 62; L09-02 added
+    /// `segmentation_preview`: 63.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 61);
-        assert_eq!(EXPECTED.len(), 61);
+        assert_eq!(tools().len(), 63);
+        assert_eq!(EXPECTED.len(), 63);
     }
 
     #[test]

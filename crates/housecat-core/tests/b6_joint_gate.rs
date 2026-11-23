@@ -510,6 +510,63 @@ fn every_adapter_reaches_the_shared_reconciliation_service() {
     );
 }
 
+/// Gate 7e — every adapter reaches the one variant service (L08-04).
+///
+/// A PO plural form beyond zero used to live in `SegmentMetadata.properties`,
+/// which nothing in the repository writes: an English→Arabic project has six
+/// forms and five of them were frozen at their imported values for the life
+/// of the project. `services::variant` is the only thing that may write one
+/// now, and all three front ends must reach it — both to edit a form and to
+/// render the forms on export, which is where the hidden metadata used to be
+/// the authority.
+#[test]
+fn every_adapter_reaches_the_shared_variant_service() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    // The edit and the listing.
+    let editors = [
+        "src-tauri/src/commands/variant.rs",
+        "crates/housecat-headless/src/cli/segment.rs",
+        "crates/housecat-headless/src/mcp/server.rs",
+    ];
+    for adapter in editors {
+        let source = std::fs::read_to_string(repo.join(adapter))
+            .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        assert!(
+            source.contains("services::variant"),
+            "{adapter} does not reach services::variant; an adapter that cannot name the \
+             service has a copy of it",
+        );
+        assert!(
+            source.contains("EditDocumentVariantRequest"),
+            "{adapter} does not build an EditDocumentVariantRequest",
+        );
+        assert!(
+            source.contains("read_unit_variants"),
+            "{adapter} cannot list the variants a translator would select between",
+        );
+    }
+
+    // Import must make the forms real, and export must render what the rows
+    // say. A file adapter that does neither still hides a form as metadata.
+    let file_adapters = [
+        "src-tauri/src/commands/file.rs",
+        "crates/housecat-headless/src/cli/file.rs",
+        "crates/housecat-headless/src/mcp/server.rs",
+    ];
+    for adapter in file_adapters {
+        let source = std::fs::read_to_string(repo.join(adapter))
+            .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        assert!(
+            source.contains("index_po_file_variants"),
+            "{adapter} imports without making plural forms editable",
+        );
+        assert!(
+            source.contains("project_file_variants"),
+            "{adapter} exports without reading the variant rows",
+        );
+    }
+}
+
 /// Gate 8 — the presence pair is representable end to end through the model
 /// that every adapter shares. A pair the model refuses cannot reach storage,
 /// and the three legitimate populations all survive it.

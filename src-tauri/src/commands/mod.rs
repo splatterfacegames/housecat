@@ -34,5 +34,7 @@ pub use edit::*;
 pub use batch_edit::*;
 pub use segmentation::*;
 
+pub mod variant;
 pub mod voice;
+pub use variant::*;
 pub use voice::*;

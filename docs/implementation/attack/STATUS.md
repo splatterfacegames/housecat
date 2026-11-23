@@ -1156,3 +1156,31 @@ Undo, by contrast, is genuinely exact where it exists — the schema-2 snapshot
 carries presence, notes, locks and voice, and restores them precisely — but it
 reverses only the two propagation kinds. A single edit, confirm, lock, note,
 find/replace, pretranslation or import cannot be undone at all.
+
+## Session closed 2026-09-11 — handover
+
+Stopped on the owner's instruction. **Read `HANDOVER.md` beside this file
+first**; it supersedes the running log below for anything about current state.
+
+Integration `4b51f27` on `integration/attack-plan`, 185 commits ahead of
+`origin/master`, pushed. Last verified full run was at `e2bc3ec`: 1325 Rust
+tests, 844 frontend, tsc clean. The four commits after it are documentation
+and two frozen packets, so that measurement still describes the code.
+
+**Wave E is closed as `blocked-external`.** Asked directly, the owner
+confirmed there are no licences for any of the eleven rivals. Every
+requirement whose predicate needs observed rival behaviour is unreachable by
+engineering; `COMPLETION.md` records the decision and what remains legitimately
+assessable without a licence.
+
+Two branches carry unreviewed, unverified work, both pushed to origin:
+`attack/l08-04-editable-variants` at `f95d105` and
+`attack/l09-02-segmentation-wiring` at `c437560`. Both agents were stopped
+while starting their verification blocks, so neither ran a gate and neither
+reported. Their last commits on each branch are `wip(...)` checkpoints written
+by the coordinator, not by the workers.
+
+Integrated this session, each closing a defect a translator would hit:
+L05-03 `3c2f5e9`, L04-05 `32bd578`, L03-04 `6981e83`, L04-06 `548ab2a`,
+L06-05 `57c689e`, L05-04 `4ca86e1`, L02-11 `e2bc3ec`, plus the dead
+link-writer cleanup at `898de4b`.
