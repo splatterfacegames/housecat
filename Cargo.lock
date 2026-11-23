@@ -299,7 +299,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 [[package]]
 name = "byron-core"
 version = "0.1.0"
-source = "git+https://github.com/jethac/byron?rev=2c078d2367ee96dc2e1cb6ea5d999baa24def611#2c078d2367ee96dc2e1cb6ea5d999baa24def611"
+source = "git+https://github.com/jethac/byron?rev=bec0123d07e492ef9ff61be9b1d65e01c0be5909#bec0123d07e492ef9ff61be9b1d65e01c0be5909"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -314,7 +314,7 @@ dependencies = [
 [[package]]
 name = "byron-formats"
 version = "0.1.0"
-source = "git+https://github.com/jethac/byron?rev=2c078d2367ee96dc2e1cb6ea5d999baa24def611#2c078d2367ee96dc2e1cb6ea5d999baa24def611"
+source = "git+https://github.com/jethac/byron?rev=bec0123d07e492ef9ff61be9b1d65e01c0be5909#bec0123d07e492ef9ff61be9b1d65e01c0be5909"
 dependencies = [
  "anyhow",
  "byron-core",
