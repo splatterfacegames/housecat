@@ -549,6 +549,10 @@ pub fn write_parsed_file(path: &Path, format: &str, parsed: &ParsedFile) -> Resu
         "html" | "htm" | "xhtml" => HtmlParser::new().write_file(path, parsed),
         "csv" => CsvParser::new().write_file(path, parsed),
         "xlsx" => XlsxParser::new().write_file(path, parsed),
+        // A plain-text script: one unit per line, written back line for line.
+        // (The MCP tool could export one until it moved onto this service;
+        // the desktop and the CLI always refused it as an unsupported format.)
+        "txt" => crate::parser::ScriptParser::new().write_file(path, parsed),
         _ => {
             return Err(FileIoError::Export(format!(
                 "Unsupported export format: {format}"

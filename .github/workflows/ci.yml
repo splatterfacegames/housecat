@@ -214,7 +214,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 120
     env:
-      BYRON_REV: dc6cc07b2766d87dc59939026f5866c4cb61fccf
+      BYRON_REV: e9f34fd61d4ff16f95ddaac7a14a5875a2419c44
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Keep the cargo target directories on the runner between runs

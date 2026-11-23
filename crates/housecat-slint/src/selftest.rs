@@ -48,6 +48,13 @@ const TICK: Duration = Duration::from_millis(450);
 const SCENE: &str = "「おはよう。」\nブリッジは静かだった。\nHalcyon号は夜明け前に出航する。\n彼女は答えなかった。\n";
 const SCENE_LINES: usize = 4;
 
+/// A game's string table: nested keys, a value that is not a string, and an
+/// indentation a translator's tool has no business changing.
+const STRINGS: &str = "{\n    \"menu\": {\n        \"start\": \"はじめる\",\n        \"quit\": \"やめる\"\n    },\n    \"build\": 3\n}\n";
+/// What the game must get back after one string is translated: the same
+/// bytes with that one value replaced.
+const STRINGS_DELIVERED: &str = "{\n    \"menu\": {\n        \"start\": \"Start\",\n        \"quit\": \"やめる\"\n    },\n    \"build\": 3\n}\n";
+
 struct Step {
     journey: &'static str,
     name: &'static str,
@@ -64,6 +71,7 @@ const fn step(journey: &'static str, name: &'static str, run: fn(&App, &Path) ->
 const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-08", "Translate a line and confirm it"),
     ("H-31", "How much is left"),
+    ("H-04", "Hand back files the engine still loads"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -80,6 +88,14 @@ const STEPS: &[Step] = &[
     step("H-08", "the other writer's text is kept and shown", stale_edit_kept_theirs),
     step("H-31", "the status bar counts match the database", counts_match_database),
     step("H-31", "the counts follow a status change", counts_follow_a_confirm),
+    step("H-04", "the string table opens and one string is translated", translate_one_string),
+    step("H-04", "Ctrl+K opens the command palette", open_palette),
+    step("H-04", "typing finds the export command", find_export_command),
+    step("H-04", "Down and Enter open the export form, asking only for where to write", open_export_form),
+    step("H-04", "the path is typed and a preview writes nothing", preview_export),
+    step("H-04", "Enter in the form writes the file", run_export),
+    step("H-04", "the delivered file differs from the source only by the translation", delivered_bytes),
+    step("H-04", "Escape closes the form", close_export_form),
 ];
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
@@ -164,13 +180,20 @@ fn open_project(app: &App, _dir: &Path) -> Result<String, String> {
     check(app.window.get_current_project() == -1, "a project was open before one was chosen")?;
     app.window.invoke_project_chosen(0);
     check(app.window.get_current_project() == 0, "choosing the project did not open it")?;
-    check(app.window.get_files().row_count() == 1, "the project's file is not listed")?;
-    check(app.window.get_current_file() == 0, "the first file was not opened")?;
+    check(app.window.get_files().row_count() == 2, "the project's two files are not listed")?;
+    let scene = app
+        .window
+        .get_files()
+        .iter()
+        .position(|entry| entry.title == "scene.txt")
+        .ok_or("scene.txt is not in the file list")?;
+    app.window.invoke_file_chosen(scene as i32);
+    check(app.window.get_current_file() == scene as i32, "scene.txt was not opened")?;
     let rows = app.window.get_segments().row_count();
     check(rows == SCENE_LINES, format!("{rows} rows in the grid, expected {SCENE_LINES}"))?;
     let first = app.window.get_segments().row_data(0).ok_or("the grid has no first row")?;
     check(first.source_plain == "「おはよう。」", format!("first source is {:?}", first.source_plain))?;
-    Ok(format!("1 project, 1 file, {rows} rows (project and file seeded: the window cannot create or import yet)"))
+    Ok(format!("1 project, 2 files, {rows} rows in scene.txt (project and files seeded: the window cannot create or import yet)"))
 }
 
 fn walk_grid(app: &App, _dir: &Path) -> Result<String, String> {
@@ -335,6 +358,120 @@ fn counts_follow_a_confirm(app: &App, _dir: &Path) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
+// H-04: hand back files the engine still loads
+// ---------------------------------------------------------------------------
+
+fn delivered_path(dir: &Path) -> PathBuf {
+    dir.join("delivered").join("strings.json")
+}
+
+fn translate_one_string(app: &App, _dir: &Path) -> Result<String, String> {
+    let files = app.window.get_files();
+    let index = files
+        .iter()
+        .position(|entry| entry.title == "strings.json")
+        .ok_or("strings.json is not in the file list")?;
+    app.window.invoke_file_chosen(index as i32);
+    let rows = app.window.get_segments().row_count();
+    check(rows == 2, format!("{rows} rows for the string table, expected 2"))?;
+    let first = app.window.get_segments().row_data(0).ok_or("no first row")?;
+    check(first.source_plain == "はじめる", format!("first string is {:?}", first.source_plain))?;
+    app.window.invoke_focus_grid();
+    press(app, Key::Return);
+    type_text(app, "Start");
+    chord(app, Key::Control, Key::Return);
+    let stored = stored(app)?;
+    check(
+        stored[0].target == "Start" && stored[0].status == SegmentStatus::Reviewed,
+        format!("the first string is {:?} / {:?}", stored[0].target, stored[0].status),
+    )?;
+    check(stored[1].target.is_empty(), "the second string was touched")?;
+    Ok("\"はじめる\" confirmed as \"Start\"; \"やめる\" left untranslated".into())
+}
+
+fn open_palette(app: &App, _dir: &Path) -> Result<String, String> {
+    // Leave the editor first: the palette is a window-level shortcut.
+    press(app, Key::Escape);
+    chord(app, Key::Control, "k");
+    Ok("Ctrl+K".into())
+}
+
+fn find_export_command(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Export this file");
+    Ok("typed the command's name".into())
+}
+
+fn open_export_form(app: &App, dir: &Path) -> Result<String, String> {
+    if !app.window.get_action_form_open() {
+        // Once only: the palette needs a tick to list the match before Enter
+        // can choose it, and a retry must not press Enter into the form.
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::DownArrow);
+            press(app, Key::Return);
+        }
+        if !app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the export form has not opened"));
+        }
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_action_form_title() == "Export this file", "the form is titled for another action")?;
+    let fields: Vec<String> =
+        app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    check(fields == ["output_path", "format"], format!("the form asks for {fields:?}"))?;
+    check(app.window.get_action_form_writes(), "the form offers no preview for an action that writes")?;
+    std::fs::create_dir_all(dir.join("delivered")).map_err(|error| error.to_string())?;
+    Ok("fields: output path, format (optional); the open file is not asked for".into())
+}
+
+fn preview_export(app: &App, dir: &Path) -> Result<String, String> {
+    let out = delivered_path(dir);
+    // The first field has the keyboard when the form opens.
+    type_text(app, &out.to_string_lossy());
+    // The Preview button's own handler; the pointer is not simulated.
+    app.window.invoke_action_form_submitted(true);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the preview was refused: {said}"))?;
+    check(said.starts_with("Preview (nothing was written)"), format!("the form says {said:?}"))?;
+    check(said.contains("segment count: 2"), format!("the preview does not count the strings: {said:?}"))?;
+    check(!out.exists(), "the preview wrote the file")?;
+    Ok(format!("typed {} characters of path; preview reports 2 strings, no file", out.to_string_lossy().chars().count()))
+}
+
+fn run_export(app: &App, dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the export was refused: {said}"))?;
+    check(said.starts_with("Done"), format!("the form says {said:?}"))?;
+    check(delivered_path(dir).is_file(), "no file was written")?;
+    Ok("Enter".into())
+}
+
+fn delivered_bytes(app: &App, dir: &Path) -> Result<String, String> {
+    let _ = app;
+    let delivered = std::fs::read_to_string(delivered_path(dir)).map_err(|error| error.to_string())?;
+    check(
+        delivered == STRINGS_DELIVERED,
+        format!("the delivered file is not the source with one value replaced:\n{delivered}"),
+    )?;
+    let source = std::fs::read_to_string(dir.join("project").join("strings.json")).map_err(|error| error.to_string())?;
+    check(source == STRINGS, "the project's source file was changed by the export")?;
+    Ok(format!("{} bytes; one value differs from the source", delivered.len()))
+}
+
+fn close_export_form(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    Ok("Escape".into())
+}
+
+// ---------------------------------------------------------------------------
 // The runner
 // ---------------------------------------------------------------------------
 
@@ -388,6 +525,10 @@ pub fn prepare(dir: &Path) -> Result<PathBuf, String> {
     let scene = project_dir.join("scene.txt");
     std::fs::write(&scene, SCENE).map_err(|error| error.to_string())?;
     file_io::import_file(&db, project.id, &scene, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let strings = project_dir.join("strings.json");
+    std::fs::write(&strings, STRINGS).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &strings, OutsidePlacement::ReferenceInPlace, "desktop:import")
         .map_err(|error| error.to_string())?;
     Ok(db_path)
 }
