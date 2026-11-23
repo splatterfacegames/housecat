@@ -48,6 +48,8 @@ fn main() {
             housecat_lib::commands::backup_project,
             housecat_lib::commands::restore_project,
             housecat_lib::commands::restore_project_portable,
+            housecat_lib::commands::snapshot_workspace,
+            housecat_lib::commands::restore_workspace_snapshot,
             housecat_lib::commands::list_project_files,
             housecat_lib::commands::get_project_stats,
             housecat_lib::commands::calculate_project_stats,
@@ -72,6 +74,10 @@ fn main() {
             housecat_lib::commands::find_tm_matches,
             housecat_lib::commands::add_tu_to_tm,
             housecat_lib::commands::concordance_search,
+            housecat_lib::commands::list_project_tm_links,
+            housecat_lib::commands::link_project_tm,
+            housecat_lib::commands::unlink_project_tm,
+            housecat_lib::commands::set_project_tm_link,
             // Glossary commands
             housecat_lib::commands::create_glossary,
             housecat_lib::commands::get_glossary,
@@ -84,6 +90,10 @@ fn main() {
             housecat_lib::commands::find_matching_terms,
             housecat_lib::commands::import_glossary,
             housecat_lib::commands::export_glossary,
+            housecat_lib::commands::list_project_glossary_links,
+            housecat_lib::commands::link_project_glossary,
+            housecat_lib::commands::unlink_project_glossary,
+            housecat_lib::commands::reprioritise_project_glossary,
             // Character card commands
             housecat_lib::commands::list_character_cards,
             housecat_lib::commands::get_character_card,
@@ -118,6 +128,12 @@ fn main() {
             housecat_lib::commands::discover_batch_recovery,
             housecat_lib::commands::resume_batch_operation,
             housecat_lib::commands::acknowledge_batch_operation,
+            // Revision-checked edits, schema 2 (explicit target presence)
+            housecat_lib::commands::apply_segment_edit_v2,
+            housecat_lib::commands::apply_segment_batch_v2,
+            housecat_lib::commands::undo_segment_batch_v2,
+            housecat_lib::commands::apply_grid_propagation_batch_v2,
+            housecat_lib::commands::resume_batch_operation_v2,
             // Git commands
             housecat_lib::commands::git_init,
             housecat_lib::commands::git_is_repo,
@@ -151,6 +167,10 @@ fn main() {
             housecat_lib::commands::import_file,
             housecat_lib::commands::reimport_file,
             housecat_lib::commands::export_file,
+            housecat_lib::commands::export_file_preserved,
+            // Editable document variants (plural forms)
+            housecat_lib::commands::edit_document_variant,
+            housecat_lib::commands::list_document_variants,
             housecat_lib::commands::import_tmx,
             housecat_lib::commands::import_bilingual_to_tm,
             housecat_lib::commands::export_tmx,
@@ -172,6 +192,8 @@ fn main() {
             housecat_lib::commands::generate_commit_message,
             // QA commands
             housecat_lib::commands::run_qa_check,
+            housecat_lib::commands::preview_segmentation,
+            housecat_lib::commands::preview_segmentation_rules,
             housecat_lib::commands::run_batch_qa,
             housecat_lib::commands::get_default_qa_profile,
             // Settings commands

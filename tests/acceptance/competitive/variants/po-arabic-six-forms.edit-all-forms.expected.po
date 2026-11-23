@@ -1,0 +1,20 @@
+# Synthetic fixture created for L08-04 on 2026-09-11.
+# Provenance: hand-authored GNU gettext PO syntax; no rival or customer content.
+# Arabic declares six plural forms. Before L08-04 exactly one of them was editable.
+msgid ""
+msgstr ""
+"Language: ar\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5);\n"
+
+#. Shown beside the delete action.
+#: src/menu.rs:42 src/toolbar.rs:9
+msgctxt "toolbar.delete"
+msgid "Delete one file"
+msgid_plural "Delete {count} files"
+msgstr[0] "مُعالَج-0 لا تحذف أي ملف"
+msgstr[1] "مُعالَج-1 احذف ملفًا واحدًا"
+msgstr[2] "مُعالَج-2 احذف ملفين"
+msgstr[3] "مُعالَج-3 احذف {count} ملفات"
+msgstr[4] "مُعالَج-4 احذف {count} ملفًا"
+msgstr[5] "مُعالَج-5 احذف {count} ملف"

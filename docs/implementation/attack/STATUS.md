@@ -943,3 +943,244 @@ Shared-library PR33 merged as2f7f0aedc6bde6215c0f6db99921a2f8357572f0 after all 
 Subsequent verification: typecheck and the eight independent batch recovery tests passed with the adopted pin. Native build completed; delayed palette Enter activated Terminology, including a repeat retaining selection across1400x900 to1024x720 resize and18.475 seconds. Exact executable hash and artifacts are in native-progress. The warmed Cargo target is now reserved for L06 correction verification.
 
 UniDic trial report b88868d is evidence only; no production dictionary dependency or shared recognizer has been adopted. L05 is completing normalization/span-mapping and offline dependency design before the implementation contract is frozen. No full rival match/exceed certification or master merge is claimed.
+
+## Wave B closed 2026-09-10: the joint gate passes
+
+`crates/housecat-core/tests/b6_joint_gate.rs` (510eda0) is the B6b gate: eight
+end-to-end tests on one commit covering migrate (all nine historical lineages
+open, converge and keep their rows), reopen (idempotent, twice), successor
+archive round trip across all three presence populations, format-2/format-3
+reader separation with an explicit refusal, adapter reach (desktop, CLI and MCP
+each name the same five archive service entries), an injected backup failure
+that publishes nothing and releases its leases, post-archive reopen, and the
+shared `TargetState` model.
+
+Full workspace suite on the integrated commit: 1145 Rust tests, 0 failures.
+Frontend was last green at B6a (835 tests, 386c584) and is unchanged since.
+The desktop adapter's now-unused legacy backup-writer import is removed; the
+legacy readers stay because an older archive must still restore.
+
+`integration/attack-plan` is now eligible to merge to `master` under the rule in
+CLAUDE.md. That merge has not been made — it is a separate decision, and Wave C
+continues on the integration branch.
+
+Wave B is complete: B0-B6 all integrated. Wave C is next.
+
+## Wave C1 opened 2026-09-10: dispatch
+
+Three independent read-only lane surveys at `ed5a453`, each required to cite
+`file:line`, are recorded in `waves/C1-survey.md`. They corrected several
+standing beliefs: L03-03's adapter wiring **does** now exist (STATUS.md's
+earlier "actual caller wiring remains required" is stale), and the Lindera /
+UniDic dependency **is** committed (the earlier "no production dictionary
+dependency has been adopted" is likewise stale). Where the surveys contradict a
+lane summary, the code wins.
+
+Wave docs: `waves/C1-plan.md` (ordering and standing constraints),
+`C1-requirements.md` (the 120 routed source requirements, quoted),
+`C1-scenarios.md` (the 33 parent acceptance scenarios that reach C1),
+`C1-survey.md` (the evidence).
+
+Packets frozen at `c46e783` and dispatched from it:
+
+- **L05-03** — one recognizer, reached by every caller. Three implementations
+  of glossary matching exist and disagree; the accepted recognizer is reached
+  by QA alone. `attack/l05-03-one-recognizer`, target `B:\housecat\target-c1-l05`.
+- **L04-05** — confirm-to-TM, and one match path. The confirm participant has
+  sixteen tests and no caller, so translate/confirm/reuse does not close; the
+  desktop's private match path hardcodes `voice: None`.
+  `attack/l04-05-confirm-to-tm`, target `B:\housecat\target-c1-l04`.
+- **L03-04** — QA correctness: presence-awareness, three reachable panics,
+  four cited latent defects, the fifteen untested rules. Written and frozen;
+  **held pending a free target slot**, not blocked on either running lane.
+
+Each packet names its own out-of-scope debt explicitly so the lane's remaining
+work stays visible rather than being quietly closed by a green suite.
+
+Disk before dispatch: 67 GB free at 99%. Removed the stale `target-a4` (A4 is
+integrated at `bd0fa29`) and `target-review-sdl-ab2df77` caches plus one
+incremental dir, both pure Cargo build output carrying `CACHEDIR.TAG` — 87 GB
+free. That permits two concurrent worker targets, not three, which is why
+L03-04 is held.
+
+## L05-03 integrated 2026-09-10 at `3c2f5e9`
+
+The three disagreeing terminology matchers are now one. Reviewed against the
+packet on the diff `c46e783..03e6a1a` and verified independently of the
+worker's report: no `matches_in`, `check_forbidden`,
+`find_unicode_bounded_match` or `find_matching_entries` implementation
+survives, `src/lib/glossaryMatching.ts` is gone, and `core/terminology.rs`,
+`services/qa/qa_tests.rs` and the 18-case golden fixture are byte-unchanged —
+the accepted recognizer and QA's behaviour were not disturbed while their
+callers changed around them.
+
+Cross-adapter agreement is asserted on whole serialized results rather than
+counts, on both an en->fr and a ja->en fixture. A source synonym now activates
+its entry through all four paths, which the legacy matcher never did. `猫`
+matches inside `猫です` and not inside `黒猫` everywhere. Byte spans convert to
+UTF-16 once, at the IPC boundary, returning null on a non-scalar boundary.
+
+Full suite on the integrated commit: **1162 Rust tests, 843 frontend tests,
+`tsc --noEmit` clean, 0 failures.**
+
+Four deviations accepted, each reported by the worker rather than hidden: the
+`rg toLowerCase` invariant is not literally satisfied (remaining hits are
+error messages, diff/fuzzy helpers and a typed-prefix filter — none recognizes
+terms; the invariant was a badly-worded proxy and reporting it beat contorting
+the code); the browser mock now returns an empty recognition rather than
+matching in JS, a deliberate behaviour loss in mock mode chosen over
+reintroducing the very implementation this slice deleted; the empty string
+left the agreement corpus because MCP's own argument validation rejects it
+first; and four legacy tests were deleted with their matcher, including one
+that asserted `猫` does not match `猫です` and is now positively wrong.
+
+Packet corrections: QA has 20 service tests, not 22. MCP `EXPECTED` stays 49 —
+the tool kept its name. New debt: `models::mt::GlossaryHint` is a dead
+duplicate of the live `mt::provider::GlossaryHint`.
+
+**L03-04 dispatched at `3c2f5e9`**, deliberately after this integration
+because L05-03 rewrote `services/qa.rs`. Worktree `c1-l03`, target
+`B:\housecat\target-c1-l03`. L04-05 still running.
+
+## Confirmed defect routed to Wave C2 / L06
+
+An XLIFF exported from the database declares no language pair.
+`parsed_file_with_preserved_metadata` restores source/target language only for
+SdlXliff; every other format gets `(None, None)`, and neither export call site
+passes the project's languages although `projects.source_lang`/`target_lang`
+hold them. The writer emits `source-language` only `if let Some`, so the
+attribute is simply absent. XLIFF 1.2 makes it required on `<file>`, so the
+deliverable is schema-invalid and a client's tool may refuse it.
+
+Witnessed by `crates/housecat-core/tests/c2_export_identity.rs`, which asserts
+today's broken behaviour on purpose so the suite stays green while the defect
+cannot be forgotten; each test carries the instruction to flip it when fixed.
+
+## C1 opening slices integrated 2026-09-10
+
+Three of the four C1 slices are in. **1220 Rust tests, 843 frontend, tsc
+clean** at `6981e83`.
+
+| Slice | Result |
+|---|---|
+| L05-03 | `3c2f5e9` — three disagreeing terminology matchers collapsed to one |
+| L04-05 | `32bd578` — confirm-to-TM wired; the desktop's private match path gone |
+| L03-04 | `6981e83` — QA decides on the presence pair; no reachable panic |
+| L04-06 | dispatched at `7cd6809`, in flight |
+
+Each slice found more than its packet asked for, and each reported rather than
+hid it. L05-03 flagged that an invariant I wrote was a badly-worded proxy.
+L04-05 escalated that the table its correct code reads has no writer, instead
+of adding the silent fallback that would have made a green test lie. L03-04
+found eleven `Regex::new(..).unwrap()` reachable from a QA run — six recompiled
+per segment per rule — while fixing three `expect`s, and made a scope judgement
+larger than its packet with the reasoning written into the code.
+
+### What C1 has NOT delivered
+
+C1 is not complete and its box stays unchecked. The opening slices connected
+engines that already existed; the lane debt each packet named is untouched:
+
+- **L03:** no spelling or grammar engine of any kind — `QaCategory::Spelling`
+  and `ProjectSettings.spellcheck_enabled` remain inert placeholders and the
+  only real spellcheck is the browser's on a textarea. No cancellation. No
+  rule-version on results. `block_on_error`/`block_on_warning` still gate
+  nothing, so no QA finding blocks any status transition. Issue overrides are
+  still an in-memory `Map` lost on reload, against a gate requiring them
+  "attributed and auditable". No false-positive measurement. Six named rule
+  defects now recorded, including three RTL false positives.
+- **L04:** the 100,000-unit fuzzy cap, now known to be worse than recorded —
+  `get_tus_for_fuzzy` orders by UUID text, so which units a translator can
+  reach is decided by a hash. No fragment suggestions, deduplication,
+  filtering, cancellation or fuzzy index. `tm_source` is still never
+  populated, so a Client TM is never "clearly marked in match results" as
+  CLAUDE.md claims, and client-TM quarantine still does not exist at all.
+  Master-prioritized ordering is still not implemented.
+- **L05:** still a flat source/target pair model, not a multilingual concept
+  model. TBX import has no caller and TBX export returns `Unsupported`. No
+  spreadsheet exchange. No per-term provenance. Status lifecycle is
+  "Approved or invisible". The add-term dialog still cannot set status,
+  synonyms, forbidden terms, POS or case sensitivity.
+
+Two structural defects of the same shape are now on record: a project's
+memories are described by both `project_tm_links` and `ProjectSettings.tm_ids`
+(root decided the table wins — L04-06), and a project's glossaries by both
+`project_glossary_links` and `ProjectSettings.glossary_ids`, where QA reads the
+settings and nothing writes the table. The second is unresolved.
+
+## Highest-priority defect found 2026-09-10: reimport destroys translations
+
+The C3 survey (`waves/C3-survey.md`) found that
+`src-tauri/src/commands/file.rs:259` `reimport_file_inner` deletes every
+segment in a file and reinserts fresh ones with new UUIDs. Targets, presence,
+notes, locks, status, speaker and phase are all destroyed, and because
+`segment_revisions` cascades on `segment_id` (`db/schema.rs:593`) with foreign
+keys enabled, the per-segment history goes with them — **no copy survives
+anywhere**. The delete and the insert are not even one transaction, so a
+failure between them leaves the file with zero segments, and nothing is written
+to the ledger, so the loss is invisible to recovery and cannot be undone.
+
+The product already knew. `refuse_docx_reimport` (`file.rs:237-256`) turns a
+DOCX reimport away with "reimport is L02's reconciliation path, which does not
+exist yet" — someone fenced off the one format where the loss would be most
+visible. Every other format is unfenced.
+
+A translator receiving an updated source file is the most ordinary event in
+this profession. For a lane *named* "No lost work", this outranks everything
+else queued. **L02-11 is frozen**, and it requires the defect witness to be
+committed before the fix, so the fix has something to invert.
+
+## Other C3 findings
+
+- **The segmentation engine is dead code.** `core/segmentation.rs` is 458
+  lines with 12 tests and a bilingual oracle corpus, and `Segmenter::new` has
+  no caller outside its own tests. Import boundaries are whatever each parser
+  chose. The lane's own contract says so at
+  `l09-segmentation-contract.md:29`.
+- **No SRX support at all.** The one SRX artifact on disk is a fixture no code
+  reads, checked only by a PowerShell validator.
+- **No split, merge or resegmentation** of an existing segment — zero hits
+  repo-wide for any spelling of it.
+- **No bitext alignment.** `services/alignment.rs` and `services/reference.rs`,
+  which L09.md says the lane owns, do not exist.
+- **`TmSourceType` is never constructed with a non-`None` value anywhere in
+  Rust**, so the frontend's "Reference TM (read-only)" badge
+  (`TMPanel.tsx:432`) is unreachable in the real app and appears only against
+  mock data. This is the same finding as the Client-TM marking gap, one layer
+  down: the type exists, the UI reads it, and nothing ever sets it.
+- `db/tm_repo.rs:814` maps **any unrecognized tm_type string to
+  `TmType::Reference`**, which is a latent misclassification: an unknown value
+  silently becomes a memory that can never be written to.
+
+Undo, by contrast, is genuinely exact where it exists — the schema-2 snapshot
+carries presence, notes, locks and voice, and restores them precisely — but it
+reverses only the two propagation kinds. A single edit, confirm, lock, note,
+find/replace, pretranslation or import cannot be undone at all.
+
+## Session closed 2026-09-11 — handover
+
+Stopped on the owner's instruction. **Read `HANDOVER.md` beside this file
+first**; it supersedes the running log below for anything about current state.
+
+Integration `4b51f27` on `integration/attack-plan`, 185 commits ahead of
+`origin/master`, pushed. Last verified full run was at `e2bc3ec`: 1325 Rust
+tests, 844 frontend, tsc clean. The four commits after it are documentation
+and two frozen packets, so that measurement still describes the code.
+
+**Wave E is closed as `blocked-external`.** Asked directly, the owner
+confirmed there are no licences for any of the eleven rivals. Every
+requirement whose predicate needs observed rival behaviour is unreachable by
+engineering; `COMPLETION.md` records the decision and what remains legitimately
+assessable without a licence.
+
+Two branches carry unreviewed, unverified work, both pushed to origin:
+`attack/l08-04-editable-variants` at `f95d105` and
+`attack/l09-02-segmentation-wiring` at `c437560`. Both agents were stopped
+while starting their verification blocks, so neither ran a gate and neither
+reported. Their last commits on each branch are `wip(...)` checkpoints written
+by the coordinator, not by the workers.
+
+Integrated this session, each closing a defect a translator would hit:
+L05-03 `3c2f5e9`, L04-05 `32bd578`, L03-04 `6981e83`, L04-06 `548ab2a`,
+L06-05 `57c689e`, L05-04 `4ca86e1`, L02-11 `e2bc3ec`, plus the dead
+link-writer cleanup at `898de4b`.

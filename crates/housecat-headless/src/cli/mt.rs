@@ -43,6 +43,11 @@ pub struct MtArgs {
     /// desktop MT panel fills from a linked character card. Blank is absent.
     #[arg(long)]
     context: Option<String>,
+    /// Project UUID. With no --glossary, its approved terminology is
+    /// recognized in --text and sent as hints, from the same recognizer the
+    /// editor and QA use.
+    #[arg(long)]
+    project: Option<String>,
 }
 
 impl MtArgs {
@@ -55,11 +60,25 @@ impl MtArgs {
         crate::keys::resolve_api_key(provider).await
     }
 
-    pub async fn run(&self, _rt: &super::Runtime) -> anyhow::Result<()> {
-        let glossary_hints: Vec<GlossaryHint> = if let Some(ref json) = self.glossary {
+    pub async fn run(&self, rt: &super::Runtime) -> anyhow::Result<()> {
+        // Caller-supplied hints win; the project fills them in only when the
+        // caller passed none.
+        let supplied: Vec<GlossaryHint> = if let Some(ref json) = self.glossary {
             serde_json::from_str(json).unwrap_or_default()
         } else {
             vec![]
+        };
+        let glossary_hints = match (supplied.is_empty(), self.project.as_deref()) {
+            (true, Some(project)) => {
+                let project_id = uuid::Uuid::parse_str(project)?;
+                housecat_core::services::terminology::glossary_hints_for_source(
+                    &rt.db,
+                    &project_id,
+                    &self.text,
+                )
+                .map_err(|error| anyhow::anyhow!("{}", error))?
+            }
+            _ => supplied,
         };
 
         let formality = self.formality.as_deref().map(|f| match f {

@@ -58,7 +58,7 @@ export function GlossaryPanel() {
       const fileId = currentSegment.file_id;
       const segmentId = currentSegment.id;
       setIsLoading(true);
-      glossaryApi.findMatchingTerms(currentSegment.source, currentProject.settings.glossary_ids)
+      glossaryApi.findMatchingTerms(currentProject.id, currentSegment.source)
         .then(terms => {
           const latest = useEditorStore.getState();
           if (requestId === matchRequestRef.current &&
@@ -85,10 +85,7 @@ export function GlossaryPanel() {
 
     try {
       const projectId = currentProject.id;
-      const terms = await glossaryApi.findMatchingTerms(
-        searchQuery,
-        currentProject.settings.glossary_ids
-      );
+      const terms = await glossaryApi.findMatchingTerms(projectId, searchQuery);
       const latestProject = useProjectStore.getState().currentProject;
       const latestSettingsKey = (latestProject?.settings.glossary_ids ?? []).join('\u001f');
       if (requestId === searchRequestRef.current &&

@@ -1,0 +1,55 @@
+{
+  "paragraph_index": 3,
+  "paragraph_text": "X",
+  "top_level_sequence": [
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}bookmarkStart",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}bookmarkEnd",
+    "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+  ],
+  "elements": [
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t",
+      "text": "X"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}bookmarkStart",
+      "attributes": {
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id": "1",
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}name": "bm"
+      }
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rPr"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}b"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rPr"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}i"
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}bookmarkEnd",
+      "attributes": {
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id": "1"
+      }
+    },
+    {
+      "name": "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r"
+    }
+  ]
+}

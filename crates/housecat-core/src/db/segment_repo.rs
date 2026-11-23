@@ -3,9 +3,12 @@
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
-use crate::models::{MatchInfo, Segment, SegmentMetadata, SegmentNote, SegmentStatus, AttributionSource, PhaseSource};
+use crate::models::{
+    AttributionSource, MatchInfo, PhaseSource, Segment, SegmentMetadata, SegmentNote,
+    SegmentStatus, TargetState,
+};
 
-use super::{Database, DbResult};
+use super::{Database, DbError, DbResult};
 
 /// Segment Repository
 pub struct SegmentRepository<'a> {
@@ -22,15 +25,21 @@ impl<'a> SegmentRepository<'a> {
     /// Create a segment
     pub fn create_segment(&self, segment: &Segment) -> DbResult<()> {
         let conn = self.db.get()?;
-        let match_info_json = segment.match_info.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default());
+        let target_state = segment
+            .target_state()
+            .map_err(|error| DbError::Validation(error.to_string()))?;
+        let match_info_json = segment
+            .match_info
+            .as_ref()
+            .map(|m| serde_json::to_string(m).unwrap_or_default());
         let notes_json = serde_json::to_string(&segment.notes).unwrap_or_default();
         let metadata_json = serde_json::to_string(&segment.metadata).unwrap_or_default();
-        
+
         conn.execute(
             r#"
             INSERT INTO segments 
-            (id, file_id, project_id, idx, source, target, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by, speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, file_id, project_id, idx, source, target, target_present, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by, speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 segment.id.to_string(),
@@ -38,7 +47,8 @@ impl<'a> SegmentRepository<'a> {
                 segment.project_id.to_string(),
                 segment.index,
                 segment.source,
-                segment.target,
+                target_state.target(),
+                target_state.is_present(),
                 status_to_str(&segment.status),
                 segment.locked,
                 match_info_json,
@@ -73,9 +83,7 @@ impl<'a> SegmentRepository<'a> {
     /// List segments in a file
     pub fn list_segments_by_file(&self, file_id: &Uuid) -> DbResult<Vec<Segment>> {
         let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT * FROM segments WHERE file_id = ? ORDER BY idx",
-        )?;
+        let mut stmt = conn.prepare("SELECT * FROM segments WHERE file_id = ? ORDER BY idx")?;
 
         log::info!("Loading segments for file");
 
@@ -98,9 +106,8 @@ impl<'a> SegmentRepository<'a> {
     /// List segments in a project
     pub fn list_segments_by_project(&self, project_id: &Uuid) -> DbResult<Vec<Segment>> {
         let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT * FROM segments WHERE project_id = ? ORDER BY file_id, idx",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT * FROM segments WHERE project_id = ? ORDER BY file_id, idx")?;
         let segments = stmt
             .query_map([project_id.to_string()], Self::row_to_segment)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -108,13 +115,20 @@ impl<'a> SegmentRepository<'a> {
     }
 
     /// List segments by status
-    pub fn list_segments_by_status(&self, project_id: &Uuid, status: SegmentStatus) -> DbResult<Vec<Segment>> {
+    pub fn list_segments_by_status(
+        &self,
+        project_id: &Uuid,
+        status: SegmentStatus,
+    ) -> DbResult<Vec<Segment>> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare(
             "SELECT * FROM segments WHERE project_id = ? AND status = ? ORDER BY file_id, idx",
         )?;
         let segments = stmt
-            .query_map([project_id.to_string(), status_to_str(&status).to_string()], Self::row_to_segment)?
+            .query_map(
+                [project_id.to_string(), status_to_str(&status).to_string()],
+                Self::row_to_segment,
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(segments)
     }
@@ -127,7 +141,7 @@ impl<'a> SegmentRepository<'a> {
         };
 
         let conn = self.db.get()?;
-        
+
         // Get preceding segment
         let prev: Option<Segment> = conn
             .query_row(
@@ -136,7 +150,7 @@ impl<'a> SegmentRepository<'a> {
                 Self::row_to_segment,
             )
             .optional()?;
-        
+
         // Get following segment
         let next: Option<Segment> = conn
             .query_row(
@@ -149,22 +163,49 @@ impl<'a> SegmentRepository<'a> {
         Ok(Some((prev, segment, next)))
     }
 
-    /// Update segment target
-    pub fn update_segment_target(&self, id: &Uuid, target: &str, status: SegmentStatus) -> DbResult<()> {
+    /// Update segment target through the legacy string bridge: nonempty text
+    /// is present, empty text is absent (`TargetState::from_legacy`). It
+    /// cannot express a present-empty target; adapters that hold the pair
+    /// call [`SegmentRepository::update_segment_target_state`] instead.
+    pub fn update_segment_target(
+        &self,
+        id: &Uuid,
+        target: &str,
+        status: SegmentStatus,
+    ) -> DbResult<()> {
+        let state = TargetState::from_legacy(target.to_owned());
+        self.update_segment_target_state(id, &state, status)
+    }
+
+    /// Update a segment's target to an explicit presence pair, writing
+    /// `target` and `target_present` in one statement. This is the
+    /// presence-aware repository update the adapters use when they hold the
+    /// pair and no operation journal applies (packet L00-02, item 1); the
+    /// journaled paths are the V1/V2 edit services.
+    pub fn update_segment_target_state(
+        &self,
+        id: &Uuid,
+        state: &TargetState,
+        status: SegmentStatus,
+    ) -> DbResult<()> {
         let conn = self.db.get()?;
         conn.execute(
             r#"
             UPDATE segments 
-            SET target = ?, status = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            SET target = ?, target_present = ?, status = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
             WHERE id = ?
             "#,
-            params![target, status_to_str(&status), id.to_string()],
+            params![state.target(), state.is_present(), status_to_str(&status), id.to_string()],
         )?;
         Ok(())
     }
 
     /// Update segment match info
-    pub fn update_segment_match_info(&self, id: &Uuid, match_info: Option<&MatchInfo>) -> DbResult<()> {
+    pub fn update_segment_match_info(
+        &self,
+        id: &Uuid,
+        match_info: Option<&MatchInfo>,
+    ) -> DbResult<()> {
         let conn = self.db.get()?;
         let match_info_json = match_info.map(|m| serde_json::to_string(m).unwrap_or_default());
         conn.execute(
@@ -182,15 +223,16 @@ impl<'a> SegmentRepository<'a> {
         status: SegmentStatus,
         match_info: Option<MatchInfo>,
     ) -> DbResult<()> {
+        let state = TargetState::from_legacy(target.to_owned());
         let conn = self.db.get()?;
         let match_info_json = match_info.map(|m| serde_json::to_string(&m).unwrap_or_default());
         conn.execute(
             r#"
             UPDATE segments 
-            SET target = ?, status = ?, match_info = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            SET target = ?, target_present = ?, status = ?, match_info = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
             WHERE id = ?
             "#,
-            params![target, status_to_str(&status), match_info_json, id.to_string()],
+            params![state.target(), state.is_present(), status_to_str(&status), match_info_json, id.to_string()],
         )?;
         Ok(())
     }
@@ -218,26 +260,26 @@ impl<'a> SegmentRepository<'a> {
     /// Add note to segment
     pub fn add_segment_note(&self, id: &Uuid, note: &SegmentNote) -> DbResult<()> {
         let conn = self.db.get()?;
-        
+
         // Get current notes
         let notes_json: Option<String> = conn.query_row(
             "SELECT notes FROM segments WHERE id = ?",
             [id.to_string()],
             |row| row.get(0),
         )?;
-        
+
         let mut notes: Vec<SegmentNote> = notes_json
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        
+
         notes.push(note.clone());
-        
+
         let new_notes_json = serde_json::to_string(&notes).unwrap_or_default();
         conn.execute(
             "UPDATE segments SET notes = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             params![new_notes_json, id.to_string()],
         )?;
-        
+
         Ok(())
     }
 
@@ -266,18 +308,24 @@ impl<'a> SegmentRepository<'a> {
 
         let mut conn = self.db.get()?;
         let tx = conn.transaction()?;
-        
+
         {
             let mut stmt = tx.prepare(
                 r#"
                 INSERT INTO segments
-                (id, file_id, project_id, idx, source, target, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by, speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, file_id, project_id, idx, source, target, target_present, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by, speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )?;
 
             for segment in segments {
-                let match_info_json = segment.match_info.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default());
+                let target_state = segment
+                    .target_state()
+                    .map_err(|error| DbError::Validation(error.to_string()))?;
+                let match_info_json = segment
+                    .match_info
+                    .as_ref()
+                    .map(|m| serde_json::to_string(m).unwrap_or_default());
                 let notes_json = serde_json::to_string(&segment.notes).unwrap_or_default();
                 let metadata_json = serde_json::to_string(&segment.metadata).unwrap_or_default();
 
@@ -287,7 +335,8 @@ impl<'a> SegmentRepository<'a> {
                     segment.project_id.to_string(),
                     segment.index,
                     segment.source,
-                    segment.target,
+                    target_state.target(),
+                    target_state.is_present(),
                     status_to_str(&segment.status),
                     segment.locked,
                     segment.staged,
@@ -311,13 +360,25 @@ impl<'a> SegmentRepository<'a> {
     }
 
     /// Find identical segments (for auto-propagation)
-    pub fn find_identical_segments(&self, project_id: &Uuid, source: &str, exclude_id: &Uuid) -> DbResult<Vec<Segment>> {
+    pub fn find_identical_segments(
+        &self,
+        project_id: &Uuid,
+        source: &str,
+        exclude_id: &Uuid,
+    ) -> DbResult<Vec<Segment>> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare(
             "SELECT * FROM segments WHERE project_id = ? AND source = ? AND id != ? ORDER BY file_id, idx",
         )?;
         let segments = stmt
-            .query_map([project_id.to_string(), source.to_string(), exclude_id.to_string()], Self::row_to_segment)?
+            .query_map(
+                [
+                    project_id.to_string(),
+                    source.to_string(),
+                    exclude_id.to_string(),
+                ],
+                Self::row_to_segment,
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(segments)
     }
@@ -325,31 +386,31 @@ impl<'a> SegmentRepository<'a> {
     /// Get project statistics
     pub fn get_project_stats(&self, project_id: &Uuid) -> DbResult<SegmentStats> {
         let conn = self.db.get()?;
-        
+
         let total: i64 = conn.query_row(
             "SELECT COUNT(*) FROM segments WHERE project_id = ?",
             [project_id.to_string()],
             |row| row.get(0),
         )?;
-        
+
         let translated: i64 = conn.query_row(
             "SELECT COUNT(*) FROM segments WHERE project_id = ? AND status != 'draft'",
             [project_id.to_string()],
             |row| row.get(0),
         )?;
-        
+
         let reviewed: i64 = conn.query_row(
             "SELECT COUNT(*) FROM segments WHERE project_id = ? AND status IN ('reviewed', 'approved')",
             [project_id.to_string()],
             |row| row.get(0),
         )?;
-        
+
         let approved: i64 = conn.query_row(
             "SELECT COUNT(*) FROM segments WHERE project_id = ? AND status = 'approved'",
             [project_id.to_string()],
             |row| row.get(0),
         )?;
-        
+
         let locked: i64 = conn.query_row(
             "SELECT COUNT(*) FROM segments WHERE project_id = ? AND locked = 1",
             [project_id.to_string()],
@@ -376,13 +437,16 @@ impl<'a> SegmentRepository<'a> {
         }
 
         let conn = self.db.get()?;
-        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let sql = format!(
-            "UPDATE segments SET staged = 1 WHERE id IN ({placeholders})"
-        );
+        let placeholders = segment_ids
+            .iter()
+            .map(|_| "?")
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("UPDATE segments SET staged = 1 WHERE id IN ({placeholders})");
 
         let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
 
         let count = conn.execute(&sql, param_refs.as_slice())?;
         Ok(count)
@@ -395,13 +459,16 @@ impl<'a> SegmentRepository<'a> {
         }
 
         let conn = self.db.get()?;
-        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let sql = format!(
-            "UPDATE segments SET staged = 0 WHERE id IN ({placeholders})"
-        );
+        let placeholders = segment_ids
+            .iter()
+            .map(|_| "?")
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("UPDATE segments SET staged = 0 WHERE id IN ({placeholders})");
 
         let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
 
         let count = conn.execute(&sql, param_refs.as_slice())?;
         Ok(count)
@@ -488,7 +555,11 @@ impl<'a> SegmentRepository<'a> {
 
         let source = phase_id.and(source);
         let conn = self.db.get()?;
-        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let placeholders = segment_ids
+            .iter()
+            .map(|_| "?")
+            .collect::<Vec<_>>()
+            .join(",");
         let sql = format!(
             "UPDATE segments SET phase_id = ?, phase_source = ? WHERE id IN ({})",
             placeholders
@@ -527,19 +598,43 @@ impl<'a> SegmentRepository<'a> {
         let created_at = crate::db::parse_datetime(&row.get::<_, String>("created_at")?);
         let modified_at = crate::db::parse_datetime(&row.get::<_, String>("modified_at")?);
 
+        let target = row.get::<_, String>("target")?;
+        let target_present =
+            strict_boolean(row.get::<_, i64>("target_present")?, "target_present")?;
+        TargetState::try_new(target.clone(), target_present).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+
         Ok(Segment {
             id: Uuid::parse_str(&row.get::<_, String>("id")?).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             })?,
             file_id: Uuid::parse_str(&row.get::<_, String>("file_id")?).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             })?,
             project_id: Uuid::parse_str(&row.get::<_, String>("project_id")?).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             })?,
             index: row.get::<_, i64>("idx")? as u32,
             source: row.get("source")?,
-            target: row.get("target")?,
+            target,
+            target_present,
             status: str_to_status(&row.get::<_, String>("status")?),
             locked: row.get("locked")?,
             staged: row.get("staged")?,
@@ -601,6 +696,21 @@ fn status_to_str(status: &SegmentStatus) -> &'static str {
     }
 }
 
+fn strict_boolean(value: i64, column: &str) -> rusqlite::Result<bool> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Integer,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{column} must be 0 or 1"),
+            )),
+        )),
+    }
+}
+
 fn str_to_status(s: &str) -> SegmentStatus {
     match s {
         "draft" => SegmentStatus::Draft,
@@ -616,21 +726,78 @@ fn str_to_status(s: &str) -> SegmentStatus {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_segment_crud() {
+    fn fixture() -> (Database, Uuid, Uuid) {
         let db = Database::in_memory().unwrap();
-        let repo = SegmentRepository::new(&db);
-
-        // Need to create project and file first due to foreign keys
-        // For testing, we'll just test the SQL validity
         let project_id = Uuid::new_v4();
         let file_id = Uuid::new_v4();
-        
-        let segment = Segment::new(file_id, project_id, 0, "Hello".to_string());
-        
-        // This will fail due to FK constraints, but SQL is valid
-        let result = repo.create_segment(&segment);
-        // FK constraint will cause error, which is expected
-        assert!(result.is_err() || result.is_ok());
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja','/p','{}')",
+            [project_id.to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path) VALUES (?1,?2,'f','json','f')",
+            [file_id.to_string(), project_id.to_string()],
+        ).unwrap();
+        drop(conn);
+        (db, project_id, file_id)
+    }
+
+    #[test]
+    fn legacy_target_writers_store_derived_presence_and_non_target_writes_preserve_it() {
+        let (db, project_id, file_id) = fixture();
+        let repo = SegmentRepository::new(&db);
+        let mut segment = Segment::new(file_id, project_id, 0, "Hello".to_string());
+        segment.set_target("Bonjour".into());
+        repo.create_segment(&segment).unwrap();
+        assert!(
+            repo.get_segment(&segment.id)
+                .unwrap()
+                .unwrap()
+                .target_present
+        );
+
+        repo.update_segment_target(&segment.id, "", SegmentStatus::Draft)
+            .unwrap();
+        assert!(
+            !repo
+                .get_segment(&segment.id)
+                .unwrap()
+                .unwrap()
+                .target_present
+        );
+
+        repo.update_segment_with_match(&segment.id, "Salut", SegmentStatus::Translated, None)
+            .unwrap();
+        let matched = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert_eq!(matched.target, "Salut");
+        assert!(matched.target_present);
+        repo.update_segment_target_state(
+            &segment.id,
+            &TargetState::present(String::new()),
+            SegmentStatus::Translated,
+        )
+        .unwrap();
+        repo.set_segment_locked(&segment.id, true).unwrap();
+        let stored = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert_eq!(stored.target, "");
+        assert!(stored.target_present);
+        assert!(stored.locked);
+    }
+
+    #[test]
+    fn create_and_bulk_insert_reject_inconsistent_programmatic_pairs() {
+        let (db, project_id, file_id) = fixture();
+        let repo = SegmentRepository::new(&db);
+        let mut invalid = Segment::new(file_id, project_id, 0, "Hello".into());
+        invalid.target = "nonempty without presence".into();
+        assert!(matches!(
+            repo.create_segment(&invalid),
+            Err(DbError::Validation(_))
+        ));
+        assert!(matches!(
+            repo.bulk_insert_segments(&[invalid]),
+            Err(DbError::Validation(_))
+        ));
     }
 }

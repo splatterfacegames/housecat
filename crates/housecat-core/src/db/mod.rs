@@ -2,6 +2,7 @@
 //!
 //! Uses SQLite with rusqlite for local-first data storage.
 
+pub mod archive_store;
 pub mod backup;
 pub mod character_card_repo;
 pub mod character_repo;
@@ -9,6 +10,7 @@ pub mod connection;
 pub mod datetime;
 pub mod glossary_repo;
 pub mod migrations;
+pub mod project_archive_v3;
 pub mod project_backup;
 pub mod project_repo;
 pub mod operation_repo;
@@ -17,7 +19,9 @@ pub mod revision_repo;
 pub mod schema;
 pub mod segment_repo;
 pub mod tm_repo;
+pub mod variant_repo;
 pub mod voice_repo;
+pub mod workspace_snapshot_v1;
 
 pub use character_card_repo::CharacterCardRepository;
 pub use character_repo::CharacterRepository;
@@ -41,6 +45,7 @@ pub use project_repo::ProjectRepository;
 pub use schema::*;
 pub use segment_repo::SegmentRepository;
 pub use tm_repo::TmRepository;
+pub use variant_repo::NewVariant;
 
 /// Run database migrations
 pub fn run_migrations(db: &Database) -> Result<(), migrations::MigrationError> {

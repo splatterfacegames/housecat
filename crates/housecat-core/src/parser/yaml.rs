@@ -53,6 +53,7 @@ impl YamlParser {
                         id: Some(index.to_string()),
                         source: s.clone(),
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: Some(path.to_string()),
@@ -102,12 +103,7 @@ impl YamlParser {
             .iter()
             .filter_map(|s| {
                 let key = s.properties.get("key")?;
-                let text = if s.target.is_empty() {
-                    &s.source
-                } else {
-                    &s.target
-                };
-                Some((key.clone(), text.clone()))
+                Some((key.clone(), s.export_text().to_string()))
             })
             .collect();
 
@@ -229,11 +225,7 @@ impl BilingualParser for YamlParser {
         if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
             let mut output = template.clone();
             for segment in &file.segments {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let value = segment.export_text();
                 if value == &segment.source {
                     continue;
                 }
@@ -274,12 +266,8 @@ impl BilingualParser for YamlParser {
 
             for seg in &file.segments {
                 if let Some(key_path) = seg.properties.get("key") {
-                    let text = if seg.target.is_empty() {
-                        &seg.source
-                    } else {
-                        &seg.target
-                    };
-                    self.set_value_at_path(&mut root, key_path, Value::String(text.clone()));
+                    let text = seg.export_text().to_string();
+                    self.set_value_at_path(&mut root, key_path, Value::String(text));
                 }
             }
 
@@ -294,11 +282,7 @@ impl BilingualParser for YamlParser {
             // Simple key-value format
             for seg in &file.segments {
                 let key = seg.id.clone().unwrap_or_default();
-                let text = if seg.target.is_empty() {
-                    &seg.source
-                } else {
-                    &seg.target
-                };
+                let text = seg.export_text();
                 writeln!(output, "{}: \"{}\"", key, text.replace('\"', "\\\""))?;
             }
         }
@@ -859,6 +843,7 @@ items:
         let input = "# keep this\nfirst: Hello\nsecond: World\n";
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour".into();
+        parsed.segments[0].target_present = true;
         let path =
             std::env::temp_dir().join(format!("housecat-yaml-{}.yaml", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();
@@ -875,6 +860,7 @@ items:
         let parser = YamlParser::new();
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         parsed.segments[0].target = "こんにちは".into();
+        parsed.segments[0].target_present = true;
         let path = std::env::temp_dir().join(format!(
             "housecat-yaml-address-{}.yml",
             uuid::Uuid::new_v4()
@@ -897,6 +883,7 @@ items:
             .find(|segment| segment.properties.get("key").map(String::as_str) == Some("items[0]"))
             .unwrap();
         first.target = "Hello: world".into();
+        first.target_present = true;
         let path = std::env::temp_dir().join(format!(
             "housecat-yaml-sequence-{}.yaml",
             uuid::Uuid::new_v4()
@@ -923,6 +910,7 @@ items:
             })
             .unwrap();
         greeting.target = "Hello: world".into();
+        greeting.target_present = true;
         let path =
             std::env::temp_dir().join(format!("housecat-yaml-flow-{}.yaml", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();

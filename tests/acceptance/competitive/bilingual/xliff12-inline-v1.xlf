@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en-US" target-language="ja-JP" datatype="plaintext" original="client/source/ui.resx">
+    <body>
+      <trans-unit id="tu-alpha" resname="dialog.confirm">
+        <source>Press <g id="1">Save</g> to keep <bpt id="2">[b]</bpt>your work<ept id="2">[/b]</ept><x id="3"/></source>
+        <target state="translated">保存を押すと<g id="1">Save</g>、<bpt id="2">[b]</bpt>作業<ept id="2">[/b]</ept>が残ります<x id="3"/></target>
+        <note>Keep the button name in Latin script.</note>
+      </trans-unit>
+      <trans-unit id="tu-beta">
+        <source>Signed in as <ph id="4" ctype="x-name-a&quot;b&amp;c">{user}</ph> &amp; ready &lt; now</source>
+        <target state="needs-review-translation"><ph id="4" ctype="x-name-a&quot;b&amp;c">{user}</ph> としてサインイン &amp; 準備完了 &lt; いま</target>
+        <note>The placeholder attribute carries a quote and an ampersand on purpose.</note>
+      </trans-unit>
+      <trans-unit id="tu-gamma" resname="legal.notice">
+        <source>Do not translate <mrk mtype="protected">HouseCat</mrk> or <it id="5" pos="open">[i]</it>this<it id="6" pos="close">[/i]</it></source>
+        <target state="final"><mrk mtype="protected">HouseCat</mrk> や <it id="5" pos="open">[i]</it>これ<it id="6" pos="close">[/i]</it>は翻訳しないこと</target>
+      </trans-unit>
+      <trans-unit id="tu-delta">
+        <source>Isolated codes <g id="7"/> and <mrk id="8"/> and <bx id="9"/> and <ex id="10"/></source>
+        <target state="translated">孤立コード <g id="7"/> と <mrk id="8"/> と <bx id="9"/> と <ex id="10"/></target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

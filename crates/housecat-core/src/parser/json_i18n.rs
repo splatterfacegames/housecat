@@ -271,6 +271,7 @@ impl BilingualParser for JsonI18nParser {
                 id: Some(unit.pointer.clone()),
                 source: unit.source.clone(),
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes: Vec::new(),
                 context: Some(unit.pointer.clone()),

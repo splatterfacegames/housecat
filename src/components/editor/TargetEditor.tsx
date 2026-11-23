@@ -27,7 +27,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
 
   const {
     editingTarget,
+    editingTargetPresent,
     setEditingTarget,
+    markTargetIntentionallyEmpty,
+    clearTargetToUntranslated,
     isDirty,
     confirmSegment,
     copySourceToTarget,
@@ -40,6 +43,9 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     lockSegment,
     selectionToken: renderedSelectionToken,
   } = useEditorStore();
+  // Present with no text: the translator's deliberate empty line, which the
+  // textarea alone cannot show apart from an untranslated one.
+  const intentionallyEmpty = editingTargetPresent && editingTarget === '';
 
   const { currentMatches, matchRequest } = useTmStore();
 
@@ -371,6 +377,18 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               (unsaved)
             </span>
           )}
+          {intentionallyEmpty && (
+            <span
+              data-target-presence="present-empty"
+              style={{
+                fontSize: '12px',
+                fontStyle: 'italic',
+                color: 'var(--hc-text-subtle)',
+              }}
+            >
+              Intentionally empty
+            </span>
+          )}
           {/* Lock indicator with toggle */}
           <button
             onClick={() => lockSegment(!segment.locked)}
@@ -598,6 +616,42 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               Insert match ({currentMatches[0]!.match_percentage}%)
             </button>
           )}
+
+          {/* Target presence: two distinct outcomes for an empty target */}
+          <button
+            onClick={markTargetIntentionallyEmpty}
+            disabled={segment.locked}
+            style={{
+              padding: '4px 8px',
+              fontSize: '12px',
+              color: 'var(--hc-text)',
+              backgroundColor: 'transparent',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: segment.locked ? 'not-allowed' : 'pointer',
+              opacity: segment.locked ? 0.5 : 1,
+            }}
+            title="Save this line as deliberately empty"
+          >
+            Mark as intentionally empty
+          </button>
+          <button
+            onClick={clearTargetToUntranslated}
+            disabled={segment.locked}
+            style={{
+              padding: '4px 8px',
+              fontSize: '12px',
+              color: 'var(--hc-text)',
+              backgroundColor: 'transparent',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: segment.locked ? 'not-allowed' : 'pointer',
+              opacity: segment.locked ? 0.5 : 1,
+            }}
+            title="Remove the translation and leave the line untranslated"
+          >
+            Clear to untranslated
+          </button>
 
           {/* Insert next tag */}
           {missingTags.length > 0 && (

@@ -84,6 +84,7 @@ impl Fixture {
         ProjectRepository::new(&self.db).add_file(&file).unwrap();
         let mut segment = Segment::new(file.id, self.project.id, 0, "source text".into());
         segment.target = target.into();
+        segment.target_present = !target.is_empty();
         SegmentRepository::new(&self.db)
             .create_segment(&segment)
             .unwrap();

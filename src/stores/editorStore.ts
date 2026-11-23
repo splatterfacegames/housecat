@@ -17,7 +17,6 @@ import type {
   BatchEditResponse,
   BatchSegmentEditRequest,
   BatchRecoveryState,
-  GridPropagationRequest,
   NativeWindowHostBinding,
   RecoverableBatchOperation,
   RecoverableBatchRequest,
@@ -33,7 +32,24 @@ import type {
 import type { BatchRecoveryPhase, RecoveredBatchNotice } from '../types/batchRecovery';
 import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
-import type { SegmentSnapshot } from '../types/operation';
+import type {
+  BatchEditOutcomeV2,
+  BatchEditReceiptV2,
+  BatchEditResponseV2,
+  BatchSegmentEditRequestV2,
+  BatchSegmentPatchV2,
+  GridPropagationRequestV2,
+  RecoverableBatchOperationV2,
+  RecoverableBatchRequestV2,
+  RecoveredBatchSegmentEditRequestV2,
+  RecoveredGridPropagationRequestV2,
+  RecoveredPropagationV2,
+  SegmentChangeReceiptV2,
+  SegmentSnapshot,
+  SegmentSnapshotV2,
+  TargetChangeV2,
+  UndoSegmentBatchRequestV2,
+} from '../types/operation';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
@@ -284,6 +300,47 @@ function validSegmentSnapshot(value: unknown): value is SegmentSnapshot {
     validVoice(value.voice) && nullableString(value.modified_by);
 }
 
+/**
+ * Schema-2 snapshot: the V1 fields plus a required `target_present` that must
+ * agree with the text (an absent target is exactly the empty string). It is
+ * validated, never defaulted.
+ */
+function validSegmentSnapshotV2(value: unknown): value is SegmentSnapshotV2 {
+  return exactRecord(value,
+    ['segment_id', 'revision', 'target', 'target_present', 'status', 'locked', 'staged', 'notes', 'match_info', 'voice', 'modified_by']) &&
+    typeof value.target_present === 'boolean' && typeof value.target === 'string' &&
+    (value.target_present || value.target === '') &&
+    validSegmentSnapshot(withoutTargetPresence(value));
+}
+
+function withoutTargetPresence(value: UnknownRecord): UnknownRecord {
+  const { target_present: _presence, ...rest } = value;
+  return rest;
+}
+
+/**
+ * Which wire a batch operation was, or will be, dispatched on. A V2 original
+ * is undone and recovered under V2; a V1 original keeps the V1 path.
+ */
+export type RequestSchema = 1 | 2;
+
+/**
+ * Presence for a row merged from a schema-1 receipt. The V1 wire carries a
+ * string only, and Rust defines its meaning once, in
+ * `TargetState::from_legacy` / `SegmentSnapshotV2::lift_legacy`: empty is
+ * absent, text is present. A V1 operation cannot describe a present-empty row
+ * at all (`project_legacy` refuses it), so this mirror is lossless for every
+ * snapshot a V1 receipt can contain. It is the V1 wire's contract, not a
+ * guess about the editor's own state, and it is used nowhere else.
+ */
+function liftLegacySnapshotPresence(snapshot: SegmentSnapshot): boolean {
+  return snapshot.target !== '';
+}
+
+function snapshotPresence(snapshot: SegmentSnapshot | SegmentSnapshotV2): boolean {
+  return 'target_present' in snapshot ? snapshot.target_present : liftLegacySnapshotPresence(snapshot);
+}
+
 function sameCanonicalValue(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) || Array.isArray(right)) {
@@ -345,7 +402,7 @@ function validRecoveryMetadata(value: unknown): boolean {
 
 function validRecoveryRow(value: unknown, projectId: string, fileId: string | null): value is Segment {
   if (!exactRecord(value, [
-    'id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'status', 'locked', 'staged',
+    'id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'target_present', 'status', 'locked', 'staged',
     'match_info', 'metadata', 'notes', 'created_at', 'modified_at', 'modified_by', 'revision',
     'speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source',
   ])) return false;
@@ -353,6 +410,9 @@ function validRecoveryRow(value: unknown, projectId: string, fileId: string | nu
     value.project_id === projectId && (fileId === null || value.file_id === fileId) &&
     Number.isSafeInteger(value.segment_number) && Number(value.segment_number) >= 0 &&
     typeof value.source === 'string' && typeof value.target === 'string' &&
+    // Schema 10 always emits the presence flag; a row without it is not a
+    // current committed row. An absent target must be the empty string.
+    typeof value.target_present === 'boolean' && (value.target_present || value.target === '') &&
     typeof value.status === 'string' && SEGMENT_STATUSES.has(value.status) &&
     typeof value.locked === 'boolean' && typeof value.staged === 'boolean' &&
     validRecoveryMatch(value.match_info) && validRecoveryMetadata(value.metadata) &&
@@ -420,11 +480,243 @@ function validateRecoverableRequest(value: unknown, projectId: string): Recovera
   return null;
 }
 
+// ---- schema 2 recovery validation ------------------------------------------
+// The same strictness as the V1 validators above, over the V2 shapes: the
+// patch's target is a `TargetChangeV2` and every snapshot states presence.
+
+function validRecoverySnapshotV2(value: unknown): value is SegmentSnapshotV2 {
+  return validSegmentSnapshotV2(value) && validRecoverySnapshot(withoutTargetPresence(value as unknown as UnknownRecord));
+}
+
+function validTargetChangeV2(value: unknown): boolean {
+  return value === 'keep' || value === 'unset' || (exactRecord(value, ['set']) && typeof value.set === 'string');
+}
+
+function validCanonicalPatchV2(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  const required = ['target', 'status', 'notes', 'locked', 'match_info', 'voice'];
+  if (!(keys.length === required.length || (keys.length === required.length + 1 && keys.includes('append_note'))) ||
+    !required.every(key => Object.prototype.hasOwnProperty.call(value, key))) return false;
+  const patch = value as UnknownRecord;
+  return validTargetChangeV2(patch.target) &&
+    validFieldChange(patch.status, entry => typeof entry === 'string' && SEGMENT_STATUSES.has(entry)) &&
+    validFieldChange(patch.notes, entry => Array.isArray(entry) && entry.every(validRecoveryNote)) &&
+    validFieldChange(patch.locked, entry => typeof entry === 'boolean') &&
+    validFieldChange(patch.match_info, validRecoveryMatch) && validFieldChange(patch.voice, validRecoveryVoice) &&
+    (!keys.includes('append_note') || (exactRecord(patch.append_note, ['content', 'note_type']) &&
+      typeof patch.append_note.content === 'string' && typeof patch.append_note.note_type === 'string' &&
+      NOTE_TYPES.has(patch.append_note.note_type)));
+}
+
+function validRecoveredDirectRequestV2(value: unknown, projectId: string): value is RecoveredBatchSegmentEditRequestV2 {
+  if (!exactRecord(value, ['operation_id', 'actor_id', 'intent', 'project_id', 'changes']) ||
+    !canonicalUuid(value.operation_id) || value.actor_id !== 'desktop:local' || value.project_id !== projectId ||
+    !exactRecord(value.intent, ['kind', 'source_segment_id', 'source_expected_revision', 'scope_file_id']) ||
+    value.intent.kind !== 'propagation' || !canonicalUuid(value.intent.source_segment_id) ||
+    !signedSafeInteger(value.intent.source_expected_revision) ||
+    !(value.intent.scope_file_id === null || canonicalUuid(value.intent.scope_file_id)) || !Array.isArray(value.changes)) return false;
+  return value.changes.every(change => exactRecord(change, ['segment_id', 'expected_revision', 'patch']) &&
+    canonicalUuid(change.segment_id) && signedSafeInteger(change.expected_revision) && validCanonicalPatchV2(change.patch));
+}
+
+function validateRecoverableRequestV2(value: unknown, projectId: string): RecoverableBatchRequestV2 | null {
+  if (!exactRecord(value, ['kind', 'request']) || typeof value.kind !== 'string') return null;
+  if (value.kind === 'direct' && validRecoveredDirectRequestV2(value.request, projectId)) return value as unknown as RecoverableBatchRequestV2;
+  // Grid and undo requests carry no target text, so their V2 shapes are the V1 ones.
+  if (value.kind === 'grid' && validRecoveredGridRequest(value.request, projectId)) return value as unknown as RecoverableBatchRequestV2;
+  if (value.kind === 'undo' && validRecoveredUndoRequest(value.request, projectId)) return value as unknown as RecoverableBatchRequestV2;
+  return null;
+}
+
+function sameTargetState(left: SegmentSnapshotV2, right: SegmentSnapshotV2): boolean {
+  return left.target === right.target && left.target_present === right.target_present;
+}
+
+/** A change's `after` must be exactly what its `TargetChangeV2` said. */
+function targetChangeApplied(change: unknown, before: SegmentSnapshotV2, after: SegmentSnapshotV2): boolean {
+  if (change === 'keep') return sameTargetState(before, after);
+  if (change === 'unset') return after.target === '' && !after.target_present;
+  return exactRecord(change, ['set']) && after.target === change.set && after.target_present;
+}
+
+function validDirectChangeV2(value: unknown, requested: RecoveredBatchSegmentEditRequestV2['changes'][number]): value is SegmentChangeReceiptV2 {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) ||
+    value.segment_id !== requested.segment_id || typeof value.changed !== 'boolean' ||
+    !validRecoverySnapshotV2(value.before) || !validRecoverySnapshotV2(value.after)) return false;
+  const statusPatch = requested.patch.status;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    before.revision !== requested.expected_revision || !sameStableSnapshotFields(before, after)) return false;
+  if (!value.changed) return sameCanonicalValue(before, after);
+  if (!targetChangeApplied(requested.patch.target ?? 'keep', before, after) ||
+    (statusPatch && statusPatch !== 'keep' && after.status !== statusPatch.set)) return false;
+  return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validRecoveryGridChangeV2(value: unknown, target: { segment_id: string; expected_revision: number }): boolean {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || value.segment_id !== target.segment_id ||
+    typeof value.changed !== 'boolean' || !validRecoverySnapshotV2(value.before) || !validRecoverySnapshotV2(value.after)) return false;
+  if (value.before.revision !== target.expected_revision || value.before.segment_id !== value.segment_id ||
+    value.after.segment_id !== value.segment_id || !sameStableSnapshotFields(value.before, value.after)) return false;
+  if (!value.changed) return sameCanonicalValue(value.before, value.after);
+  // Under schema 2 only an absent recipient is filled; a present-empty one is kept.
+  return !value.before.target_present && value.before.target === '' && value.after.target_present &&
+    value.after.target !== '' && value.after.status === 'draft' &&
+    value.before.revision < Number.MAX_SAFE_INTEGER && value.after.revision === value.before.revision + 1;
+}
+
+function validUndoChangeV2(value: unknown): value is SegmentChangeReceiptV2 {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || typeof value.segment_id !== 'string' ||
+    value.changed !== true || !validSegmentSnapshotV2(value.before) || !validSegmentSnapshotV2(value.after)) return false;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    !sameStableSnapshotFields(before, after)) return false;
+  return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validExactUndoChangeV2(value: unknown, original: SegmentChangeReceiptV2): value is SegmentChangeReceiptV2 {
+  if (!validUndoChangeV2(value) || !original.changed) return false;
+  const current = value.before;
+  const propagated = original.after;
+  if (current.segment_id !== propagated.segment_id || current.revision !== propagated.revision ||
+    !sameTargetState(current, propagated) || current.status !== propagated.status ||
+    !sameStableSnapshotFields(current, propagated)) return false;
+  const restored = value.after;
+  const expected = original.before;
+  return restored.segment_id === expected.segment_id && sameTargetState(restored, expected) &&
+    restored.status === expected.status && restored.locked === expected.locked && restored.staged === expected.staged &&
+    sameCanonicalValue(restored.notes, expected.notes) && sameCanonicalValue(restored.match_info, expected.match_info) &&
+    sameCanonicalValue(restored.voice, expected.voice);
+}
+
+function validateUndoBatchResponseV2(
+  value: unknown,
+  request: UndoSegmentBatchRequestV2,
+  targetIdentities: SegmentIdentity[],
+  changedTargetIdentities: SegmentIdentity[] | undefined,
+  changedCount: number,
+  originalReceipt: BatchEditReceiptV2 | undefined,
+): BatchEditResponseV2 | null {
+  const expectedIds = new Set(targetIdentities.map(identity => identity.segmentId));
+  const originalChanges = originalReceipt?.changes.filter(change => change.changed);
+  return validateBatchResponse(value, request.operation_id, changes => {
+    if (changes.length !== changedCount ||
+      (changedTargetIdentities && changedTargetIdentities.length !== changedCount) ||
+      (originalChanges && originalChanges.length !== changedCount)) return false;
+    const seen = new Set<string>();
+    return changes.every((change, index) => {
+      if (!validUndoChangeV2(change) || !expectedIds.has(change.segment_id) || seen.has(change.segment_id)) return false;
+      if (changedTargetIdentities && changedTargetIdentities[index]?.segmentId !== change.segment_id) return false;
+      if (originalChanges && (!originalChanges[index] || !validExactUndoChangeV2(change, originalChanges[index]))) return false;
+      seen.add(change.segment_id);
+      return true;
+    });
+  }) as BatchEditResponseV2 | null;
+}
+
+function validLatestReceiptChangeV2(value: unknown, expectedId: string): value is SegmentChangeReceiptV2 {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || value.segment_id !== expectedId ||
+    typeof value.changed !== 'boolean' || !validRecoverySnapshotV2(value.before) || !validRecoverySnapshotV2(value.after) ||
+    value.before.segment_id !== expectedId || value.after.segment_id !== expectedId ||
+    !sameStableSnapshotFields(value.before, value.after)) return false;
+  return value.changed
+    ? value.before.revision < Number.MAX_SAFE_INTEGER && value.after.revision === value.before.revision + 1 &&
+      value.after.status === 'draft' && value.after.modified_by === 'desktop:local'
+    : sameCanonicalValue(value.before, value.after);
+}
+
+function validateRecoveryOutcomeV2(value: unknown, operationId: string, request: RecoverableBatchRequestV2): BatchEditOutcomeV2 | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const outcome = value as UnknownRecord;
+  const variants = ['applied', 'conflict', 'rejected'].filter(key => Object.prototype.hasOwnProperty.call(outcome, key));
+  if (variants.length !== 1 || Object.keys(outcome).length !== 1) return null;
+  if (variants[0] === 'conflict') {
+    if (!exactRecord(outcome.conflict, ['entity_ids']) || !Array.isArray(outcome.conflict.entity_ids) ||
+      !outcome.conflict.entity_ids.every(canonicalUuid) || new Set(outcome.conflict.entity_ids).size !== outcome.conflict.entity_ids.length) return null;
+    return value as BatchEditOutcomeV2;
+  }
+  if (variants[0] === 'rejected') {
+    if (!exactRecord(outcome.rejected, ['code', 'message']) || typeof outcome.rejected.code !== 'string' ||
+      typeof outcome.rejected.message !== 'string') return null;
+    return value as BatchEditOutcomeV2;
+  }
+  if (!successfulRecoveryRequest(request as unknown as RecoverableBatchRequest) || !exactRecord(outcome.applied, ['operation_id', 'value']) ||
+    outcome.applied.operation_id !== operationId || !exactRecord(outcome.applied.value, ['changes']) ||
+    !Array.isArray(outcome.applied.value.changes)) return null;
+  const changes = outcome.applied.value.changes;
+  if (request.kind === 'direct') {
+    return changes.length === request.request.changes.length &&
+      changes.every((change, index) => validDirectChangeV2(change, request.request.changes[index]!))
+      ? value as BatchEditOutcomeV2 : null;
+  }
+  if (request.kind === 'grid') {
+    const targets = request.request.groups.flatMap(group => group.targets);
+    if (changes.length !== targets.length || !changes.every((change, index) => validRecoveryGridChangeV2(change, targets[index]!))) return null;
+    return value as BatchEditOutcomeV2;
+  }
+  const seen = new Set<string>();
+  if (!changes.every(change => {
+    if (!validUndoChangeV2(change) || !canonicalUuid(change.segment_id) || !validRecoverySnapshotV2(change.before) ||
+      !validRecoverySnapshotV2(change.after) || seen.has(change.segment_id)) return false;
+    seen.add(change.segment_id);
+    return true;
+  })) return null;
+  return value as BatchEditOutcomeV2;
+}
+
+function validateRecoveryResponseV2(value: unknown, operationId: string, request: RecoverableBatchRequestV2): BatchEditResponseV2 | null {
+  if (!exactRecord(value, ['operation_id', 'outcome']) || value.operation_id !== operationId) return null;
+  const outcome = validateRecoveryOutcomeV2(value.outcome, operationId, request);
+  return outcome ? { operation_id: operationId, outcome } : null;
+}
+
+/** A version-dispatched resume answers under the stored schema; here only a schema-2 answer is acceptable. */
+function validateResumedResponseV2(value: unknown, operationId: string, request: RecoverableBatchRequestV2): BatchEditResponseV2 | null {
+  if (!exactRecord(value, ['operation_id', 'schema', 'outcome']) || value.operation_id !== operationId || value.schema !== 'v2') return null;
+  const outcome = validateRecoveryOutcomeV2(value.outcome, operationId, request);
+  return outcome ? { operation_id: operationId, outcome } : null;
+}
+
+function validateRecoveredPropagationV2(value: unknown, projectId: string): RecoveredPropagationV2 | null {
+  if (!exactRecord(value, ['operation_id', 'kind', 'project_id', 'scope_file_id', 'donors', 'targets', 'receipt', 'undo_state']) ||
+    !canonicalUuid(value.operation_id) || (value.kind !== 'direct' && value.kind !== 'grid') || value.project_id !== projectId ||
+    !(value.scope_file_id === null || canonicalUuid(value.scope_file_id)) || !Array.isArray(value.donors) ||
+    !Array.isArray(value.targets) || !exactRecord(value.receipt, ['changes']) || !Array.isArray(value.receipt.changes)) return null;
+  if (!value.donors.every(identity => validRecoveredIdentity(identity, projectId)) ||
+    !value.targets.every(identity => validRecoveredIdentity(identity, projectId))) return null;
+  const donors = value.donors as RecoveredSegmentIdentity[];
+  const targets = value.targets as RecoveredSegmentIdentity[];
+  if ((value.kind === 'direct' && donors.length !== 1) ||
+    (value.kind === 'grid' && donors.length === 0) || targets.length === 0 ||
+    (value.kind === 'grid' && [...donors, ...targets].some(identity => identity.file_id === null)) ||
+    (value.scope_file_id !== null && [...donors, ...targets].some(identity =>
+      identity.file_id !== null && identity.file_id !== value.scope_file_id))) return null;
+  const segmentIds = [...donors, ...targets].map(identity => identity.segment_id);
+  if (new Set(segmentIds).size !== segmentIds.length ||
+    value.receipt.changes.length !== targets.length ||
+    !value.receipt.changes.every((change, index) => validLatestReceiptChangeV2(change, targets[index]!.segment_id))) return null;
+  const targetIds = new Set(targets.map(identity => identity.segment_id));
+  const undoState = validateRecoveredUndoState(value.undo_state, value.operation_id, targetIds);
+  if (!undoState || (undoState.state === 'ready' && targets.some(identity => identity.file_id === null))) return null;
+  return value as unknown as RecoveredPropagationV2;
+}
+
+/** Discovery, with both schema lists present (Rust omits the V2 fields when empty). */
+interface RecoveryState extends BatchRecoveryState {
+  unacknowledged_v2: RecoverableBatchOperationV2[];
+  latest_propagation_v2: RecoveredPropagationV2 | null;
+}
+
 function directWithoutActor(request: RecoveredBatchSegmentEditRequest): BatchSegmentEditRequest {
   return { operation_id: request.operation_id, intent: request.intent, project_id: request.project_id, changes: request.changes };
 }
 
-function retainedDirectCanonical(request: BatchSegmentEditRequest, projectId: string): RecoveredBatchSegmentEditRequest | null {
+// Retained (in-memory, uncertain) requests are the store's own dispatches,
+// which are schema 2; their canonical forms are validated as such.
+function retainedDirectCanonical(request: BatchSegmentEditRequestV2, projectId: string): RecoveredBatchSegmentEditRequestV2 | null {
   if (!exactRecord(request, ['operation_id', 'intent', 'project_id', 'changes'])) return null;
   const value = {
     ...request,
@@ -442,13 +734,14 @@ function retainedDirectCanonical(request: BatchSegmentEditRequest, projectId: st
       },
     })) : request.changes,
   };
-  return validRecoveredDirectRequest(value, projectId) ? value : null;
+  return validRecoveredDirectRequestV2(value, projectId) ? value : null;
 }
 
-function retainedGridCanonical(request: GridPropagationRequest, projectId: string): RecoveredGridPropagationRequest | null {
+function retainedGridCanonical(request: GridPropagationRequestV2, projectId: string): RecoveredGridPropagationRequestV2 | null {
   if (!exactRecord(request, ['operation_id', 'project_id', 'scope_file_id', 'groups'])) return null;
   const value = { ...request, actor_id: 'desktop:local' };
-  return validRecoveredGridRequest(value, projectId) ? value : null;
+  // Grid requests carry no target text, so the schema-2 shape is the schema-1 one.
+  return validRecoveredGridRequest(value, projectId) ? (value as unknown as RecoveredGridPropagationRequestV2) : null;
 }
 
 function retainedUndoCanonical(request: UndoSegmentBatchRequest, projectId: string): RecoveredUndoSegmentBatchRequest | null {
@@ -588,11 +881,20 @@ function validateRecoveredPropagation(value: unknown, projectId: string): Recove
   return value as unknown as RecoveredPropagation;
 }
 
-function validateBatchRecoveryState(value: unknown, projectId: string): BatchRecoveryState | null {
-  if (!exactRecord(value, ['unacknowledged', 'latest_propagation']) || !Array.isArray(value.unacknowledged)) return null;
+function validateBatchRecoveryState(value: unknown, projectId: string): RecoveryState | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const record = value as UnknownRecord;
+  const keys = Object.keys(record);
+  const knownKeys = ['unacknowledged', 'latest_propagation', 'unacknowledged_v2', 'latest_propagation_v2'];
+  if (!keys.includes('unacknowledged') || !keys.includes('latest_propagation') || !keys.every(key => knownKeys.includes(key)) ||
+    !Array.isArray(record.unacknowledged)) return null;
+  // Rust omits both V2 fields when empty; present, they must be well-formed.
+  const unacknowledgedV2Raw = keys.includes('unacknowledged_v2') ? record.unacknowledged_v2 : [];
+  const latestV2Raw = keys.includes('latest_propagation_v2') ? record.latest_propagation_v2 : null;
+  if (!Array.isArray(unacknowledgedV2Raw)) return null;
   const operations: RecoverableBatchOperation[] = [];
   const ids = new Set<string>();
-  for (const entry of value.unacknowledged) {
+  for (const entry of record.unacknowledged) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
     const record = entry as UnknownRecord;
     if (!canonicalUuid(record.operation_id) || ids.has(record.operation_id)) return null;
@@ -614,11 +916,32 @@ function validateBatchRecoveryState(value: unknown, projectId: string): BatchRec
     if (record.state === 'completed' && !validateRecoveryOutcome(record.outcome, record.operation_id, request)) return null;
     operations.push(record as unknown as RecoverableBatchOperation);
   }
-  const latest = value.latest_propagation === null
+  const operationsV2: RecoverableBatchOperationV2[] = [];
+  for (const entry of unacknowledgedV2Raw) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+    const operation = entry as UnknownRecord;
+    // A schema-2 dispatch is never `unsupported`, and an ID is listed under one schema only.
+    if (!canonicalUuid(operation.operation_id) || ids.has(operation.operation_id)) return null;
+    ids.add(operation.operation_id);
+    if (operation.state !== 'pending' && operation.state !== 'completed') return null;
+    const expectedKeys = operation.state === 'pending'
+      ? ['state', 'operation_id', 'request']
+      : ['state', 'operation_id', 'request', 'outcome'];
+    if (!exactRecord(operation, expectedKeys)) return null;
+    const request = validateRecoverableRequestV2(operation.request, projectId);
+    if (!request || request.request.operation_id !== operation.operation_id) return null;
+    if (operation.state === 'completed' && !validateRecoveryOutcomeV2(operation.outcome, operation.operation_id, request)) return null;
+    operationsV2.push(operation as unknown as RecoverableBatchOperationV2);
+  }
+  const latest = record.latest_propagation === null
     ? null
-    : validateRecoveredPropagation(value.latest_propagation, projectId);
-  if (value.latest_propagation !== null && !latest) return null;
-  return { unacknowledged: operations, latest_propagation: latest };
+    : validateRecoveredPropagation(record.latest_propagation, projectId);
+  if (record.latest_propagation !== null && !latest) return null;
+  const latestV2 = latestV2Raw === null ? null : validateRecoveredPropagationV2(latestV2Raw, projectId);
+  if (latestV2Raw !== null && !latestV2) return null;
+  // The newest durable propagation is reported under exactly one schema.
+  if (latest && latestV2) return null;
+  return { unacknowledged: operations, latest_propagation: latest, unacknowledged_v2: operationsV2, latest_propagation_v2: latestV2 };
 }
 
 function validateAcknowledgement(value: unknown, operationId: string): string | null {
@@ -733,31 +1056,67 @@ function validateUndoBatchResponse(
   });
 }
 
-function validGridChange(
-  value: unknown,
-  target: GridPropagationRequest['groups'][number]['targets'][number],
-  donorTarget: string,
-): value is SegmentChangeReceipt {
+// ---- schema 2 live receipts ------------------------------------------------
+// What the store's own direct and grid dispatches must get back. The same
+// strictness as the V1 validators they replace, over snapshots that state
+// presence; segment IDs are whatever the rows carry (recovery is stricter).
+
+/** The text a dispatched `{ set }` carries; `keep` and `unset` carry none. */
+function setTargetOf(change: TargetChangeV2 | undefined): string | undefined {
+  return typeof change === 'object' ? change.set : undefined;
+}
+
+function validDirectChangeLiveV2(value: unknown, requested: BatchSegmentPatchV2): value is SegmentChangeReceiptV2 {
   if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) ||
-    value.segment_id !== target.segment_id || typeof value.changed !== 'boolean' ||
-    !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after)) return false;
+    value.segment_id !== requested.segment_id || typeof value.changed !== 'boolean' ||
+    !validSegmentSnapshotV2(value.before) || !validSegmentSnapshotV2(value.after)) return false;
+  const targetPatch = requested.patch.target;
+  const statusPatch = requested.patch.status;
+  if (!targetPatch || targetPatch === 'keep' || !statusPatch || statusPatch === 'keep') return false;
   const before = value.before;
   const after = value.after;
   if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
-    before.revision !== target.expected_revision || before.target !== '' ||
-    after.target !== donorTarget || after.status !== 'draft' ||
-    after.locked !== before.locked || after.staged !== before.staged ||
-    !sameCanonicalValue(after.notes, before.notes) || !sameCanonicalValue(after.match_info, before.match_info) ||
-    !sameCanonicalValue(after.voice, before.voice)) return false;
+    before.revision !== requested.expected_revision || !targetChangeApplied(targetPatch, before, after) ||
+    after.status !== statusPatch.set || !sameStableSnapshotFields(before, after)) return false;
   if (!value.changed) return sameCanonicalValue(before, after);
   return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
 }
 
-function validateGridBatchResponse(
+function validateDirectBatchResponseV2(value: unknown, request: BatchSegmentEditRequestV2): BatchEditResponseV2 | null {
+  return validateBatchResponse(value, request.operation_id, changes =>
+    changes.length === request.changes.length && changes.every((change, index) => {
+      const requested = request.changes[index];
+      return requested ? validDirectChangeLiveV2(change, requested) : false;
+    })) as BatchEditResponseV2 | null;
+}
+
+/**
+ * A grid recipient is filled only when absent; one the backend kept comes
+ * back unchanged (`before` is `after`) and is counted as kept, not failed.
+ */
+function validGridChangeV2(
   value: unknown,
-  request: GridPropagationRequest,
+  target: GridPropagationRequestV2['groups'][number]['targets'][number],
+  donorTarget: string,
+): value is SegmentChangeReceiptV2 {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) ||
+    value.segment_id !== target.segment_id || typeof value.changed !== 'boolean' ||
+    !validSegmentSnapshotV2(value.before) || !validSegmentSnapshotV2(value.after)) return false;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    before.revision !== target.expected_revision || !sameStableSnapshotFields(before, after)) return false;
+  if (!value.changed) return sameCanonicalValue(before, after);
+  return !before.target_present && before.target === '' &&
+    after.target_present && after.target === donorTarget && after.status === 'draft' &&
+    before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validateGridBatchResponseV2(
+  value: unknown,
+  request: GridPropagationRequestV2,
   groups: FrozenGridPropagationGroup[],
-): BatchEditResponse | null {
+): BatchEditResponseV2 | null {
   if (groups.length !== request.groups.length) return null;
   const expected = request.groups.flatMap((group, groupIndex) =>
     group.targets.map(target => ({ target, donorTarget: groups[groupIndex]?.donorTarget })));
@@ -765,13 +1124,15 @@ function validateGridBatchResponse(
     changes.length === expected.length && changes.every((change, index) => {
       const expectedChange = expected[index];
       return expectedChange && typeof expectedChange.donorTarget === 'string' &&
-        validGridChange(change, expectedChange.target, expectedChange.donorTarget);
-    }));
+        validGridChangeV2(change, expectedChange.target, expectedChange.donorTarget);
+    })) as BatchEditResponseV2 | null;
 }
 
-function segmentMatchesSnapshot(segment: Segment, snapshot: SegmentChangeReceipt['before']): boolean {
+function segmentMatchesSnapshot(segment: Segment, snapshot: SegmentSnapshot | SegmentSnapshotV2): boolean {
   return segment.id === snapshot.segment_id && segment.revision === snapshot.revision &&
     segment.target === snapshot.target && segment.status === snapshot.status &&
+    // A V2 snapshot states presence and must agree with the row; a V1 one cannot say.
+    (!('target_present' in snapshot) || segment.target_present === snapshot.target_present) &&
     segment.locked === snapshot.locked && segment.staged === snapshot.staged &&
     sameCanonicalValue(segment.notes, snapshot.notes) && sameCanonicalValue(segment.match_info, snapshot.match_info) &&
     sameCanonicalValue({
@@ -783,11 +1144,12 @@ function segmentMatchesSnapshot(segment: Segment, snapshot: SegmentChangeReceipt
     }, snapshot.voice) && segment.modified_by === snapshot.modified_by;
 }
 
-function mergeBatchSnapshot(segment: Segment, change: SegmentChangeReceipt): Segment {
+function mergeBatchSnapshot(segment: Segment, change: SegmentChangeReceipt | SegmentChangeReceiptV2): Segment {
   const snapshot = change.after;
   return {
     ...segment,
     target: snapshot.target,
+    target_present: snapshotPresence(snapshot),
     status: snapshot.status,
     notes: snapshot.notes,
     locked: snapshot.locked,
@@ -824,6 +1186,7 @@ function propagationFailure(
     selectionOwnerToken,
     projectSessionToken,
     scopeFileId,
+    requestSchema: 2,
   };
 }
 
@@ -848,7 +1211,7 @@ export interface PropagationResult {
   /** Exact changed subset expected in a successful undo receipt. */
   changedTargetIdentities?: SegmentIdentity[];
   /** Exact applied receipt used to verify a later undo reversal. */
-  receipt?: BatchEditReceipt;
+  receipt?: BatchEditReceiptV2;
   translatedText: string;
   count: number;
   /** Number of selected targets whose backend update failed. */
@@ -863,6 +1226,8 @@ export interface PropagationResult {
   operationId?: string;
   /** Reused while an undo transport result is uncertain. */
   undoOperationId?: string;
+  /** Wire the operation was dispatched on; its undo uses the same one. Absent means 1. */
+  requestSchema?: RequestSchema;
 }
 
 export type GridPropagationOutcome =
@@ -886,8 +1251,13 @@ export interface GridPropagationResult {
   /** Exact changed subset expected in a successful undo receipt. */
   changedTargetIdentities?: SegmentIdentity[];
   /** Exact applied receipt used to verify a later undo reversal. */
-  receipt?: BatchEditReceipt;
+  receipt?: BatchEditReceiptV2;
   propagated: number;
+  /**
+   * Recipients the receipt reports unchanged. Under schema 2 that is a
+   * protected present-empty target: it was kept, not failed.
+   */
+  kept?: number;
   skipped: number;
   failed: number;
   operationToken: string;
@@ -896,6 +1266,8 @@ export interface GridPropagationResult {
   outcome: GridPropagationOutcome;
   /** Reused while an undo transport result is uncertain. */
   undoOperationId?: string;
+  /** Wire the operation was dispatched on; its undo uses the same one. Absent means 1. */
+  requestSchema?: RequestSchema;
 }
 
 export interface RecoveredPropagationResult {
@@ -907,18 +1279,24 @@ export interface RecoveredPropagationResult {
   donorIdentities: RecoveredSegmentIdentity[];
   targetIdentities: SegmentIdentity[];
   changedTargetIdentities: SegmentIdentity[];
-  receipt: BatchEditReceipt;
+  receipt: BatchEditReceipt | BatchEditReceiptV2;
   count: number;
   operationToken: string;
   projectSessionToken: number;
   undoOperationId?: string;
+  /** Stored schema the ledger reported it under; its undo uses the same one. */
+  requestSchema?: RequestSchema;
+}
+
+function propagationSchema(propagation: UndoablePropagation): RequestSchema {
+  return propagation.requestSchema ?? 1;
 }
 
 export type UndoablePropagation = PropagationResult | GridPropagationResult | RecoveredPropagationResult;
 
 interface PendingPropagationOperation {
   signature: string;
-  request: BatchSegmentEditRequest;
+  request: BatchSegmentEditRequestV2;
   sourceSnapshot: Segment;
   targetSnapshots: Segment[];
   affectedKeys: string[];
@@ -941,7 +1319,7 @@ interface FrozenGridPropagationGroup {
 interface PendingGridPropagationOperation {
   signature: string;
   operationId: string;
-  request: GridPropagationRequest | null;
+  request: GridPropagationRequestV2 | null;
   groups: FrozenGridPropagationGroup[];
   donorIdentities: SegmentIdentity[];
   targetIdentities: SegmentIdentity[];
@@ -956,7 +1334,13 @@ interface PendingGridPropagationOperation {
 }
 
 interface PendingUndoOperation {
-  request: UndoSegmentBatchRequest;
+  request: UndoSegmentBatchRequest | UndoSegmentBatchRequestV2;
+  /**
+   * Command the exact bytes above were, or will be, sent to. Retained with
+   * the request so an uncertain undo replays under its own schema. Absent
+   * means 1.
+   */
+  requestSchema?: RequestSchema;
   propagation: UndoablePropagation;
   affectedKeys: string[];
   originalOperationId: string;
@@ -973,6 +1357,9 @@ export interface HistoryEntry {
   segmentId: string;
   previousValue: string;
   newValue: string;
+  /** History stores the complete target state, so presence undoes and redoes with the text. */
+  previousPresent: boolean;
+  newPresent: boolean;
   timestamp: number;
 }
 
@@ -1009,6 +1396,12 @@ interface EditorState {
    * The target editor claims and clears it when applying.
    */
   pendingTargetInsert: { text: string; selectionToken: string } | null;
+   * The draft's presence, the other half of the pair. Every read sets it from
+   * the row; every edit sets it explicitly. It is never inferred from
+   * `editingTarget === ''`: an empty present draft saves as `Set("")`, an
+   * absent one as `Unset`.
+   */
+  editingTargetPresent: boolean;
   isDirty: boolean;
   isLoading: boolean;
   error: string | null;
@@ -1075,7 +1468,12 @@ interface EditorState {
   nextUniqueSegment: () => Promise<void>;
   
   // Editing actions
+  /** Typing makes the draft present, whatever the text. */
   setEditingTarget: (target: string) => void;
+  /** Present with empty text: the line is deliberately empty. */
+  markTargetIntentionallyEmpty: () => void;
+  /** Absent: the line goes back to untranslated. */
+  clearTargetToUntranslated: () => void;
   saveSegment: () => Promise<boolean>;
   /** Re-read committed segments without disturbing an open draft. */
   refreshCommittedSegments: () => Promise<void>;
@@ -1116,7 +1514,11 @@ interface EditorState {
   redo: () => void;
   canUndo: () => boolean;
   canRedo: () => boolean;
-  pushHistory: (previousValue: string, newValue: string) => void;
+  /**
+   * Presence defaults to the draft's current presence before and present
+   * after, which is what typing does; the presence actions pass theirs.
+   */
+  pushHistory: (previousValue: string, newValue: string, presence?: { previous: boolean; next: boolean }) => void;
   
   // Navigation history actions
   historyBack: () => Promise<void>;
@@ -1165,7 +1567,8 @@ async function reconcileCommittedSegments(
   const unsubscribeDraft = discard
     ? useEditorStore.subscribe(state => {
         if (!sameSegment(state.currentSegment, initial.currentSegment) ||
-            state.editingTarget !== initial.editingTarget) draftMoved = true;
+            state.editingTarget !== initial.editingTarget ||
+            state.editingTargetPresent !== initial.editingTargetPresent) draftMoved = true;
       })
     : () => {};
 
@@ -1189,11 +1592,13 @@ async function reconcileCommittedSegments(
       : null;
     // A draft conflicts once the row it was based on has moved or gone. The
     // revision alone would be enough against a well-behaved backend; the text
-    // is compared too so an unchecked write from elsewhere is still caught.
+    // and its presence are compared too so an unchecked write from elsewhere
+    // is still caught — including one that only changed presence.
     const conflict = discard
       ? null
       : state.isDirty && baseline &&
-        (!committed || committed.revision !== baseline.revision || committed.target !== baseline.target)
+        (!committed || committed.revision !== baseline.revision || committed.target !== baseline.target ||
+          committed.target_present !== baseline.target_present)
         ? CONFLICT_MESSAGE
         : state.committedConflict;
 
@@ -1209,6 +1614,7 @@ async function reconcileCommittedSegments(
         ? filteredSegments.findIndex(segment => sameSegment(segment, currentSegment))
         : -1,
       editingTarget: keepDraft ? state.editingTarget : committed?.target ?? '',
+      editingTargetPresent: keepDraft ? state.editingTargetPresent : committed?.target_present ?? false,
       isDirty: discard ? false : state.isDirty,
       committedConflict: conflict,
       error: discard ? null : conflict || state.error,
@@ -1247,15 +1653,21 @@ class StaleBatchRecovery extends Error {
   }
 }
 
+/**
+ * A retained uncertain request with the schema its bytes belong to. Direct
+ * and grid propagation dispatch on V2; an undo follows its original, so it
+ * is V1 only for a recovered schema-1 propagation. Each is matched only
+ * against the ledger list of its own schema.
+ */
 type RetainedRecovery =
-  | { kind: 'direct'; reference: PendingPropagationOperation; request: RecoverableBatchRequest & { kind: 'direct' } }
-  | { kind: 'grid'; reference: PendingGridPropagationOperation; request: RecoverableBatchRequest & { kind: 'grid' } }
-  | { kind: 'undo'; reference: PendingUndoOperation; request: RecoverableBatchRequest & { kind: 'undo' } };
+  | { kind: 'direct'; schema: 2; reference: PendingPropagationOperation; request: RecoverableBatchRequestV2 & { kind: 'direct' } }
+  | { kind: 'grid'; schema: 2; reference: PendingGridPropagationOperation; request: RecoverableBatchRequestV2 & { kind: 'grid' } }
+  | { kind: 'undo'; schema: 1; reference: PendingUndoOperation; request: RecoverableBatchRequest & { kind: 'undo' } }
+  | { kind: 'undo'; schema: 2; reference: PendingUndoOperation; request: RecoverableBatchRequestV2 & { kind: 'undo' } };
 
-interface RecoveryTerminal {
-  request: RecoverableBatchRequest;
-  outcome: BatchEditOutcome;
-}
+type RecoveryTerminal =
+  | { schema: 1; request: RecoverableBatchRequest; outcome: BatchEditOutcome }
+  | { schema: 2; request: RecoverableBatchRequestV2; outcome: BatchEditOutcomeV2 };
 
 function captureRetainedRecovery(state: EditorState, projectId: string): RetainedRecovery[] {
   const captured: RetainedRecovery[] = [];
@@ -1264,27 +1676,28 @@ function captureRetainedRecovery(state: EditorState, projectId: string): Retaine
     const request = retainedDirectCanonical(pending.request, projectId);
     if (!pending.uncertain || !request) throw new BatchRecoveryFailure(
       'reconciliation', 'A retained direct propagation cannot be safely matched for recovery.');
-    captured.push({ kind: 'direct', reference: pending, request: { kind: 'direct', request } });
+    captured.push({ kind: 'direct', schema: 2, reference: pending, request: { kind: 'direct', request } });
   }
   if (state.pendingGridPropagationOperation) {
     const pending = state.pendingGridPropagationOperation;
     const request = pending.request && retainedGridCanonical(pending.request, projectId);
     if (pending.phase !== 'uncertain' || !request) throw new BatchRecoveryFailure(
       'reconciliation', 'A retained grid propagation cannot be safely matched for recovery.');
-    captured.push({ kind: 'grid', reference: pending, request: { kind: 'grid', request } });
+    captured.push({ kind: 'grid', schema: 2, reference: pending, request: { kind: 'grid', request } });
   }
   if (state.pendingUndoOperation) {
     const pending = state.pendingUndoOperation;
     const request = retainedUndoCanonical(pending.request, projectId);
     if (!pending.uncertain || !request) throw new BatchRecoveryFailure(
       'reconciliation', 'A retained propagation undo cannot be safely matched for recovery.');
-    captured.push({ kind: 'undo', reference: pending, request: { kind: 'undo', request } });
+    if (pending.requestSchema === 2) captured.push({ kind: 'undo', schema: 2, reference: pending, request: { kind: 'undo', request } });
+    else captured.push({ kind: 'undo', schema: 1, reference: pending, request: { kind: 'undo', request } });
   }
   return captured;
 }
 
-function retainedMatchesRecovered(retained: RetainedRecovery, recovered: RecoverableBatchRequest): boolean {
-  return retained.kind === recovered.kind &&
+function retainedMatchesRecovered(retained: RetainedRecovery, recovered: RecoverableBatchRequest | RecoverableBatchRequestV2, schema: RequestSchema): boolean {
+  return retained.schema === schema && retained.kind === recovered.kind &&
     sameCanonicalValue(retained.request.request, recovered.request);
 }
 
@@ -1311,10 +1724,10 @@ function clearExactRetained(retained: RetainedRecovery, set: (state: Partial<Edi
   else set({ pendingUndoOperation: null });
 }
 
-function validateExactRetainedResponse(value: unknown, retained: RetainedRecovery): BatchEditResponse | null {
-  if (retained.kind === 'direct') return validateDirectBatchResponse(value, retained.reference.request);
+function validateExactRetainedResponse(value: unknown, retained: RetainedRecovery): BatchEditResponse | BatchEditResponseV2 | null {
+  if (retained.kind === 'direct') return validateDirectBatchResponseV2(value, retained.reference.request);
   if (retained.kind === 'grid') return retained.reference.request
-    ? validateGridBatchResponse(value, retained.reference.request, retained.reference.groups)
+    ? validateGridBatchResponseV2(value, retained.reference.request, retained.reference.groups)
     : null;
   const propagation = retained.reference.propagation;
   const targetIdentities = propagation.targetIdentities ??
@@ -1325,11 +1738,17 @@ function validateExactRetainedResponse(value: unknown, retained: RetainedRecover
     })) : []);
   const changedCount = 'propagated' in propagation ? propagation.propagated : propagation.count;
   if (!propagation.receipt || !propagation.changedTargetIdentities) return null;
+  if (retained.schema === 2) {
+    return propagationSchema(propagation) === 2
+      ? validateUndoBatchResponseV2(value, retained.reference.request, targetIdentities,
+        propagation.changedTargetIdentities, changedCount, propagation.receipt as BatchEditReceiptV2)
+      : null;
+  }
   return validateUndoBatchResponse(value, retained.reference.request, targetIdentities,
-    propagation.changedTargetIdentities, changedCount, propagation.receipt);
+    propagation.changedTargetIdentities, changedCount, propagation.receipt as BatchEditReceipt);
 }
 
-function recoveredResult(latest: RecoveredPropagation, projectSessionToken: number, attempt: number): RecoveredPropagationResult {
+function recoveredResult(latest: RecoveredPropagation | RecoveredPropagationV2, projectSessionToken: number, attempt: number, schema: RequestSchema): RecoveredPropagationResult {
   const targetIdentities = latest.targets.map(identity => ({
     projectId: identity.project_id,
     fileId: identity.file_id!,
@@ -1349,6 +1768,7 @@ function recoveredResult(latest: RecoveredPropagation, projectSessionToken: numb
     count: latest.receipt.changes.filter(change => change.changed).length,
     operationToken: `recovery-${attempt}-${latest.operation_id}`,
     projectSessionToken,
+    requestSchema: schema,
   };
 }
 
@@ -1356,7 +1776,7 @@ async function loadRecoveryRows(
   projectId: string,
   fileId: string | null,
   currentIdentity: string | null,
-  initialEditingTarget: string,
+  initialDraft: { target: string; present: boolean },
   isCurrent: () => boolean,
   set: (state: Partial<EditorState>) => void,
   get: () => EditorState,
@@ -1372,7 +1792,8 @@ async function loadRecoveryRows(
     new Set(rows.map(compositeKey)).size !== rows.length) throw new BatchRecoveryFailure(
       'malformed', 'Committed recovery rows were malformed or did not belong to the captured project selection.');
   const state = get();
-  if (state.isDirty || state.committedConflict || state.editingTarget !== initialEditingTarget ||
+  if (state.isDirty || state.committedConflict || state.editingTarget !== initialDraft.target ||
+    state.editingTargetPresent !== initialDraft.present ||
     (state.currentSegment ? compositeKey(state.currentSegment) : null) !== currentIdentity) throw new BatchRecoveryFailure(
       'reconciliation', 'The editor selection or draft changed while batch recovery was running.');
   const currentSegment = currentIdentity ? rows.find(row => compositeKey(row) === currentIdentity) ?? null : null;
@@ -1386,6 +1807,7 @@ async function loadRecoveryRows(
     currentSegment,
     currentSegmentIndex: currentSegment ? filteredSegments.findIndex(row => sameSegment(row, currentSegment)) : -1,
     editingTarget: currentSegment?.target ?? '',
+    editingTargetPresent: currentSegment?.target_present ?? false,
     isDirty: false,
     committedConflict: null,
     segmentContext: state.segmentContext && currentSegment
@@ -1408,6 +1830,7 @@ export const useEditorStore = create<EditorState>()(
       segmentContextRequest: null,
       editingTarget: '',
       pendingTargetInsert: null,
+      editingTargetPresent: false,
       isDirty: false,
       isLoading: false,
       error: null,
@@ -1441,6 +1864,7 @@ export const useEditorStore = create<EditorState>()(
           segmentContext: null,
           segmentContextRequest: null,
           editingTarget: '',
+          editingTargetPresent: false,
           isDirty: false,
           segments: [],
           filteredSegments: [],
@@ -1508,10 +1932,10 @@ export const useEditorStore = create<EditorState>()(
         const activeFile = useProjectStore.getState().currentFile;
         const activeFileId = activeFile?.id;
         if (!activeProjectId || !activeFile || activeFile.project_id !== activeProjectId || activeFileId !== fileId) {
-          set({ currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set(), isLoading: false });
+          set({ currentSegment: null, editingTarget: '', editingTargetPresent: false, isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set(), isLoading: false });
           return;
         }
-        set({ isLoading: true, error: null, selectionGeneration, selectionOwnerToken: get().selectionToken, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
+        set({ isLoading: true, error: null, selectionGeneration, selectionOwnerToken: get().selectionToken, currentSegment: null, editingTarget: '', editingTargetPresent: false, isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
         try {
           const segments = await segmentApi.listByFile(fileId);
           const ownsLoad = loadToken === selectionRequestToken &&
@@ -1533,10 +1957,11 @@ export const useEditorStore = create<EditorState>()(
             currentSegmentIndex: 0,
             currentSegment: filtered[0] || null,
             editingTarget: filtered[0]?.target || '',
+            editingTargetPresent: filtered[0]?.target_present ?? false,
             isDirty: false,
             isLoading: false,
           });
-          
+
           // Load context for first segment
           if (filtered[0]) {
             const contextToken = ++contextRequestToken;
@@ -1602,10 +2027,10 @@ export const useEditorStore = create<EditorState>()(
         const selectionGeneration = invalidateSegmentOwnership();
         const loadToken = selectionRequestToken;
         if (useProjectStore.getState().currentProject?.id !== projectId || useProjectStore.getState().currentFile) {
-          set({ segments: [], filteredSegments: [], currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, isLoading: false, selectionGeneration, selectionOwnerToken: get().selectionToken });
+          set({ segments: [], filteredSegments: [], currentSegment: null, editingTarget: '', editingTargetPresent: false, isDirty: false, segmentContext: null, segmentContextRequest: null, isLoading: false, selectionGeneration, selectionOwnerToken: get().selectionToken });
           return;
         }
-        set({ isLoading: true, error: null, selectionGeneration, selectionOwnerToken: get().selectionToken, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
+        set({ isLoading: true, error: null, selectionGeneration, selectionOwnerToken: get().selectionToken, currentSegment: null, editingTarget: '', editingTargetPresent: false, isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
         try {
           const segments = await segmentApi.listByProject(projectId);
           const ownsLoad = loadToken === selectionRequestToken &&
@@ -1624,6 +2049,7 @@ export const useEditorStore = create<EditorState>()(
             currentSegmentIndex: 0,
             currentSegment: filtered[0] || null,
             editingTarget: filtered[0]?.target || '',
+            editingTargetPresent: filtered[0]?.target_present ?? false,
             isDirty: false,
             isLoading: false,
           });
@@ -1750,7 +2176,7 @@ export const useEditorStore = create<EditorState>()(
           checkpoint();
           return true;
         };
-        const discover = async (): Promise<BatchRecoveryState> => {
+        const discover = async (): Promise<RecoveryState> => {
           checkpoint();
           let value: unknown;
           try {
@@ -1783,21 +2209,43 @@ export const useEditorStore = create<EditorState>()(
           if (!response) throw new BatchRecoveryFailure('malformed', `Batch operation ${operation.operation_id} returned a malformed resume response.`);
           return response;
         };
-        const replay = async (retained: RetainedRecovery): Promise<BatchEditResponse> => {
+        // A schema-2 dispatch resumes through the version-dispatched command
+        // and must answer under schema 2.
+        const resumeV2 = async (operation: RecoverableBatchOperationV2 & { state: 'pending' }): Promise<BatchEditResponseV2> => {
           checkpoint();
           let value: unknown;
           try {
+            value = await batchEditApi.resumeBatchOperationV2({ operation_id: operation.operation_id, project_id: projectId }, binding);
+          } catch (error) {
+            throw new BatchRecoveryFailure('unavailable', errorText(error));
+          }
+          checkpoint();
+          const response = validateResumedResponseV2(value, operation.operation_id, operation.request);
+          if (!response) throw new BatchRecoveryFailure('malformed', `Batch operation ${operation.operation_id} returned a malformed resume response.`);
+          return response;
+        };
+        const replay = async (retained: RetainedRecovery): Promise<BatchEditResponse | BatchEditResponseV2> => {
+          checkpoint();
+          let value: unknown;
+          try {
+            // The exact retained bytes go back to the command they were
+            // written for: schema 2 for the store's own dispatches, and for
+            // an undo whichever schema its original was.
             value = retained.kind === 'direct'
-              ? await batchEditApi.applySegmentBatch(retained.reference.request, binding)
+              ? await batchEditApi.applySegmentBatchV2(retained.reference.request, binding)
               : retained.kind === 'grid'
-                ? await batchEditApi.applyGridPropagation(retained.reference.request!, binding)
-                : await batchEditApi.undoSegmentBatch(retained.reference.request, binding);
+                ? await batchEditApi.applyGridPropagationV2(retained.reference.request!, binding)
+                : retained.schema === 2
+                  ? await batchEditApi.undoSegmentBatchV2(retained.reference.request, binding)
+                  : await batchEditApi.undoSegmentBatch(retained.reference.request, binding);
           } catch (error) {
             throw new BatchRecoveryFailure('unavailable', errorText(error));
           }
           checkpoint();
           const operationId = retained.request.request.operation_id;
-          const response = validateRecoveryResponse(value, operationId, retained.request);
+          const response = retained.schema === 2
+            ? validateRecoveryResponseV2(value, operationId, retained.request)
+            : validateRecoveryResponse(value, operationId, retained.request);
           if (!response) throw new BatchRecoveryFailure('malformed', `Retained batch operation ${operationId} returned a malformed replay response.`);
           if (!validateExactRetainedResponse(response, retained)) throw new BatchRecoveryFailure(
             'malformed', `Retained batch operation ${operationId} did not return its exact expected receipt.`);
@@ -1842,7 +2290,17 @@ export const useEditorStore = create<EditorState>()(
           checkpoint();
 
           let retained: RetainedRecovery[] | null = null;
-          let nextInitial: BatchRecoveryState | null = null;
+          let nextInitial: RecoveryState | null = null;
+          // Each schema's list is searched under its own schema only.
+          const findDiscovered = (state: RecoveryState, operationId: string) => {
+            const v1 = state.unacknowledged.find(operation => operation.operation_id === operationId);
+            if (v1) return { schema: 1 as const, operation: v1 };
+            const v2 = state.unacknowledged_v2.find(operation => operation.operation_id === operationId);
+            return v2 ? { schema: 2 as const, operation: v2 } : null;
+          };
+          const sameLatest = (left: RecoveryState, right: RecoveryState | { latest_propagation: RecoveredPropagation | null; latest_propagation_v2: RecoveredPropagationV2 | null }) =>
+            sameCanonicalValue(left.latest_propagation, right.latest_propagation) &&
+            sameCanonicalValue(left.latest_propagation_v2, right.latest_propagation_v2);
           for (let pass = 0; pass < 3; pass += 1) {
             const initial = nextInitial ?? await discover();
             nextInitial = null;
@@ -1859,8 +2317,9 @@ export const useEditorStore = create<EditorState>()(
               if (new Set(retainedIds).size !== retainedIds.length) throw new BatchRecoveryFailure(
                 'reconciliation', 'Retained batch operations contain a duplicate durable ID.');
               for (const local of retained) {
-                const found = initial.unacknowledged.find(operation => operation.operation_id === local.request.request.operation_id);
-                if (found && (found.state === 'unsupported' || !retainedMatchesRecovered(local, found.request))) throw new BatchRecoveryFailure(
+                const found = findDiscovered(initial, local.request.request.operation_id);
+                if (found && (found.operation.state === 'unsupported' ||
+                  !retainedMatchesRecovered(local, found.operation.request, found.schema))) throw new BatchRecoveryFailure(
                   'reconciliation', `Retained batch operation ${local.request.request.operation_id} does not match discovery.`);
               }
             }
@@ -1868,18 +2327,38 @@ export const useEditorStore = create<EditorState>()(
             const terminals = new Map<string, RecoveryTerminal>();
             for (const operation of initial.unacknowledged) {
               if (operation.state === 'unsupported') throw new BatchRecoveryFailure('unsupported', 'Unsupported batch operation.');
-              let response = operation.state === 'pending' ? await resume(operation) : {
+              let response: BatchEditResponse = operation.state === 'pending' ? await resume(operation) : {
                 operation_id: operation.operation_id,
                 outcome: operation.outcome,
               };
               const local = retained.find(candidate => candidate.request.request.operation_id === operation.operation_id);
               if (local) {
-                const exact = validateExactRetainedResponse(response, local);
+                const exact = local.schema === 1 ? validateExactRetainedResponse(response, local) : null;
                 if (!exact) throw new BatchRecoveryFailure(
                   'malformed', `Retained batch operation ${operation.operation_id} did not return its exact expected receipt.`);
                 response = exact;
               }
-              terminals.set(operation.operation_id, { request: operation.request, outcome: response.outcome });
+              terminals.set(operation.operation_id, { schema: 1, request: operation.request, outcome: response.outcome });
+              notices.set(operation.operation_id, {
+                operationId: operation.operation_id,
+                kind: operation.request.kind,
+                outcome: response.outcome,
+                acknowledgedAt: null,
+              });
+            }
+            for (const operation of initial.unacknowledged_v2) {
+              let response: BatchEditResponseV2 = operation.state === 'pending' ? await resumeV2(operation) : {
+                operation_id: operation.operation_id,
+                outcome: operation.outcome,
+              };
+              const local = retained.find(candidate => candidate.request.request.operation_id === operation.operation_id);
+              if (local) {
+                const exact = local.schema === 2 ? validateExactRetainedResponse(response, local) : null;
+                if (!exact) throw new BatchRecoveryFailure(
+                  'malformed', `Retained batch operation ${operation.operation_id} did not return its exact expected receipt.`);
+                response = exact as BatchEditResponseV2;
+              }
+              terminals.set(operation.operation_id, { schema: 2, request: operation.request, outcome: response.outcome });
               notices.set(operation.operation_id, {
                 operationId: operation.operation_id,
                 kind: operation.request.kind,
@@ -1892,7 +2371,9 @@ export const useEditorStore = create<EditorState>()(
               if (clearedRetained.has(operationId)) continue;
               if (terminals.has(operationId)) continue;
               const response = await replay(local);
-              terminals.set(operationId, { request: local.request, outcome: response.outcome });
+              terminals.set(operationId, local.schema === 2
+                ? { schema: 2, request: local.request, outcome: response.outcome as BatchEditOutcomeV2 }
+                : { schema: 1, request: local.request, outcome: response.outcome as BatchEditOutcome });
               notices.set(operationId, {
                 operationId,
                 kind: local.kind,
@@ -1902,12 +2383,13 @@ export const useEditorStore = create<EditorState>()(
             }
 
             checkpoint();
-            await loadRecoveryRows(projectId, fileId, currentIdentity, get().editingTarget, checkpointCurrent, set, get);
+            await loadRecoveryRows(projectId, fileId, currentIdentity,
+              { target: get().editingTarget, present: get().editingTargetPresent }, checkpointCurrent, set, get);
             checkpoint();
             for (const local of retained) {
               if (clearedRetained.has(local.request.request.operation_id)) continue;
               const terminal = terminals.get(local.request.request.operation_id);
-              if (terminal && retainedMatchesRecovered(local, terminal.request)) {
+              if (terminal && retainedMatchesRecovered(local, terminal.request, terminal.schema)) {
                 if (!retainedSlotsForGuard) throw new BatchRecoveryFailure(
                   'reconciliation', 'Retained batch slot ownership was unavailable during recovery.');
                 if (local.kind === 'direct') retainedSlotsForGuard.direct = null;
@@ -1920,22 +2402,24 @@ export const useEditorStore = create<EditorState>()(
 
             let verification = await discover();
             for (const [operationId, terminal] of terminals) {
-              const found = verification.unacknowledged.find(operation => operation.operation_id === operationId);
+              const found = findDiscovered(verification, operationId);
               if (!found) continue;
-              if (found.state !== 'completed' || !sameCanonicalValue(found.request, terminal.request) ||
-                !sameCanonicalValue(found.outcome, terminal.outcome)) throw new BatchRecoveryFailure(
+              if (found.schema !== terminal.schema || found.operation.state !== 'completed' ||
+                !sameCanonicalValue(found.operation.request, terminal.request) ||
+                !sameCanonicalValue(found.operation.outcome, terminal.outcome)) throw new BatchRecoveryFailure(
                   'reconciliation', `Batch operation ${operationId} did not remain terminal during recovery.`);
             }
-            if (verification.unacknowledged.some(operation => !terminals.has(operation.operation_id))) {
+            if ([...verification.unacknowledged, ...verification.unacknowledged_v2].some(operation => !terminals.has(operation.operation_id))) {
               nextInitial = verification;
               continue;
             }
-            let pairedLatest = initial.latest_propagation;
-            if (!sameCanonicalValue(verification.latest_propagation, pairedLatest)) {
-              pairedLatest = verification.latest_propagation;
-              await loadRecoveryRows(projectId, fileId, currentIdentity, get().editingTarget, checkpointCurrent, set, get);
+            let pairedLatest = { latest_propagation: initial.latest_propagation, latest_propagation_v2: initial.latest_propagation_v2 };
+            if (!sameLatest(verification, pairedLatest)) {
+              pairedLatest = { latest_propagation: verification.latest_propagation, latest_propagation_v2: verification.latest_propagation_v2 };
+              await loadRecoveryRows(projectId, fileId, currentIdentity,
+                { target: get().editingTarget, present: get().editingTargetPresent }, checkpointCurrent, set, get);
               verification = await discover();
-              if (!sameCanonicalValue(verification.latest_propagation, pairedLatest)) {
+              if (!sameLatest(verification, pairedLatest)) {
                 nextInitial = verification;
                 continue;
               }
@@ -1957,16 +2441,18 @@ export const useEditorStore = create<EditorState>()(
               }
             }
             const finalState = await discover();
-            if (finalState.unacknowledged.length > 0 ||
-              !sameCanonicalValue(finalState.latest_propagation, pairedLatest)) {
+            if (finalState.unacknowledged.length > 0 || finalState.unacknowledged_v2.length > 0 ||
+              !sameLatest(finalState, pairedLatest)) {
               nextInitial = finalState;
               continue;
             }
 
             checkpoint();
-            const latest = finalState.latest_propagation;
+            // The ledger reports the newest propagation under exactly one schema.
+            const latestSchema: RequestSchema = finalState.latest_propagation_v2 ? 2 : 1;
+            const latest = finalState.latest_propagation ?? finalState.latest_propagation_v2;
             const propagation = latest?.undo_state.state === 'ready'
-              ? recoveredResult(latest, projectSessionToken, attempt)
+              ? recoveredResult(latest, projectSessionToken, attempt, latestSchema)
               : null;
             if (propagation) latestPropagationOperationToken = propagation.operationToken;
             else latestPropagationOperationToken = null;
@@ -2026,12 +2512,14 @@ export const useEditorStore = create<EditorState>()(
           // Read the live editor baseline after the await. A newer edit made
           // while the durable replacement was reconciling must remain the
           // user's draft; never restore the pre-await snapshot over it.
-          const preserveDraft = Boolean(current && latest.isDirty && latest.editingTarget !== current.target);
+          const preserveDraft = Boolean(current && latest.isDirty &&
+            (latest.editingTarget !== current.target || latest.editingTargetPresent !== current.target_present));
           set({
             segments,
             filteredSegments: filtered,
             currentSegment: current,
             editingTarget: preserveDraft ? latest.editingTarget : current?.target ?? '',
+            editingTargetPresent: preserveDraft ? latest.editingTargetPresent : current?.target_present ?? false,
             isDirty: preserveDraft,
           });
           return true;
@@ -2046,6 +2534,7 @@ export const useEditorStore = create<EditorState>()(
         const { filteredSegments, isDirty, navigationHistory, currentSegment } = get();
         const selectionOwnerBeforeSave = get().selectionOwnerToken;
         const editingTargetBeforeSave = get().editingTarget;
+        const editingPresentBeforeSave = get().editingTargetPresent;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || (activeFile && activeFile.project_id !== activeProject.id)) return null;
@@ -2057,7 +2546,8 @@ export const useEditorStore = create<EditorState>()(
         // Auto-save if dirty
         if (isDirty) {
           const saved = await get().saveSegment();
-          if (!saved || !sameSegment(get().currentSegment, currentSegment) || get().selectionOwnerToken !== selectionOwnerBeforeSave || get().editingTarget !== editingTargetBeforeSave) return null;
+          if (!saved || !sameSegment(get().currentSegment, currentSegment) || get().selectionOwnerToken !== selectionOwnerBeforeSave ||
+            get().editingTarget !== editingTargetBeforeSave || get().editingTargetPresent !== editingPresentBeforeSave) return null;
         }
         // Filter/search changes can replace the visible list while the save is
         // pending. Re-resolve the requested composite row rather than applying
@@ -2097,6 +2587,7 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: resolvedIndex,
           currentSegment: resolvedSegment,
           editingTarget: resolvedSegment.target,
+          editingTargetPresent: resolvedSegment.target_present,
           isDirty: false,
           segmentContext: null,
           segmentContextRequest: null,
@@ -2266,21 +2757,48 @@ export const useEditorStore = create<EditorState>()(
         }
       },
 
-      // Set editing target (called on every keystroke)
+      // Set editing target (called on every keystroke). Typing makes the
+      // draft present, whatever the text: deleting everything leaves a
+      // present-empty draft, not an untranslated one.
       setEditingTarget: (target) => {
         if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (currentSegment && !isActiveSegment(currentSegment)) return;
         set({
           editingTarget: target,
-          isDirty: target !== currentSegment?.target,
+          editingTargetPresent: true,
+          isDirty: draftDiffers(target, true, currentSegment),
+        });
+      },
+
+      markTargetIntentionallyEmpty: () => {
+        if (!canEditEditor()) return;
+        const { currentSegment, editingTarget, editingTargetPresent } = get();
+        if (currentSegment && !isActiveSegment(currentSegment)) return;
+        get().pushHistory(editingTarget, '', { previous: editingTargetPresent, next: true });
+        set({
+          editingTarget: '',
+          editingTargetPresent: true,
+          isDirty: draftDiffers('', true, currentSegment),
+        });
+      },
+
+      clearTargetToUntranslated: () => {
+        if (!canEditEditor()) return;
+        const { currentSegment, editingTarget, editingTargetPresent } = get();
+        if (currentSegment && !isActiveSegment(currentSegment)) return;
+        get().pushHistory(editingTarget, '', { previous: editingTargetPresent, next: false });
+        set({
+          editingTarget: '',
+          editingTargetPresent: false,
+          isDirty: draftDiffers('', false, currentSegment),
         });
       },
 
       // Save current segment
       saveSegment: () => {
         if (!canSaveEditor()) return Promise.resolve(false);
-        const { currentSegment, editingTarget, isDirty, selectionOwnerToken } = get();
+        const { currentSegment, editingTarget, editingTargetPresent, isDirty, selectionOwnerToken } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!currentSegment || !isDirty || activeProject?.id !== currentSegment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== currentSegment.file_id))) return Promise.resolve(false);
@@ -2293,6 +2811,7 @@ export const useEditorStore = create<EditorState>()(
         }
         const savedSegment = currentSegment;
         const savedTarget = editingTarget;
+        const savedPresent = editingTargetPresent;
         const savedOwnerToken = selectionOwnerToken;
         const savedMutationKey = mutationKey(savedSegment, 'target');
         const savedMutationVersion = reserveMutation(savedMutationKey);
@@ -2304,10 +2823,11 @@ export const useEditorStore = create<EditorState>()(
 
           // The revision this draft was based on. Presenting it is what
           // makes a concurrent commit a conflict rather than a silent
-          // overwrite of whatever landed in the meantime.
-          const acknowledged = await segmentApi.updateTarget(
+          // overwrite of whatever landed in the meantime. The write carries
+          // the complete pair: Set(text) when present, Unset when absent.
+          const acknowledged = await segmentApi.updateTargetState(
             savedSegment.id,
-            savedTarget,
+            { target: savedTarget, present: savedPresent },
             newStatus,
             { notification: 'interactive' },
             queuedRevision(savedMutationKey, savedSegment.revision),
@@ -2319,6 +2839,7 @@ export const useEditorStore = create<EditorState>()(
           // a lock that landed concurrently.
           const saved = {
             target: acknowledged?.target ?? savedTarget,
+            target_present: acknowledged?.target_present ?? savedPresent,
             status: acknowledged?.status ?? newStatus,
             ...(acknowledged ? { revision: acknowledged.revision } : {}),
           };
@@ -2337,13 +2858,14 @@ export const useEditorStore = create<EditorState>()(
             sameSegment(latestSegment, savedSegment) &&
             ownsLineage && publishesVersion;
           const sameCurrent = isActiveSegment(latestSegment) && sameSegment(latestSegment, savedSegment) && publishesVersion;
-          const ownsEditor = ownsSelection && latest.editingTarget === savedTarget;
+          const draftUnchanged = latest.editingTarget === savedTarget && latest.editingTargetPresent === savedPresent;
+          const ownsEditor = ownsSelection && draftUnchanged;
           // Always reconcile the durable response into canonical segment data,
           // even when navigation/filtering moved the editor elsewhere. The
           // current editor baseline is separate and is reclaimed only by the
           // exact unchanged logical selection lineage above.
           set((state) => ({
-            isDirty: sameCurrent ? (ownsEditor ? false : latest.editingTarget !== savedTarget) : state.isDirty,
+            isDirty: sameCurrent ? (ownsEditor ? false : !draftUnchanged) : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
               sameSegment(s, savedSegment) ? { ...s, ...saved } : s
             ) : state.segments,
@@ -2366,7 +2888,7 @@ export const useEditorStore = create<EditorState>()(
             latestSegment?.project_id !== savedSegment.project_id ||
             !ownsMutation(savedMutationKey, savedMutationVersion) ||
             latest.selectionOwnerToken !== savedOwnerToken ||
-            latest.editingTarget !== savedTarget
+            latest.editingTarget !== savedTarget || latest.editingTargetPresent !== savedPresent
           ) return false;
           set({
             error: errorText(error),
@@ -2395,6 +2917,7 @@ export const useEditorStore = create<EditorState>()(
         if (!activeProject || currentSegment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || currentSegment.file_id !== activeFile.id))) return;
         const ownedSegment = currentSegment;
         const intendedTarget = get().editingTarget;
+        const intendedPresent = get().editingTargetPresent;
         const confirmSelectionToken = selectionRequestToken;
         const confirmSelectionOwnerToken = get().selectionOwnerToken;
         const confirmMutationKey = mutationKey(ownedSegment, 'target');
@@ -2412,7 +2935,7 @@ export const useEditorStore = create<EditorState>()(
           // continuation.
           if (confirmSelectionOwnerToken !== get().selectionOwnerToken ||
             !sameSegment(get().currentSegment, ownedSegment) ||
-            get().editingTarget !== intendedTarget) return;
+            get().editingTarget !== intendedTarget || get().editingTargetPresent !== intendedPresent) return;
           const confirmedTarget = intendedTarget;
           confirmMutationVersion = reserveMutation(confirmMutationKey);
           queuedTargetBaselines.set(confirmMutationKey, confirmedTarget);
@@ -2429,12 +2952,13 @@ export const useEditorStore = create<EditorState>()(
           const latest = get();
           const publishesVersion = publishMutation(confirmMutationKey, confirmMutationVersion);
           const ownsCurrent = sameSegment(latest.currentSegment, ownedSegment);
-          const ownsEditor = publishesVersion && ownsCurrent && latest.editingTarget === confirmedTarget;
+          const draftUnchanged = latest.editingTarget === confirmedTarget && latest.editingTargetPresent === intendedPresent;
+          const ownsEditor = publishesVersion && ownsCurrent && draftUnchanged;
 
           // Update local state
           set((state) => ({
             isDirty: publishesVersion && ownsCurrent
-              ? (ownsEditor ? false : latest.editingTarget !== confirmedTarget)
+              ? (ownsEditor ? false : !draftUnchanged)
               : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
               sameSegment(s, ownedSegment)
@@ -2447,7 +2971,7 @@ export const useEditorStore = create<EditorState>()(
                 : s
             ) : state.filteredSegments,
             currentSegment: publishesVersion && ownsCurrent && state.currentSegment
-              ? { ...state.currentSegment, target: confirmedTarget, ...confirmed }
+              ? { ...state.currentSegment, target: confirmedTarget, target_present: intendedPresent, ...confirmed }
               : state.currentSegment,
           }));
 
@@ -2475,7 +2999,8 @@ export const useEditorStore = create<EditorState>()(
         } catch (error) {
           if (confirmSelectionOwnerToken !== get().selectionOwnerToken ||
             !sameSegment(get().currentSegment, ownedSegment) ||
-            get().editingTarget !== intendedTarget || confirmMutationVersion === null ||
+            get().editingTarget !== intendedTarget || get().editingTargetPresent !== intendedPresent ||
+            confirmMutationVersion === null ||
             !ownsMutation(confirmMutationKey, confirmMutationVersion)) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to confirm segment',
@@ -2491,6 +3016,7 @@ export const useEditorStore = create<EditorState>()(
         if (currentSegment && isActiveSegment(currentSegment)) {
           set({
             editingTarget: currentSegment.source,
+            editingTargetPresent: true,
             isDirty: true,
           });
         }
@@ -2503,6 +3029,7 @@ export const useEditorStore = create<EditorState>()(
         if (current && !isActiveSegment(current)) return;
         set({
           editingTarget: target,
+          editingTargetPresent: true,
           isDirty: true,
         });
       },
@@ -2557,6 +3084,7 @@ export const useEditorStore = create<EditorState>()(
         
         set({
           editingTarget: newText,
+          editingTargetPresent: true,
           isDirty: true,
         });
       },
@@ -2572,9 +3100,10 @@ export const useEditorStore = create<EditorState>()(
         
         const allTags = missingTags.map(t => t.content).join('');
         const newValue = editingTarget + allTags;
-        
+
         set({
           editingTarget: newValue,
+          editingTargetPresent: true,
           isDirty: true,
         });
       },
@@ -2636,37 +3165,56 @@ export const useEditorStore = create<EditorState>()(
           );
         if (!segment) return;
         const ownedSegment = currentSegment && sameSegment(currentSegment, segment) ? currentSegment : null;
+        // The status change carries the editor's draft pair when it stands on
+        // a dirty row — a status is a statement about the text it is set
+        // against — and otherwise keeps the target exactly as committed.
+        const flushesDraft = Boolean(ownedSegment) && get().isDirty;
         const statusTarget = ownedSegment ? get().editingTarget : segment.target;
+        const statusPresent = ownedSegment ? get().editingTargetPresent : segment.target_present;
         const statusOwnerToken = get().selectionOwnerToken;
         const statusMutationKey = mutationKey(segment, 'target');
         const statusMutationVersion = reserveMutation(statusMutationKey);
+        if (flushesDraft) queuedTargetBaselines.set(statusMutationKey, statusTarget);
 
         try {
-          await enqueueMutation(statusMutationKey, () => {
-            return segmentApi.updateTarget(segment.id, statusTarget, status);
+          const acknowledged = await enqueueMutation(statusMutationKey, () => {
+            const revision = queuedRevision(statusMutationKey, segment.revision);
+            return flushesDraft
+              ? segmentApi.updateTargetState(segment.id, { target: statusTarget, present: statusPresent }, status, { notification: 'interactive' }, revision)
+              : segmentApi.updateStatus(segment.id, status, { notification: 'interactive' }, revision);
           });
+          if (acknowledged) acknowledgeRevision(statusMutationKey, segment.revision, acknowledged.revision);
+          const written = {
+            target: acknowledged?.target ?? statusTarget,
+            target_present: acknowledged?.target_present ?? statusPresent,
+            status: acknowledged?.status ?? status,
+            ...(acknowledged ? { revision: acknowledged.revision } : {}),
+          };
           const latest = get();
           const publishesVersion = publishMutation(statusMutationKey, statusMutationVersion);
           const ownsCurrent = Boolean(ownedSegment) && sameSegment(latest.currentSegment, ownedSegment);
-          const ownsEditor = publishesVersion && ownsCurrent && latest.editingTarget === statusTarget && latest.selectionOwnerToken === statusOwnerToken;
+          const draftUnchanged = latest.editingTarget === statusTarget && latest.editingTargetPresent === statusPresent;
+          const ownsEditor = publishesVersion && ownsCurrent && draftUnchanged && latest.selectionOwnerToken === statusOwnerToken;
           set((state) => ({
-            isDirty: publishesVersion && ownsCurrent ? (ownsEditor ? false : latest.editingTarget !== statusTarget) : state.isDirty,
+            isDirty: publishesVersion && ownsCurrent ? (ownsEditor ? false : !draftUnchanged) : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
-              sameSegment(s, segment) ? { ...s, target: statusTarget, status } : s
+              sameSegment(s, segment) ? { ...s, ...written } : s
             ) : state.segments,
             filteredSegments: publishesVersion ? state.filteredSegments.map((s) =>
-              sameSegment(s, segment) ? { ...s, target: statusTarget, status } : s
+              sameSegment(s, segment) ? { ...s, ...written } : s
             ) : state.filteredSegments,
             currentSegment: publishesVersion && ownsCurrent && state.currentSegment
-              ? { ...state.currentSegment, target: statusTarget, status }
+              ? { ...state.currentSegment, ...written }
               : state.currentSegment,
           }));
         } catch (error) {
           if (get().selectionOwnerToken !== statusOwnerToken ||
             !ownsMutation(statusMutationKey, statusMutationVersion) ||
-            (ownedSegment && (!sameSegment(get().currentSegment, ownedSegment) || get().editingTarget !== statusTarget))) return;
+            (ownedSegment && (!sameSegment(get().currentSegment, ownedSegment) ||
+              get().editingTarget !== statusTarget || get().editingTargetPresent !== statusPresent))) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to update segment status',
+            ...(error instanceof SegmentRevisionConflict && ownedSegment ? { committedConflict: CONFLICT_MESSAGE } : {}),
           });
         }
       },
@@ -2675,9 +3223,9 @@ export const useEditorStore = create<EditorState>()(
       setFilterStatus: (status) => {
         const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
-        const { segments, searchQuery, filterMatchType, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, isDirty } = get();
+        const { segments, searchQuery, filterMatchType, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, editingTargetPresent, isDirty } = get();
         const filtered = applyFilters(segments, status, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
-        const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selection = selectionForFilter(filtered, currentSegment, { target: editingTarget, present: editingTargetPresent }, isDirty);
         const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
           ? previousOwnerToken
           : get().selectionToken;
@@ -2697,9 +3245,9 @@ export const useEditorStore = create<EditorState>()(
       setFilterMatchType: (matchType) => {
         const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
-        const { segments, filterStatus, searchQuery, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, isDirty } = get();
+        const { segments, filterStatus, searchQuery, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, editingTargetPresent, isDirty } = get();
         const filtered = applyFilters(segments, filterStatus, matchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
-        const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selection = selectionForFilter(filtered, currentSegment, { target: editingTarget, present: editingTargetPresent }, isDirty);
         const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
           ? previousOwnerToken
           : get().selectionToken;
@@ -2719,9 +3267,9 @@ export const useEditorStore = create<EditorState>()(
       setSearchQuery: (query) => {
         const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
-        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, isDirty } = get();
+        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, editingTargetPresent, isDirty } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, query);
-        const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selection = selectionForFilter(filtered, currentSegment, { target: editingTarget, present: editingTargetPresent }, isDirty);
         const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
           ? previousOwnerToken
           : get().selectionToken;
@@ -2741,9 +3289,9 @@ export const useEditorStore = create<EditorState>()(
       setFilterQaIssues: (enabled) => {
         const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
-        const { segments, filterStatus, filterMatchType, segmentsWithQaIssues, searchQuery, currentSegment, editingTarget, isDirty } = get();
+        const { segments, filterStatus, filterMatchType, segmentsWithQaIssues, searchQuery, currentSegment, editingTarget, editingTargetPresent, isDirty } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, enabled, segmentsWithQaIssues, searchQuery);
-        const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selection = selectionForFilter(filtered, currentSegment, { target: editingTarget, present: editingTargetPresent }, isDirty);
         const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
           ? previousOwnerToken
           : get().selectionToken;
@@ -2804,14 +3352,16 @@ export const useEditorStore = create<EditorState>()(
         if (!sourceSegment) return [];
         if (!activeProject || sourceSegment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || sourceSegment.file_id !== activeFile.id))) return [];
         
-        // Find all segments with identical source text (excluding the source segment itself)
+        // Find all segments with identical source text (excluding the source
+        // segment itself). A present-empty recipient is deliberately empty and
+        // is protected from propagation: it is not offered as a target.
         const normalizedSource = sourceSegment.source.toLowerCase().trim();
         return segments.filter(s =>
           !sameSegment(s, sourceSegment) &&
           s.project_id === sourceSegment.project_id &&
           (!activeFile || s.file_id === sourceSegment.file_id) &&
           s.source.toLowerCase().trim() === normalizedSource &&
-          !s.locked
+          !s.locked && !isPresentEmpty(s)
         );
       },
 
@@ -2963,7 +3513,7 @@ export const useEditorStore = create<EditorState>()(
             const hasAuthority = canEditEditor() && canSaveEditor();
             const dispatchBinding = currentEditorNativeBinding();
             const donorTarget = existingPending
-              ? (pending.request.changes[0]?.patch.target as { set?: string } | undefined)?.set ?? predecessorDonorTarget
+              ? setTargetOf(pending.request.changes[0]?.patch.target) ?? predecessorDonorTarget
               : predecessorDonorTarget;
             const invalidLiveRows = !existingPending && (!liveSource || liveTargets.some(target => !target) ||
               liveTargets.some(target => target!.locked || target!.source.toLowerCase().trim() !== liveSource.source.toLowerCase().trim()) ||
@@ -2993,7 +3543,7 @@ export const useEditorStore = create<EditorState>()(
 
             let responseValue: unknown;
             try {
-              responseValue = await batchEditApi.applySegmentBatch(pending.request, dispatchBinding);
+              responseValue = await batchEditApi.applySegmentBatchV2(pending.request, dispatchBinding);
             } catch (error) {
               if (error instanceof DurableBatchUnavailableError) {
                 if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
@@ -3019,7 +3569,7 @@ export const useEditorStore = create<EditorState>()(
                 propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
             }
 
-            const response = validateDirectBatchResponse(responseValue, pending.request);
+            const response = validateDirectBatchResponseV2(responseValue, pending.request);
             if (!response) throw new Error('The propagation response was malformed');
             if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
               set({ pendingPropagationOperation: null });
@@ -3037,7 +3587,7 @@ export const useEditorStore = create<EditorState>()(
                 propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
             }
 
-            const receipt: BatchEditReceipt = response.outcome.applied.value;
+            const receipt: BatchEditReceiptV2 = response.outcome.applied.value;
             const changesByComposite = new Map(receipt.changes.map((change, index) => [
               compositeKey(pending.targetSnapshots[index]!), change,
             ]));
@@ -3089,6 +3639,7 @@ export const useEditorStore = create<EditorState>()(
               projectSessionToken: pending.projectSessionToken,
               scopeFileId: pending.request.intent.scope_file_id,
               operationId: pending.request.operation_id,
+              requestSchema: 2,
             };
             const canPublishPropagationRecord = ownsSelection &&
               latestPropagationOperationToken === propagationOperationToken;
@@ -3191,12 +3742,16 @@ export const useEditorStore = create<EditorState>()(
           set({ error: existingPending.uncertain ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
           return;
         }
+        // The undo follows the original's schema: a V2 receipt is reversed by
+        // the V2 command and verified with presence; a V1 one keeps V1.
+        const undoSchema = propagationSchema(lastPropagation);
         const pending: PendingUndoOperation = existingPending ?? {
           request: {
             operation_id: lastPropagation.undoOperationId ?? newOperationId(),
             project_id: lastPropagation.projectId,
             original_operation_id: lastPropagation.operationId,
           },
+          requestSchema: undoSchema,
           propagation: lastPropagation,
           affectedKeys,
           originalOperationId: lastPropagation.operationId,
@@ -3236,16 +3791,27 @@ export const useEditorStore = create<EditorState>()(
               }
               return;
             }
-            const responseValue: unknown = await batchEditApi.undoSegmentBatch(pending.request, dispatchBinding);
+            const responseValue: unknown = pending.requestSchema === 2
+              ? await batchEditApi.undoSegmentBatchV2(pending.request, dispatchBinding)
+              : await batchEditApi.undoSegmentBatch(pending.request, dispatchBinding);
             const changedCount = 'propagated' in lastPropagation ? lastPropagation.propagated : lastPropagation.count;
-            const response = validateUndoBatchResponse(
-              responseValue,
-              pending.request,
-              undoTargetIdentities,
-              lastPropagation.changedTargetIdentities,
-              changedCount,
-              lastPropagation.receipt,
-            );
+            const response = pending.requestSchema === 2
+              ? validateUndoBatchResponseV2(
+                responseValue,
+                pending.request,
+                undoTargetIdentities,
+                lastPropagation.changedTargetIdentities,
+                changedCount,
+                lastPropagation.receipt as BatchEditReceiptV2 | undefined,
+              )
+              : validateUndoBatchResponse(
+                responseValue,
+                pending.request,
+                undoTargetIdentities,
+                lastPropagation.changedTargetIdentities,
+                changedCount,
+                lastPropagation.receipt as BatchEditReceipt | undefined,
+              );
             if (!response) throw new Error('The undo response was malformed');
             if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
               set({ pendingUndoOperation: null });
@@ -3262,7 +3828,7 @@ export const useEditorStore = create<EditorState>()(
               return response;
             }
             const identityById = new Map(undoTargetIdentities.map(identity => [identity.segmentId, identity]));
-            const changesByComposite = new Map<string, SegmentChangeReceipt>(response.outcome.applied.value.changes.flatMap(change => {
+            const changesByComposite = new Map<string, SegmentChangeReceipt | SegmentChangeReceiptV2>(response.outcome.applied.value.changes.flatMap(change => {
               const identity = identityById.get(change.segment_id);
               return identity ? [[`${identity.projectId}\u0000${identity.fileId}\u0000${identity.segmentId}`, change] as const] : [];
             }));
@@ -3411,7 +3977,8 @@ export const useEditorStore = create<EditorState>()(
             const targets: FrozenGridPropagationGroup['targets'] = [];
             for (const target of group) {
               if (sameSegment(target, donor)) continue;
-              if (target.locked || target.target) {
+              // A present-empty recipient is protected: kept, counted as skipped.
+              if (target.locked || target.target || isPresentEmpty(target)) {
                 skipped += 1;
                 continue;
               }
@@ -3537,7 +4104,7 @@ export const useEditorStore = create<EditorState>()(
             if (!ownsContext) return notDispatched('context_changed', 'Propagation context changed before the durable operation started.');
             if (!canEditEditor() || !canSaveEditor()) return notDispatched('authority', 'Editor write authority is unavailable.');
 
-            const wireGroups: GridPropagationRequest['groups'] = [];
+            const wireGroups: GridPropagationRequestV2['groups'] = [];
             let rowsValid = true;
             for (const group of activePending.groups) {
               const donor = live.segments.find(segment => sameIdentity(segment, group.donorIdentity));
@@ -3549,7 +4116,7 @@ export const useEditorStore = create<EditorState>()(
                 rowsValid = false;
                 break;
               }
-              const wireTargets: GridPropagationRequest['groups'][number]['targets'] = [];
+              const wireTargets: GridPropagationRequestV2['groups'][number]['targets'] = [];
               for (const frozenTarget of group.targets) {
                 const target = live.segments.find(segment => sameIdentity(segment, frozenTarget.identity));
                 const targetRevision = queuedRevision(mutationKey(frozenTarget.snapshot, 'target'), frozenTarget.snapshot.revision);
@@ -3623,7 +4190,7 @@ export const useEditorStore = create<EditorState>()(
           if (!request || !dispatchBinding) return notDispatched('context_changed', 'Propagation request was not ready.');
           let responseValue: unknown;
           try {
-            responseValue = await batchEditApi.applyGridPropagation(request, dispatchBinding);
+            responseValue = await batchEditApi.applyGridPropagationV2(request, dispatchBinding);
           } catch (error) {
             const message = `${errorText(error)} The durable result is uncertain; retry the same propagation.`;
             if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
@@ -3634,7 +4201,7 @@ export const useEditorStore = create<EditorState>()(
           }
 
           const flattenedTargets = activePending.groups.flatMap(group => group.targets);
-          const response = validateGridBatchResponse(responseValue, request, activePending.groups);
+          const response = validateGridBatchResponseV2(responseValue, request, activePending.groups);
           if (!response) {
             const message = 'The propagation response was malformed; retry the same durable operation.';
             if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
@@ -3657,7 +4224,7 @@ export const useEditorStore = create<EditorState>()(
               request.operation_id, 0, activePending.targetIdentities.length);
           }
 
-          const changesByComposite = new Map<string, SegmentChangeReceipt>();
+          const changesByComposite = new Map<string, SegmentChangeReceiptV2>();
           const publishedKeys = new Set<string>();
           const publicationProject = useProjectStore.getState();
           const ownsProject = publicationProject.currentProject?.id === request.project_id &&
@@ -3692,6 +4259,9 @@ export const useEditorStore = create<EditorState>()(
           appliedResult.changedTargetIdentities = response.outcome.applied.value.changes.flatMap((change, index) =>
             change.changed && activePending.targetIdentities[index] ? [activePending.targetIdentities[index]!] : []);
           appliedResult.receipt = response.outcome.applied.value;
+          // An unchanged receipt entry is a recipient the backend kept, not one that failed.
+          appliedResult.kept = response.outcome.applied.value.changes.filter(change => !change.changed).length;
+          appliedResult.requestSchema = 2;
           const canPublishPropagationRecord = ownsSelection && latestPropagationOperationToken === activePending.operationToken;
           const filters = get();
           set({
@@ -3747,6 +4317,7 @@ export const useEditorStore = create<EditorState>()(
         const errors: string[] = [];
         const publisherErrors: string[] = [];
         const confirmedKeys = new Set<string>();
+        const confirmedRevisions = new Map<string, number>();
         const confirmMutationVersions = new Map<string, number>();
         for (const segment of segmentsToConfirm) {
           const targetKey = compositeKey(segment);
@@ -3759,11 +4330,18 @@ export const useEditorStore = create<EditorState>()(
           const targetVersion = confirmMutationVersions.get(targetKey)!;
           if (!ownsMutation(mutationKey(segment, 'target'), targetVersion)) continue;
           try {
-            await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.confirm(segment.id, {
+            // Each confirmation presents the revision the row was read at (or
+            // the one a queued save on it acknowledged), so a row that moved
+            // under the bulk operation conflicts instead of being overwritten.
+            const acknowledged = await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.confirm(segment.id, {
               notification: 'silent',
               operation: 'segment-batch-confirm',
               context: { segmentId: segment.id },
-            }));
+            }, queuedRevision(mutationKey(segment, 'target'), segment.revision)));
+            if (acknowledged) {
+              acknowledgeRevision(mutationKey(segment, 'target'), segment.revision, acknowledged.revision);
+              confirmedRevisions.set(targetKey, acknowledged.revision);
+            }
             if (publishMutation(mutationKey(segment, 'target'), targetVersion)) confirmedKeys.add(targetKey);
             confirmed++;
           } catch (err) {
@@ -3790,11 +4368,15 @@ export const useEditorStore = create<EditorState>()(
         const currentConfirmKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
         const currentConfirmVersion = currentConfirmKey ? confirmMutationVersions.get(currentConfirmKey) : undefined;
         const currentWasConfirmed = Boolean(currentConfirmKey && currentConfirmVersion !== undefined && confirmedKeys.has(currentConfirmKey) && mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentConfirmVersion));
+        const confirmedRow = (s: Segment): Segment => {
+          const revision = confirmedRevisions.get(compositeKey(s));
+          return { ...s, status: 'reviewed' as SegmentStatus, ...(revision === undefined ? {} : { revision }) };
+        };
         const updatedSegments = latest.segments.map(s => {
           const key = compositeKey(s);
           const targetVersion = confirmMutationVersions.get(key);
           if (confirmedKeys.has(key) && targetVersion !== undefined && mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            return { ...s, status: 'reviewed' as SegmentStatus };
+            return confirmedRow(s);
           }
           return s;
         });
@@ -3811,10 +4393,10 @@ export const useEditorStore = create<EditorState>()(
             ? latest.editingTarget !== latest.currentSegment.target
             : latest.isDirty,
           currentSegment: currentWasConfirmed && latest.currentSegment
-            ? { ...latest.currentSegment, status: 'reviewed' as SegmentStatus }
+            ? confirmedRow(latest.currentSegment)
             : latest.currentSegment,
         });
-        
+
         return { confirmed, skipped, failed };
       },
 
@@ -3838,9 +4420,11 @@ export const useEditorStore = create<EditorState>()(
         const segmentsToClear = segments
           // Candidate selection is based on the persisted canonical target.
           // A live empty draft must not hide a row that still needs clearing.
+          // A present-empty row has no text but is translated state; clearing
+          // to untranslated unsets it too.
           .filter(segment => segment.project_id === clearProjectId && (!clearFileId || segment.file_id === clearFileId) &&
             isActiveSegment(segment) && !segment.locked &&
-            (segment.target.trim() !== '' ||
+            (segment.target.trim() !== '' || isPresentEmpty(segment) ||
               Boolean(queuedTargetBaselines.get(mutationKey(segment, 'target'))?.trim()) ||
               (sameSegment(segment, currentSegment) && isDirty && intendedTarget.trim() !== '')))
           .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s);
@@ -3851,6 +4435,7 @@ export const useEditorStore = create<EditorState>()(
         const errors: string[] = [];
         const publisherErrors: string[] = [];
         const clearedKeys = new Set<string>();
+        const clearedRevisions = new Map<string, number>();
         const clearMutationVersions = new Map<string, number>();
         const clearTargetSnapshots = new Map(segmentsToClear.map(segment => [compositeKey(segment), segment.target]));
         for (const segment of segmentsToClear) {
@@ -3871,12 +4456,21 @@ export const useEditorStore = create<EditorState>()(
             const eventualTarget = queuedTargetBaselines.get(mutationKey(segment, 'target')) ?? canonical?.target ?? segment.target;
             const clearAfterPendingSave = canonical?.target.trim() === '' && eventualTarget.trim() !== '';
             queuedTargetBaselines.set(mutationKey(segment, 'target'), '');
-            if (canonical?.target.trim() !== '' || clearAfterPendingSave) {
-              await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
-                notification: 'silent',
-                operation: 'segment-batch-clear',
-                context: { segmentId: segment.id },
-              }));
+            // Clearing is `Unset` on the schema-2 wire — for a present-empty
+            // row as much as for a translated one — against the revision the
+            // row was read at, or the one a queued save on it acknowledged.
+            if (canonical?.target.trim() !== '' || (canonical && isPresentEmpty(canonical)) || clearAfterPendingSave) {
+              const clearMutationKey = mutationKey(segment, 'target');
+              const acknowledged = await enqueueMutation(clearMutationKey, () => segmentApi.updateTargetState(
+                segment.id, { target: '', present: false }, EMPTY_TARGET_STATUS, {
+                  notification: 'silent',
+                  operation: 'segment-batch-clear',
+                  context: { segmentId: segment.id },
+                }, queuedRevision(clearMutationKey, canonical?.revision ?? segment.revision)));
+              if (acknowledged) {
+                acknowledgeRevision(clearMutationKey, canonical?.revision ?? segment.revision, acknowledged.revision);
+                clearedRevisions.set(targetKey, acknowledged.revision);
+              }
             } else {
               // The backend is already empty; serialize the local reset through
               // the same mutation tail so a concurrently queued save wins.
@@ -3914,24 +4508,29 @@ export const useEditorStore = create<EditorState>()(
         const currentClearOriginalTarget = currentClearKey ? clearTargetSnapshots.get(currentClearKey) : undefined;
         const ownsEditor = currentWasCleared && latest.currentSegment && latest.editingTarget ===
           (currentClearKey === (currentSegment ? compositeKey(currentSegment) : null) ? intendedTarget : currentClearOriginalTarget);
+        const clearedRow = (s: Segment): Segment => {
+          const revision = clearedRevisions.get(compositeKey(s));
+          return { ...s, target: '', target_present: false, status: EMPTY_TARGET_STATUS, ...(revision === undefined ? {} : { revision }) };
+        };
         const updatedSegments = latest.segments.map(s => {
           const key = compositeKey(s);
           const targetVersion = clearMutationVersions.get(key);
           if (clearedKeys.has(key) && targetVersion !== undefined && mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            return { ...s, target: '', status: EMPTY_TARGET_STATUS };
+            return clearedRow(s);
           }
           return s;
         });
-        
+
         const filtered = applyFilters(updatedSegments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
-        
+
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
-          isDirty: currentWasCleared ? (ownsEditor ? false : latest.editingTarget !== '') : latest.isDirty,
+          isDirty: currentWasCleared ? (ownsEditor ? false : latest.editingTarget !== '' || latest.editingTargetPresent) : latest.isDirty,
           editingTarget: ownsEditor && currentWasCleared ? '' : latest.editingTarget,
+          editingTargetPresent: ownsEditor && currentWasCleared ? false : latest.editingTargetPresent,
           currentSegment: currentWasCleared && latest.currentSegment
-            ? { ...latest.currentSegment, target: '', status: EMPTY_TARGET_STATUS }
+            ? clearedRow(latest.currentSegment)
             : latest.currentSegment,
         });
         
@@ -3939,16 +4538,20 @@ export const useEditorStore = create<EditorState>()(
       },
 
       // Push to undo history (called when editing)
-      pushHistory: (previousValue, newValue) => {
-        const { currentSegment, undoStack } = get();
-        if (!currentSegment || previousValue === newValue) return;
-        
+      pushHistory: (previousValue, newValue, presence) => {
+        const { currentSegment, undoStack, editingTargetPresent } = get();
+        const previousPresent = presence?.previous ?? editingTargetPresent;
+        const newPresent = presence?.next ?? true;
+        if (!currentSegment || (previousValue === newValue && previousPresent === newPresent)) return;
+
         const entry: HistoryEntry = {
           projectId: currentSegment.project_id,
           fileId: currentSegment.file_id,
           segmentId: currentSegment.id,
           previousValue,
           newValue,
+          previousPresent,
+          newPresent,
           timestamp: Date.now(),
         };
         
@@ -3980,7 +4583,8 @@ export const useEditorStore = create<EditorState>()(
           undoStack: newUndoStack,
           redoStack: newRedoStack,
           editingTarget: lastEntry.previousValue,
-          isDirty: lastEntry.previousValue !== currentSegment.target,
+          editingTargetPresent: lastEntry.previousPresent,
+          isDirty: draftDiffers(lastEntry.previousValue, lastEntry.previousPresent, currentSegment),
         });
       },
 
@@ -4003,7 +4607,8 @@ export const useEditorStore = create<EditorState>()(
           undoStack: newUndoStack,
           redoStack: newRedoStack,
           editingTarget: lastEntry.newValue,
-          isDirty: lastEntry.newValue !== currentSegment.target,
+          editingTargetPresent: lastEntry.newPresent,
+          isDirty: draftDiffers(lastEntry.newValue, lastEntry.newPresent, currentSegment),
         });
       },
 
@@ -4048,9 +4653,10 @@ export const useEditorStore = create<EditorState>()(
         const savedFromSegment = get().currentSegment;
         const savedFromOwnerToken = get().selectionOwnerToken;
         const savedFromTarget = get().editingTarget;
+        const savedFromPresent = get().editingTargetPresent;
         if (isDirty) {
           const saved = await get().saveSegment();
-          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget || get().editingTargetPresent !== savedFromPresent) return;
         }
         const latestNavigation = get();
         targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
@@ -4066,6 +4672,7 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: targetSegmentIndex,
           currentSegment: segment,
           editingTarget: segment.target,
+          editingTargetPresent: segment.target_present,
           isDirty: false,
         });
         const contextToken = ++contextRequestToken;
@@ -4120,9 +4727,10 @@ export const useEditorStore = create<EditorState>()(
         const savedFromSegment = get().currentSegment;
         const savedFromOwnerToken = get().selectionOwnerToken;
         const savedFromTarget = get().editingTarget;
+        const savedFromPresent = get().editingTargetPresent;
         if (isDirty) {
           const saved = await get().saveSegment();
-          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget || get().editingTargetPresent !== savedFromPresent) return;
         }
         const latestNavigation = get();
         targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
@@ -4141,6 +4749,7 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: targetSegmentIndex,
           currentSegment: segment,
           editingTarget: segment.target,
+          editingTargetPresent: segment.target_present,
           isDirty: false,
         });
         const contextToken = ++contextRequestToken;
@@ -4240,10 +4849,11 @@ export const useEditorStore = create<EditorState>()(
         const savedFromSegment = get().currentSegment;
         const savedFromOwnerToken = get().selectionOwnerToken;
         const savedFromTarget = get().editingTarget;
+        const savedFromPresent = get().editingTargetPresent;
         const moveToBookmark = async (candidate: Segment) => {
           if (isDirty) {
             const saved = await get().saveSegment();
-            if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+            if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget || get().editingTargetPresent !== savedFromPresent) return;
           }
           const targetIndex = get().filteredSegments.findIndex(row => sameSegment(row, candidate));
           if (targetIndex !== -1) await get().selectSegment(targetIndex);
@@ -4277,10 +4887,11 @@ export const useEditorStore = create<EditorState>()(
         const savedFromSegment = get().currentSegment;
         const savedFromOwnerToken = get().selectionOwnerToken;
         const savedFromTarget = get().editingTarget;
+        const savedFromPresent = get().editingTargetPresent;
         const moveToBookmark = async (candidate: Segment) => {
           if (isDirty) {
             const saved = await get().saveSegment();
-            if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+            if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget || get().editingTargetPresent !== savedFromPresent) return;
           }
           const targetIndex = get().filteredSegments.findIndex(row => sameSegment(row, candidate));
           if (targetIndex !== -1) await get().selectSegment(targetIndex);
@@ -4374,15 +4985,16 @@ function isActiveSegment(segment: Segment | null): boolean {
 function selectionForFilter(
   filtered: Segment[],
   previous: Segment | null,
-  previousTarget: string,
+  previousDraft: { target: string; present: boolean },
   wasDirty: boolean,
-): Pick<EditorState, 'currentSegmentIndex' | 'currentSegment' | 'editingTarget' | 'isDirty'> {
+): Pick<EditorState, 'currentSegmentIndex' | 'currentSegment' | 'editingTarget' | 'editingTargetPresent' | 'isDirty'> {
   const retainedIndex = previous ? filtered.findIndex(segment => sameSegment(segment, previous)) : -1;
   if (retainedIndex >= 0 && previous) {
     return {
       currentSegmentIndex: retainedIndex,
       currentSegment: previous,
-      editingTarget: previousTarget,
+      editingTarget: previousDraft.target,
+      editingTargetPresent: previousDraft.present,
       isDirty: wasDirty,
     };
   }
@@ -4391,8 +5003,19 @@ function selectionForFilter(
     currentSegmentIndex: 0,
     currentSegment: first,
     editingTarget: first?.target || '',
+    editingTargetPresent: first?.target_present ?? false,
     isDirty: false,
   };
+}
+
+/** A deliberately empty target: present with no text. Protected from propagation. */
+function isPresentEmpty(segment: Segment): boolean {
+  return segment.target_present && segment.target === '';
+}
+
+/** Whether a draft pair differs from its committed row: text or presence. */
+function draftDiffers(target: string, present: boolean, committed: Segment | null): boolean {
+  return !committed || target !== committed.target || present !== committed.target_present;
 }
 
 function applyFilters(

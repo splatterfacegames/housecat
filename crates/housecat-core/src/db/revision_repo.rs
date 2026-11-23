@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{Database, DbResult};
+use crate::models::TargetState;
 
 /// Source type for a segment revision
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,6 +56,8 @@ pub struct SegmentRevision {
     pub version: u32,
     /// Target text at this revision
     pub target_text: String,
+    /// Whether this revision contains a target, including intentional empty.
+    pub target_present: bool,
     /// Source of this revision (human, mt, refinement, import)
     pub source_type: RevisionSourceType,
     /// Character card used for LLM translation (if applicable)
@@ -77,11 +80,22 @@ impl SegmentRevision {
         target_text: String,
         source_type: RevisionSourceType,
     ) -> Self {
+        let state = TargetState::from_legacy(target_text);
+        Self::with_target_state(segment_id, version, state, source_type)
+    }
+
+    pub(crate) fn with_target_state(
+        segment_id: Uuid,
+        version: u32,
+        target_state: TargetState,
+        source_type: RevisionSourceType,
+    ) -> Self {
         Self {
             id: Uuid::new_v4(),
             segment_id,
             version,
-            target_text,
+            target_text: target_state.target().to_owned(),
+            target_present: target_state.is_present(),
             source_type,
             character_card_id: None,
             prompt_id: None,
@@ -101,11 +115,34 @@ impl SegmentRevision {
         prompt_id: Option<Uuid>,
         notes: Option<String>,
     ) -> Self {
+        let state = TargetState::from_legacy(target_text);
+        Self::with_llm_context_target_state(
+            segment_id,
+            version,
+            state,
+            source_type,
+            character_card_id,
+            prompt_id,
+            notes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_llm_context_target_state(
+        segment_id: Uuid,
+        version: u32,
+        target_state: TargetState,
+        source_type: RevisionSourceType,
+        character_card_id: Option<Uuid>,
+        prompt_id: Option<Uuid>,
+        notes: Option<String>,
+    ) -> Self {
         Self {
             id: Uuid::new_v4(),
             segment_id,
             version,
-            target_text,
+            target_text: target_state.target().to_owned(),
+            target_present: target_state.is_present(),
             source_type,
             character_card_id,
             prompt_id,
@@ -136,6 +173,25 @@ impl<'a> RevisionRepository<'a> {
         prompt_id: Option<&Uuid>,
         notes: Option<&str>,
     ) -> DbResult<SegmentRevision> {
+        self.create_revision_target_state(
+            segment_id,
+            &TargetState::from_legacy(target_text.to_owned()),
+            source_type,
+            character_card_id,
+            prompt_id,
+            notes,
+        )
+    }
+
+    pub(crate) fn create_revision_target_state(
+        &self,
+        segment_id: &Uuid,
+        target_state: &TargetState,
+        source_type: RevisionSourceType,
+        character_card_id: Option<&Uuid>,
+        prompt_id: Option<&Uuid>,
+        notes: Option<&str>,
+    ) -> DbResult<SegmentRevision> {
         let conn = self.db.get()?;
 
         // Get the next version number for this segment
@@ -147,10 +203,10 @@ impl<'a> RevisionRepository<'a> {
             )
             .unwrap_or(1);
 
-        let revision = SegmentRevision::with_llm_context(
+        let revision = SegmentRevision::with_llm_context_target_state(
             *segment_id,
             next_version,
-            target_text.to_string(),
+            target_state.clone(),
             source_type,
             character_card_id.copied(),
             prompt_id.copied(),
@@ -160,14 +216,15 @@ impl<'a> RevisionRepository<'a> {
         conn.execute(
             r#"
             INSERT INTO segment_revisions
-            (id, segment_id, version, target_text, source_type, character_card_id, prompt_id, notes, created_at, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, segment_id, version, target_text, target_present, source_type, character_card_id, prompt_id, notes, created_at, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 revision.id.to_string(),
                 revision.segment_id.to_string(),
                 revision.version,
                 revision.target_text,
+                revision.target_present,
                 revision.source_type.as_str(),
                 revision.character_card_id.map(|id| id.to_string()),
                 revision.prompt_id.map(|id| id.to_string()),
@@ -309,15 +366,47 @@ impl<'a> RevisionRepository<'a> {
             .get::<_, Option<String>>("prompt_id")?
             .and_then(|s| Uuid::parse_str(&s).ok());
 
+        let target_text = row.get::<_, String>("target_text")?;
+        let target_present = match row.get::<_, i64>("target_present")? {
+            0 => false,
+            1 => true,
+            value => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Integer,
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("target_present must be 0 or 1, got {value}"),
+                    )),
+                ))
+            }
+        };
+        TargetState::try_new(target_text.clone(), target_present).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+
         Ok(SegmentRevision {
             id: Uuid::parse_str(&row.get::<_, String>("id")?).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             })?,
             segment_id: Uuid::parse_str(&row.get::<_, String>("segment_id")?).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             })?,
             version: row.get::<_, i64>("version")? as u32,
-            target_text: row.get("target_text")?,
+            target_text,
+            target_present,
             source_type: RevisionSourceType::from_str(&row.get::<_, String>("source_type")?),
             character_card_id,
             prompt_id,
@@ -361,8 +450,75 @@ mod tests {
         assert_eq!(revision.segment_id, segment_id);
         assert_eq!(revision.version, 1);
         assert_eq!(revision.target_text, "Test translation");
+        assert!(revision.target_present);
         assert_eq!(revision.source_type, RevisionSourceType::Human);
         assert!(revision.character_card_id.is_none());
         assert!(revision.prompt_id.is_none());
+
+        let intentional_empty = SegmentRevision::with_target_state(
+            segment_id,
+            2,
+            TargetState::present(String::new()),
+            RevisionSourceType::Human,
+        );
+        assert_eq!(intentional_empty.target_text, "");
+        assert!(intentional_empty.target_present);
+    }
+
+    #[test]
+    fn repository_persists_legacy_and_exact_target_states() {
+        let db = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        let segment_id = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
+             VALUES (?,'Revision fixture','en','fr','.','{}')",
+            [project_id.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path)
+             VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+            [file_id.to_string(), project_id.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,target_present)
+             VALUES (?,?,?,0,'Source','',0)",
+            [
+                segment_id.to_string(),
+                file_id.to_string(),
+                project_id.to_string(),
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let repo = RevisionRepository::new(&db);
+        let absent = repo
+            .create_revision(&segment_id, "", RevisionSourceType::Human, None, None, None)
+            .unwrap();
+        assert!(!absent.target_present);
+        let present_empty = repo
+            .create_revision_target_state(
+                &segment_id,
+                &TargetState::present(String::new()),
+                RevisionSourceType::Human,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(present_empty.version, 2);
+        assert!(present_empty.target_present);
+        assert!(
+            repo.get_latest_revision(&segment_id)
+                .unwrap()
+                .unwrap()
+                .target_present
+        );
     }
 }

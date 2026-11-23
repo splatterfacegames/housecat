@@ -42,6 +42,7 @@ const segment: Segment = {
   segment_number: 0,
   source: 'Hello',
   target: 'saved target',
+  target_present: true,
   status: 'draft',
   locked: false,
   staged: false,

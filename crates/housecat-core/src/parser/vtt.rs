@@ -290,6 +290,7 @@ impl BilingualParser for VttParser {
                         id: cue_id.or(Some(cue_index.to_string())),
                         source: text,
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: None,
@@ -361,11 +362,7 @@ impl BilingualParser for VttParser {
                 ));
             }
             for (segment, (start, end, ending_len)) in file.segments.iter().zip(cues.iter()).rev() {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let value = segment.export_text();
                 let replacement = format!(
                     "{}{}",
                     value.replace('\n', newline),
@@ -389,11 +386,7 @@ impl BilingualParser for VttParser {
             let mut output = template.clone();
             let mut cursor = 0usize;
             for segment in &file.segments {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let value = segment.export_text();
                 if value == &segment.source {
                     continue;
                 }
@@ -417,7 +410,7 @@ impl BilingualParser for VttParser {
                 {
                     value.replace('\n', "\r\n")
                 } else {
-                    value.clone()
+                    value.to_string()
                 };
                 let relative = output[cursor..].find(&source).ok_or_else(|| {
                     ParserError::InvalidFormat(
@@ -483,11 +476,7 @@ impl BilingualParser for VttParser {
             writeln!(output, "{start} --> {end}{settings}")?;
 
             // Write text (target if available, otherwise source)
-            let text = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let text = segment.export_text();
 
             writeln!(output, "{text}")?;
             writeln!(output)?; // Blank line between cues
@@ -647,6 +636,7 @@ Hello
         let input = "WEBVTT\nLanguage: en\n\nNOTE preserve\ncomment\n\ncue\n00:00:01.000 --> 00:00:02.000 align:center\nHello\n";
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         parsed.segments[0].target = "Bonjour".into();
+        parsed.segments[0].target_present = true;
         let path = std::env::temp_dir().join(format!("housecat-vtt-{}.vtt", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();
         let output = std::fs::read_to_string(&path).unwrap();
@@ -663,6 +653,7 @@ Hello
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         assert_eq!(parsed.segments.len(), 1);
         parsed.segments[0].target = "Bonjour".into();
+        parsed.segments[0].target_present = true;
         let path =
             std::env::temp_dir().join(format!("housecat-vtt-note-{}.vtt", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();

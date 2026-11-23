@@ -6,13 +6,16 @@
  */
 
 import { useMemo, useState, type ReactNode, type CSSProperties } from 'react';
-import type { GlossaryEntry, TermMatch } from '../../types';
+import type { GlossaryEntry, GlossaryTermHit } from '../../types';
 
 interface GlossaryHighlighterProps {
   /** Source text to highlight terms in */
   text: string;
-  /** Glossary entries that may match in the text */
-  glossaryTerms: GlossaryEntry[];
+  /**
+   * Recognized occurrences from the backend, with UTF-16 offsets already
+   * converted at the IPC boundary. This component does not match anything.
+   */
+  glossaryHits: GlossaryTermHit[];
   /** Additional className for the container */
   className?: string;
   /** Children render function - allows combining with TagRenderer */
@@ -207,90 +210,22 @@ function TermTooltip({ entry, children }: TermTooltipProps) {
 }
 
 /**
- * Find all term matches in text
- * Handles overlapping matches by prioritizing longer matches
+ * Choose the non-overlapping subset to underline.
+ *
+ * The backend already returns every valid occurrence sorted by start offset and
+ * descending matched length; rendering only has to pick a non-overlapping
+ * sequence out of that order. No text is examined here.
  */
-function findTermMatches(text: string, terms: GlossaryEntry[]): TermMatch[] {
-  if (!text || !terms.length) return [];
-
-  const matches: TermMatch[] = [];
-  const textLower = text.toLowerCase();
-
-  for (const entry of terms) {
-    // Admitted source synonyms trigger the same highlight — the native
-    // matcher surfaces the entry for them too, so the editor has to show
-    // which surface it saw.
-    for (const term of [entry.source_term, ...(entry.source_synonyms ?? [])]) {
-      const termLower = entry.case_sensitive ? term : term.toLowerCase();
-      const searchText = entry.case_sensitive ? text : textLower;
-
-      let startIndex = 0;
-      while (startIndex < searchText.length) {
-        let matchIndex = -1;
-
-        switch (entry.match_type) {
-          case 'exact': {
-            matchIndex = findUnicodeBoundedIndex(searchText, termLower, startIndex);
-            break;
-          }
-          case 'contains': {
-            matchIndex = searchText.indexOf(termLower, startIndex);
-            break;
-          }
-          default:
-            matchIndex = searchText.indexOf(termLower, startIndex);
-        }
-
-        if (matchIndex === -1) break;
-
-        const endIndex = matchIndex + term.length;
-        matches.push({
-          entry,
-          start_index: matchIndex,
-          end_index: endIndex,
-          matched_text: text.slice(matchIndex, endIndex),
-        });
-
-        startIndex = matchIndex + 1;
-      }
-    }
-  }
-
-  // Sort by start index, then by length (longer matches first)
-  matches.sort((a, b) => {
-    if (a.start_index !== b.start_index) {
-      return a.start_index - b.start_index;
-    }
-    return (b.end_index - b.start_index) - (a.end_index - a.start_index);
-  });
-
-  // Remove overlapping matches (keep longer/earlier ones)
-  const filtered: TermMatch[] = [];
+function renderableHits(hits: GlossaryTermHit[], length: number): GlossaryTermHit[] {
+  const chosen: GlossaryTermHit[] = [];
   let lastEnd = 0;
-
-  for (const match of matches) {
-    if (match.start_index >= lastEnd) {
-      filtered.push(match);
-      lastEnd = match.end_index;
+  for (const hit of hits) {
+    if (hit.start >= lastEnd && hit.end <= length && hit.start < hit.end) {
+      chosen.push(hit);
+      lastEnd = hit.end;
     }
   }
-
-  return filtered;
-}
-
-function findUnicodeBoundedIndex(text: string, term: string, start: number): number {
-  if (!term) return -1;
-  let offset = start;
-  while (offset <= text.length - term.length) {
-    const index = text.indexOf(term, offset);
-    if (index < 0) return -1;
-    const before = Array.from(text.slice(0, index)).at(-1);
-    const after = Array.from(text.slice(index + term.length))[0];
-    const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}_]/u.test(value);
-    if (!isWord(before) && !isWord(after)) return index;
-    offset = index + Math.max(term.length, 1);
-  }
-  return -1;
+  return chosen;
 }
 
 /**
@@ -298,13 +233,13 @@ function findUnicodeBoundedIndex(text: string, term: string, start: number): num
  */
 export function GlossaryHighlighter({
   text,
-  glossaryTerms,
+  glossaryHits,
   className = '',
   renderText,
 }: GlossaryHighlighterProps) {
   const matches = useMemo(
-    () => findTermMatches(text, glossaryTerms),
-    [text, glossaryTerms]
+    () => renderableHits(glossaryHits, text.length),
+    [text, glossaryHits]
   );
 
   if (!matches.length) {
@@ -320,8 +255,8 @@ export function GlossaryHighlighter({
     if (!match) continue;
 
     // Add text before the match
-    if (match.start_index > lastIndex) {
-      const beforeText = text.slice(lastIndex, match.start_index);
+    if (match.start > lastIndex) {
+      const beforeText = text.slice(lastIndex, match.start);
       segments.push(
         <span key={`text-${i}`}>
           {renderText ? renderText(beforeText) : beforeText}
@@ -332,11 +267,11 @@ export function GlossaryHighlighter({
     // Add the highlighted match
     segments.push(
       <TermTooltip key={`term-${i}`} entry={match.entry}>
-        {match.matched_text}
+        {text.slice(match.start, match.end)}
       </TermTooltip>
     );
 
-    lastIndex = match.end_index;
+    lastIndex = match.end;
   }
 
   // Add remaining text after last match
@@ -350,55 +285,6 @@ export function GlossaryHighlighter({
   }
 
   return <span className={className}>{segments}</span>;
-}
-
-/**
- * Hook to get glossary terms for the current segment
- * This hook fetches matching terms from the API when the source changes
- */
-export function useGlossaryTerms(
-  sourceText: string | undefined,
-  glossaryIds: string[] | undefined,
-  enabled: boolean = true
-) {
-  const [terms, setTerms] = useState<GlossaryEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-
-  // Use a ref to track the current request to avoid race conditions
-  const requestIdRef = useMemo(() => ({ current: 0 }), []);
-
-  useMemo(() => {
-    if (!enabled || !sourceText || !glossaryIds?.length) {
-      setTerms([]);
-      return;
-    }
-
-    const requestId = ++requestIdRef.current;
-
-    // Import dynamically to avoid circular dependency
-    import('../../lib/api').then(({ glossaryApi }) => {
-      setIsLoading(true);
-      glossaryApi.findMatchingTerms(sourceText, glossaryIds)
-        .then((result) => {
-          // Only update if this is still the latest request
-          if (requestId === requestIdRef.current) {
-            setTerms(result);
-          }
-        })
-        .catch(() => {
-          if (requestId === requestIdRef.current) {
-            setTerms([]);
-          }
-        })
-        .finally(() => {
-          if (requestId === requestIdRef.current) {
-            setIsLoading(false);
-          }
-        });
-    });
-  }, [sourceText, glossaryIds, enabled, requestIdRef]);
-
-  return { terms, isLoading };
 }
 
 export default GlossaryHighlighter;

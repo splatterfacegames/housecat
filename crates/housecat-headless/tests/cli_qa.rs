@@ -78,6 +78,7 @@ fn cli_qa_uses_project_resources_and_reports_corruption_without_success_json() {
     ProjectRepository::new(&db).add_file(&file).unwrap();
     let mut segment = Segment::new(file.id, project.id, 0, "cat".into());
     segment.target = "chien".into();
+    segment.target_present = true;
     SegmentRepository::new(&db)
         .create_segment(&segment)
         .unwrap();
