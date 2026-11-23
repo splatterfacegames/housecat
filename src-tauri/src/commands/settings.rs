@@ -266,21 +266,20 @@ pub async fn save_settings(
 
 #[tauri::command]
 pub async fn get_data_directory() -> Result<String, String> {
-    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
-        .ok_or("Could not determine data directory")?;
-    
-    let data_dir = dirs.data_dir();
-    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
-    
-    Ok(data_dir.to_string_lossy().to_string())
+    // The location this run actually uses, which is not the platform default
+    // when `--db`, HOUSECAT_DB or HOUSECAT_DATA_DIR moved it.
+    let location = housecat_core::init::active_location().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&location.data_dir).map_err(|e| e.to_string())?;
+
+    Ok(location.data_dir.to_string_lossy().to_string())
 }
 
 /// Open the directory containing diagnostic logs in the platform file manager.
 #[tauri::command]
 pub async fn open_logs_directory() -> Result<(), String> {
-    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
-        .ok_or("Could not determine data directory")?;
-    let log_dir = dirs.data_dir().join("logs");
+    let log_dir = housecat_core::init::active_location()
+        .map_err(|e| e.to_string())?
+        .logs_dir();
     std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     std::process::Command::new("explorer").arg(&log_dir).spawn().map_err(|e| e.to_string())?;

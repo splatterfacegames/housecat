@@ -16,8 +16,60 @@ use housecat_lib::{
 };
 
 fn main() {
+    // Where this run keeps its data: `--db`, HOUSECAT_DB, HOUSECAT_DATA_DIR,
+    // or the platform default. Decided once, before anything is opened.
+    let location = match housecat_lib::init::resolve_data_location(db_override_from_args()) {
+        Ok(location) => location,
+        Err(error) => {
+            eprintln!("Failed to resolve the data location: {error}");
+            std::process::exit(1);
+        }
+    };
+    let selftest = std::env::var_os(housecat_lib::init::SELFTEST_ENV)
+        .is_some_and(|value| !value.is_empty());
+    if selftest {
+        // A self-test drives the app by itself. It must never do that to the
+        // translator's real projects, settings or keys.
+        if let Err(error) = housecat_lib::init::ensure_selftest_is_isolated(
+            &location,
+            &housecat_lib::init::real_data_roots(),
+        ) {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
+    // One name for everything an isolated run must not share with the real
+    // app: the credential service and the Tauri application identifier.
+    let isolated_identity = location.isolated.then(|| {
+        format!(
+            "{}.test-{}",
+            housecat_core::secrets::SERVICE,
+            std::process::id()
+        )
+    });
+    if let Some(identity) = &isolated_identity {
+        // Scratch data gets a scratch credential service, so this process can
+        // neither read nor overwrite the real API keys. Its entries are
+        // deleted on exit.
+        housecat_core::secrets::use_isolated_service(identity);
+    }
+    housecat_lib::init::set_active_location(&location);
+    eprintln!(
+        "HouseCat data: directory {:?}, database {:?}, logs {:?}, webview profile {}, credential service {:?}{}",
+        location.data_dir,
+        location.db_path,
+        location.logs_dir(),
+        if location.isolated {
+            format!("{:?}", location.webview_dir())
+        } else {
+            "the platform default".to_string()
+        },
+        housecat_core::secrets::service_name(),
+        if selftest { " (self-test)" } else { "" },
+    );
+
     // Initialize the database
-    let db = match initialize_database() {
+    let db = match initialize_database(&location) {
         Ok(db) => db,
         Err(e) => {
             let _ = e;
@@ -28,6 +80,17 @@ fn main() {
 
     let app_state = AppState { db: Arc::new(db) };
     let watcher_state = WatcherState::new();
+    let window_location = location.clone();
+
+    // Tauri and its plugins derive folders from the application identifier
+    // (`%LOCALAPPDATA%\com.housecat.app`: the docking host's panel-recovery
+    // file, and the webview profile of any window a plugin opens). An
+    // isolated run gets its own identifier so none of that is the real app's.
+    let mut context = tauri::generate_context!();
+    if let Some(identity) = &isolated_identity {
+        context.config_mut().identifier = identity.clone();
+    }
+    let exit_identity = isolated_identity.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -38,6 +101,54 @@ fn main() {
         .plugin(tools_frontend_host_tauri::init())
         .manage(app_state)
         .manage(watcher_state)
+        .setup(move |app| {
+            if selftest {
+                // The folders Tauri derives from the application identifier
+                // must be outside the real app's too. A self-test that would
+                // write there stops before any window or plugin state exists.
+                use tauri::Manager;
+                let derived: Vec<PathBuf> = [
+                    app.path().app_local_data_dir(),
+                    app.path().app_data_dir(),
+                    app.path().app_config_dir(),
+                    app.path().app_cache_dir(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                if let Some((path, real)) = housecat_lib::init::first_path_inside(
+                    &derived,
+                    &housecat_lib::init::real_data_roots(),
+                ) {
+                    eprintln!(
+                        "refusing to run a self-test: {} is inside the real HouseCat data folder {}",
+                        path.display(),
+                        real.display()
+                    );
+                    std::process::exit(2);
+                }
+                eprintln!("HouseCat self-test: identifier-derived folders {derived:?}");
+            }
+            // The main window is created here, not from tauri.conf.json
+            // (`"create": false` there), because an isolated run has to give
+            // the webview its own profile folder. Without that, localStorage
+            // and window state would be shared with the real app.
+            let config = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or("tauri.conf.json defines no window")?;
+            let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            if window_location.isolated {
+                let profile = window_location.webview_dir();
+                std::fs::create_dir_all(&profile)?;
+                window = window.data_directory(profile);
+            }
+            window.build()?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             // Project commands
             housecat_lib::commands::create_project,
@@ -185,8 +296,38 @@ fn main() {
             housecat_lib::commands::stop_watching_project,
             housecat_lib::commands::is_watching_project,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while running tauri application")
+        .run(move |_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // No-op unless this run used an isolated credential service.
+                let removed = housecat_core::secrets::delete_isolated_entries();
+                if removed > 0 {
+                    eprintln!("Removed {removed} isolated credential(s)");
+                }
+                if let Some(identity) = &exit_identity {
+                    remove_isolated_app_dirs(identity);
+                }
+            }
+        });
+}
+
+/// Delete the per-identifier folders Tauri and its plugins created for an
+/// isolated run (`%LOCALAPPDATA%\<identity>` and `%APPDATA%\<identity>` on
+/// Windows). Only a folder whose name is exactly the test identity is touched.
+fn remove_isolated_app_dirs(identity: &str) {
+    if !identity.starts_with("com.housecat.app.test-") {
+        return;
+    }
+    let Some(base) = directories::BaseDirs::new() else {
+        return;
+    };
+    for parent in [base.data_local_dir(), base.data_dir(), base.config_dir()] {
+        let dir = parent.join(identity);
+        if dir.file_name().and_then(|name| name.to_str()) == Some(identity) && dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 /// The database this launch should open, if the command line named one.
@@ -213,27 +354,18 @@ fn db_override_from_args() -> Option<PathBuf> {
 /// The path resolution, the startup backup and the migrations all live in
 /// `housecat_core::init`, shared with the headless binary; file logging is the
 /// one part that belongs to the desktop shell.
-fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
-    let db_override = db_override_from_args();
-
-    let log_dir = match &db_override {
-        Some(path) => path
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(".")),
-        None => directories::ProjectDirs::from("com", "housecat", "HouseCat")
-            .ok_or("Could not determine application data directory")?
-            .data_dir()
-            .to_path_buf(),
-    };
-    std::fs::create_dir_all(&log_dir)?;
-    if let Err(error) = housecat_lib::resilience::init_logging(&log_dir) {
+fn initialize_database(
+    location: &housecat_lib::init::DataLocation,
+) -> Result<Database, Box<dyn std::error::Error>> {
+    // `init_logging` writes to `<dir>/logs`.
+    std::fs::create_dir_all(&location.data_dir)?;
+    if let Err(error) = housecat_lib::resilience::init_logging(&location.data_dir) {
         let _ = error;
         eprintln!("Failed to initialize file logging");
         housecat_lib::resilience::install_fallback_panic_hook();
     }
 
-    let db = housecat_lib::init::initialize_database(db_override)?;
+    let db = housecat_lib::init::initialize_database_at(location)?;
 
     log::info!("Database initialized");
 
