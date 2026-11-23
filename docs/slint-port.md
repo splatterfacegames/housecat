@@ -195,10 +195,10 @@ today (`crates/housecat-headless/src/cli/file.rs`), which is the same problem.
 `crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`
 runs jethaForge's `tools/ui-harness/Test-Ime.ps1` against the target editor:
 the real Microsoft Japanese IME, real key presses, state read back through UI
-Automation. It takes the machine-wide harness lock (`D:/build/ui-harness.lock`)
-and the harness refuses to send a key unless the app window is in front.
+Automation. The harness takes the machine-wide run lock (`D:/build/ui-harness.lock`)
+itself and refuses to send a key unless the app window is in front.
 
-Run on 2026-11-23 against jethaForge `tools/ui-harness` at `b1504b7` (PR #67)
+Run on 2026-11-23 against jethaForge `tools/ui-harness` at `eb635f9` (PR #67)
 and this crate at jethaForge `f32c66f`: **17 passed, 0 failed.** It covers
 focus, layout and IME state, hiragana composition shown inline, the "IME
 composing" hint, Space converting to kanji, Enter committing once at the
