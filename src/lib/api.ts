@@ -172,7 +172,7 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'git_analyze_extensions', 'git_track_extension_lfs', 'git_track_extension_text',
   'git_is_lfs_available', 'git_get_untracked_files', 'git_get_uncommitted_changes',
   'git_stage_segments', 'git_unstage_segments', 'git_get_staged_segments',
-  'git_commit_translation_changes', 'import_file', 'reimport_file', 'export_file', 'import_tmx',
+  'git_commit_translation_changes', 'import_file', 'reimport_file', 'restore_removed_segments', 'export_file', 'import_tmx',
   'import_bilingual_to_tm', 'export_tmx', 'translate_with_deepl', 'translate_with_openai',
   'translate_with_ollama', 'test_deepl_connection', 'test_openai_connection',
   'test_ollama_connection', 'detect_ollama_server', 'list_ollama_server_models',
@@ -1681,6 +1681,19 @@ export const fileApi = {
       filename,
       segment_count: 25,
     };
+  },
+
+  /** Restore every segment reimports set aside from a file; resolves to how many came back. */
+  restoreRemoved: async (fileId: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke(
+        'restore_removed_segments',
+        { fileId },
+        { notification: 'silent', operation: 'file-restore-removed', context: { fileId } }
+      );
+    }
+    await delay(200);
+    return 0;
   },
 
   reimport: async (fileId: string): Promise<ImportResult> => {

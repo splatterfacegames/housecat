@@ -84,6 +84,10 @@ pub(crate) fn import_file_inner(
         segment_count: outcome.segment_count(),
         source_lang: outcome.source_lang().map(str::to_string),
         target_lang: outcome.target_lang().map(str::to_string),
+        set_aside: match &outcome {
+            ImportOutcome::Reconciled(receipt) => receipt.removed_retained,
+            _ => 0,
+        },
     })
 }
 
@@ -103,6 +107,28 @@ pub struct ImportResult {
     pub segment_count: usize,
     pub source_lang: Option<String>,
     pub target_lang: Option<String>,
+    /// Worked segments this (re)import removed from the file and set aside.
+    /// They are restorable with `restore_removed_segments`.
+    pub set_aside: usize,
+}
+
+/// Restore every segment reimports have set aside from a file. Returns how
+/// many came back; calling it again restores nothing and returns 0.
+#[tauri::command]
+pub async fn restore_removed_segments(
+    state: State<'_, AppState>,
+    file_id: String,
+) -> Result<usize, String> {
+    let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
+    housecat_core::services::file_io::restore_set_aside(
+        &state.db,
+        file_uuid,
+        None,
+        "desktop:restore",
+        false,
+    )
+    .map(|outcome| outcome.restored.len())
+    .map_err(|e| e.to_string())
 }
 
 /// Reimport a file, refreshing all segments from disk
@@ -149,6 +175,7 @@ pub(crate) fn reimport_file_inner(
             .map_err(|e| e.to_string())?;
 
     Ok(ImportResult {
+        set_aside: receipt.removed_retained,
         file_id: receipt.file_id.to_string(),
         filename: receipt.filename,
         segment_count: receipt.segment_count,

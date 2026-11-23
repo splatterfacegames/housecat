@@ -201,10 +201,9 @@ presence backfill). Do not add a version number for DDL. Do not add an arm
 for anything that is not a one-shot data change. (Decision: Jetha,
 2026-09-08; implemented in L00-01.)
 
-**Rule:** `integration/attack-plan` is at schema 10 (target presence). It must
-not merge to `master` before the Wave B6 joint gate in
-`docs/rival-parity/EXECUTION.md` — a database opened by an integration build
-cannot be reopened by a v9 master build.
+`master` is at schema 10 (target presence) since `integration/attack-plan`
+was merged into it on 2026-11-24. A database opened by a current build cannot
+be reopened by a build from before that merge.
 
 The headless binary defaults to the **same database the desktop app uses**.
 Pass `--db` when experimenting so you don't touch real user data.

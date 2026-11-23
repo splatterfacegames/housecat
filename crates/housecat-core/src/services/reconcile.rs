@@ -188,6 +188,12 @@ pub enum ReconcileError {
     /// The operation id is already bound to a different canonical request.
     #[error("operation ID {} is already bound to a different canonical request", .0.0)]
     OperationIdReused(OperationId),
+
+    /// A restore named a segment no reconciliation set aside from this file.
+    #[error(
+        "segment {segment_id} was not set aside from file {file_id}; list what can be restored with `file set-aside {file_id}`"
+    )]
+    NotSetAside { segment_id: Uuid, file_id: Uuid },
 }
 
 impl ReconcileError {
@@ -204,6 +210,7 @@ impl ReconcileError {
             Self::DocxEpoch(_) => "docx_reimport_unavailable",
             Self::DocxInconsistent(_) => "inconsistent",
             Self::OperationIdReused(_) => "operation_id_reused",
+            Self::NotSetAside { .. } => "not_set_aside",
         }
     }
 }
@@ -1165,6 +1172,277 @@ pub fn reconciliations_for_file(
 pub fn source_path_for_file(db: &Database, file_id: Uuid) -> Result<PathBuf, ReconcileError> {
     let (file, project_path) = load_file_and_project(db, file_id)?;
     Ok(project_path.join(Path::new(&file.relative_path)))
+}
+
+// ============================================================
+// Restoring what a reconciliation set aside
+// ============================================================
+
+/// The operation kind written to the ledger when set-aside segments are
+/// put back.
+pub const RESTORE_OPERATION_KIND: &str = "restore_removed_segments";
+
+/// Schema tag for the canonical restore request.
+pub const RESTORE_REQUEST_SCHEMA: i64 = 1;
+
+/// A worked segment that a reconciliation removed from a file and that is
+/// not in the project now: what the translator can restore.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetAsideSegment {
+    /// The reconciliation that removed it.
+    pub removed_by: OperationId,
+    /// When that reconciliation was committed.
+    pub removed_at: String,
+    /// The complete record, as it was the moment before it was removed.
+    pub segment: ReconciledSegment,
+}
+
+/// What [`restore_removed_segments`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreReceipt {
+    pub operation_id: OperationId,
+    pub file_id: Uuid,
+    /// Segments put back, in the order they were appended to the file.
+    pub restored: Vec<Uuid>,
+    /// Requested segments that are already in the project. Nothing was done
+    /// to them, so a repeated call is a no-op.
+    pub already_present: Vec<Uuid>,
+    /// Whether anything was written.
+    pub changed: bool,
+}
+
+/// The worked segments reconciliations have removed from `file_id` that are
+/// not in the project now, newest removal first.
+///
+/// A segment that was removed, restored and removed again appears once, with
+/// its most recent record.
+pub fn set_aside_segments(db: &Database, file_id: Uuid) -> Result<Vec<SetAsideSegment>, ReconcileError> {
+    let conn = db.get()?;
+    set_aside_in(&conn, file_id)
+}
+
+fn set_aside_in(
+    conn: &rusqlite::Connection,
+    file_id: Uuid,
+) -> Result<Vec<SetAsideSegment>, ReconcileError> {
+    let mut stmt = conn.prepare(
+        "SELECT c.operation_id, o.committed_at, c.before_json
+         FROM operation_changes c
+         JOIN operations o ON o.id = c.operation_id
+         WHERE o.kind = ?1 AND c.entity_kind = 'segment'
+           AND c.after_json IS NULL AND c.before_json IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.id = c.entity_id)
+         ORDER BY o.committed_at DESC, o.rowid DESC, c.ordinal",
+    )?;
+    let rows = stmt
+        .query_map([RECONCILE_OPERATION_KIND], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = HashSet::new();
+    let mut set_aside = Vec::new();
+    for (operation_id, removed_at, before_json) in rows {
+        let segment: ReconciledSegment = serde_json::from_str(&before_json)?;
+        if segment.file_id != file_id || !seen.insert(segment.segment_id) {
+            continue;
+        }
+        let Ok(operation_id) = Uuid::parse_str(&operation_id) else {
+            continue;
+        };
+        set_aside.push(SetAsideSegment {
+            removed_by: OperationId(operation_id),
+            removed_at,
+            segment,
+        });
+    }
+    Ok(set_aside)
+}
+
+#[derive(Serialize)]
+struct CanonicalRestoreRequest<'a> {
+    request_schema: i64,
+    kind: &'static str,
+    actor_id: &'a ActorId,
+    file_id: Uuid,
+    segment_ids: &'a [Uuid],
+}
+
+/// Put back worked segments a reconciliation removed from `file_id`.
+///
+/// `segment_ids` names the ones to restore; `None` restores every segment
+/// [`set_aside_segments`] lists. Each comes back with the id it had, its
+/// target and presence exactly, status, lock, notes, match, speaker, phase,
+/// metadata, edit revision and its whole revision history. Its place in the
+/// source is gone (the source no longer contains it), so it is appended to
+/// the end of the file. A later reimport of a source that still lacks it sets
+/// it aside again; nothing is lost by that either.
+///
+/// One transaction and one ledger operation. A segment that is already in
+/// the project is reported in `already_present` and left alone, so calling
+/// this twice changes nothing the second time. A requested id that was never
+/// set aside from this file is an error and nothing is written.
+pub fn restore_removed_segments(
+    db: &Database,
+    file_id: Uuid,
+    segment_ids: Option<&[Uuid]>,
+    actor: &ActorId,
+) -> Result<RestoreReceipt, ReconcileError> {
+    let (file, _) = load_file_and_project(db, file_id)?;
+    let operation_id = OperationId(Uuid::new_v4());
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let available = set_aside_in(&tx, file_id)?;
+
+    let mut already_present = Vec::new();
+    let chosen: Vec<&SetAsideSegment> = match segment_ids {
+        None => available.iter().collect(),
+        Some(ids) => {
+            let mut chosen = Vec::new();
+            for id in ids {
+                if let Some(found) = available.iter().find(|entry| entry.segment.segment_id == *id) {
+                    if !chosen.iter().any(|entry: &&SetAsideSegment| entry.segment.segment_id == *id) {
+                        chosen.push(found);
+                    }
+                    continue;
+                }
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM segments WHERE id = ?1 AND file_id = ?2)",
+                    params![id.to_string(), file_id.to_string()],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    already_present.push(*id);
+                } else {
+                    return Err(ReconcileError::NotSetAside { segment_id: *id, file_id });
+                }
+            }
+            chosen
+        }
+    };
+
+    if chosen.is_empty() {
+        tx.commit()?;
+        return Ok(RestoreReceipt {
+            operation_id,
+            file_id,
+            restored: Vec::new(),
+            already_present,
+            changed: false,
+        });
+    }
+
+    let mut next_idx: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(idx), -1) + 1 FROM segments WHERE file_id = ?1",
+        [file_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let mut restored = Vec::new();
+    let mut changes = Vec::new();
+    for entry in chosen {
+        let mut row = entry.segment.clone();
+        row.idx = next_idx;
+        next_idx += 1;
+        insert_segment_in_tx(&tx, &row)?;
+        for revision in &row.revisions {
+            // A card or prompt deleted since the removal cannot be pointed at
+            // again; the revision text is what must come back.
+            tx.execute(
+                "INSERT INTO segment_revisions
+                 (id, segment_id, version, target_text, target_present, source_type,
+                  character_card_id, prompt_id, notes, created_at, created_by, operation_id,
+                  edit_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                         (SELECT id FROM character_cards WHERE id = ?7),
+                         (SELECT id FROM translation_prompts WHERE id = ?8),
+                         ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    revision.id.to_string(),
+                    row.segment_id.to_string(),
+                    revision.version,
+                    revision.target_text,
+                    revision.target_present,
+                    revision.source_type,
+                    revision.character_card_id,
+                    revision.prompt_id,
+                    revision.notes,
+                    revision.created_at,
+                    revision.created_by,
+                    revision.operation_id,
+                    revision.edit_revision,
+                ],
+            )?;
+        }
+        restored.push(row.segment_id);
+        changes.push(LedgerChange {
+            entity_id: row.segment_id,
+            before: None,
+            after: Some(row),
+        });
+    }
+
+    // The file's counts, without touching its stored metadata.
+    let total: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM segments WHERE file_id = ?1",
+        [file_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let translated: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM segments WHERE file_id = ?1 AND target_present = 1",
+        [file_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let stats = crate::models::FileStats {
+        total_segments: total as u32,
+        translated_segments: translated as u32,
+        total_words: file.stats.total_words,
+        translated_words: file.stats.translated_words,
+    };
+    tx.execute(
+        "UPDATE project_files SET stats = ?1,
+         modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?2",
+        params![serde_json::to_string(&stats)?, file_id.to_string()],
+    )?;
+
+    let receipt = RestoreReceipt {
+        operation_id,
+        file_id,
+        restored: restored.clone(),
+        already_present,
+        changed: true,
+    };
+    let request_json = serde_json::to_string(&CanonicalRestoreRequest {
+        request_schema: RESTORE_REQUEST_SCHEMA,
+        kind: RESTORE_OPERATION_KIND,
+        actor_id: actor,
+        file_id,
+        segment_ids: &restored,
+    })?;
+    let repo = OperationRepository::new(&tx);
+    insert_outcome(
+        &tx,
+        &repo,
+        operation_id,
+        actor,
+        RESTORE_OPERATION_KIND,
+        RESTORE_REQUEST_SCHEMA,
+        &sha256(&request_json),
+        &request_json,
+        &ApplyOutcome::Applied {
+            operation_id,
+            value: receipt.clone(),
+        },
+        &ProvenanceScope::project(file.project_id, restored),
+    )?;
+    for (ordinal, change) in changes.iter().enumerate() {
+        insert_reconcile_change(&tx, operation_id, ordinal as i64, change)?;
+    }
+    tx.commit()?;
+    Ok(receipt)
 }
 
 #[cfg(test)]

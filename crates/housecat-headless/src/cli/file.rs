@@ -63,6 +63,24 @@ enum FileCommand {
     Reimport {
         file_id: String,
     },
+    /// List the worked segments reimports have removed from a file and that
+    /// can be restored
+    SetAside {
+        file_id: String,
+    },
+    /// Restore segments a reimport set aside. Restores all of them unless
+    /// --segment names some. Each comes back with its id, translation,
+    /// status, lock, notes and revision history, appended to the end of the
+    /// file. Running it twice changes nothing the second time.
+    RestoreRemoved {
+        file_id: String,
+        /// A segment id to restore; repeat for several
+        #[arg(long = "segment")]
+        segments: Vec<String>,
+        /// Report what would be restored without writing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Import a TMX file into a translation memory
     ImportTmx {
         tm_id: String,
@@ -191,6 +209,19 @@ pub(crate) fn reconcile(
     file_io::reimport_file(db, file_id, actor).map_err(|error| error.to_string())
 }
 
+/// What `file reimport` prints and the MCP `file_reimport` tool returns: the
+/// reconciliation receipt, plus a `notice` when worked segments were set
+/// aside, saying how many and how to restore them.
+pub(crate) fn reimport_json(
+    receipt: &housecat_core::services::reconcile::ReconcileReceipt,
+) -> serde_json::Result<serde_json::Value> {
+    let mut value = serde_json::to_value(receipt)?;
+    if let (Some(notice), Some(object)) = (file_io::set_aside_notice(receipt), value.as_object_mut()) {
+        object.insert("notice".to_string(), serde_json::Value::String(notice));
+    }
+    Ok(value)
+}
+
 /// What `file import` prints, and what the MCP `file_import` tool returns.
 ///
 /// A new file reports its id, name, segment count and source language, as it
@@ -217,7 +248,7 @@ pub(crate) fn import_outcome_json(outcome: &ImportOutcome) -> serde_json::Result
             "filename": receipt.filename,
             "segment_count": receipt.segment_count,
             "source_lang": receipt.source_lang,
-            "reconciled": serde_json::to_value(receipt)?,
+            "reconciled": reimport_json(receipt)?,
         })),
     }
 }
@@ -259,7 +290,29 @@ impl FileArgs {
                 let file_uuid = Uuid::parse_str(file_id)?;
                 let receipt = reconcile(&rt.db, file_uuid, "cli:reimport")
                     .map_err(|error| anyhow::anyhow!("{}", error))?;
-                println!("{}", serde_json::to_string_pretty(&receipt)?);
+                println!("{}", serde_json::to_string_pretty(&reimport_json(&receipt)?)?);
+            }
+            FileCommand::SetAside { file_id } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let set_aside = file_io::list_set_aside(&rt.db, file_uuid)
+                    .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&set_aside)?);
+            }
+            FileCommand::RestoreRemoved { file_id, segments, dry_run } => {
+                let file_uuid = Uuid::parse_str(file_id)?;
+                let ids = segments
+                    .iter()
+                    .map(|id| Uuid::parse_str(id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let outcome = file_io::restore_set_aside(
+                    &rt.db,
+                    file_uuid,
+                    (!ids.is_empty()).then_some(ids.as_slice()),
+                    "cli:restore",
+                    *dry_run,
+                )
+                .map_err(|error| anyhow::anyhow!("{}", error))?;
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
             }
             FileCommand::ImportTmx { tm_id, file_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
