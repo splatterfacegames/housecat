@@ -1,4 +1,4 @@
-//! Importing a file into a project: one implementation for every front end.
+//! Importing and exporting a project file: one implementation for every front end.
 //!
 //! Before this module the desktop command, the CLI and the MCP tool each
 //! carried their own copy of import, and the copies had drifted:
@@ -24,7 +24,9 @@ use uuid::Uuid;
 use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
-use crate::parser::{detect_format, parse_file_by_format, parsed_segment_to_model, ParserError};
+use crate::parser::{
+    detect_format, parse_file_by_format, parsed_segment_to_model, ParsedFile, ParserError,
+};
 use crate::services::voice;
 
 /// What to do with an imported file that is not inside the project directory.
@@ -51,6 +53,11 @@ pub enum FileIoError {
     CreateProjectDirectory(#[source] std::io::Error),
     #[error("Failed to copy imported file into project")]
     CopyIntoProject(#[source] std::io::Error),
+    #[error("File not found")]
+    FileNotFound,
+    /// An export that cannot proceed; the text is shown to the user as is.
+    #[error("{0}")]
+    Export(String),
 }
 
 /// The result of an import.
@@ -200,6 +207,199 @@ pub fn import_file_as(
         staged_in_git,
         speaker_resolution_warning,
     })
+}
+
+// ============================================================
+// Export
+// ============================================================
+
+/// The result of [`export_file`].
+#[derive(Debug, Clone)]
+pub struct ExportedFile {
+    pub file: ProjectFile,
+    pub segment_count: usize,
+    /// Whether a missing import template was recovered from the project's
+    /// copy of the file and stored, so the next export does not need the file.
+    pub recovered_template: bool,
+}
+
+/// Export a file's segments to `output_path` in `format`.
+///
+/// `format` is a format id or extension (`srt`, `android_xml`, `md`, ...),
+/// the same spellings every front end has always accepted.
+///
+/// Formats that rewrite strings in place need the imported file as a template,
+/// so untranslated lines and non-translatable fields survive the export. The
+/// template is only used when the export format is the file's own: a PO
+/// file's stored template handed to the JSON writer fails the document
+/// outright. A file imported before templates were stored has its template
+/// recovered from the project's copy and persisted.
+pub fn export_file(
+    db: &Database,
+    file_id: Uuid,
+    output_path: &Path,
+    format: &str,
+) -> Result<ExportedFile, FileIoError> {
+    let segments = SegmentRepository::new(db).list_segments_by_file(&file_id)?;
+    let project_repo = ProjectRepository::new(db);
+    let file = project_repo
+        .get_file(&file_id)?
+        .ok_or(FileIoError::FileNotFound)?;
+
+    let requested = {
+        let by_id = FileFormat::from_id(format);
+        if by_id == FileFormat::Unknown {
+            FileFormat::from_extension(format)
+        } else {
+            by_id
+        }
+    };
+    // The stored metadata describes the document this file was imported
+    // from, so it only applies when writing that same format back. Handing a
+    // VTT file's template to the SRT writer asks it to patch cues into a
+    // document it did not come from, and the writer refuses. (The desktop
+    // command used to pass it regardless; the CLI withheld it. This is the
+    // CLI's rule.)
+    let same_format = requested == file.format;
+    let stored_metadata = if same_format {
+        file.metadata.clone()
+    } else {
+        Default::default()
+    };
+    let mut parsed = crate::parser::segments_to_parsed_file(
+        &segments,
+        file.format,
+        &file.filename,
+        &stored_metadata,
+    )?;
+    let mut recovered_template = false;
+    if format_needs_source_template(format) && same_format {
+        let project = project_repo
+            .get_project(&file.project_id)?
+            .ok_or(FileIoError::ProjectNotFound)?;
+        let key = template_key(format);
+        let (template, recovered) = export_template_for_file(&file, &project.path, format)?;
+        if let Some(recovered) = recovered {
+            project_repo.update_file_metadata(&file_id, &recovered)?;
+            recovered_template = true;
+        }
+        parsed
+            .metadata
+            .properties
+            .insert(key.to_string(), template.clone());
+        if format != "lua"
+            && !parsed
+                .metadata
+                .properties
+                .contains_key(crate::parser::SOURCE_NEWLINE_KEY)
+        {
+            parsed.metadata.properties.insert(
+                crate::parser::SOURCE_NEWLINE_KEY.to_string(),
+                newline_style(&template).to_string(),
+            );
+        }
+    }
+
+    write_parsed_file(output_path, format, &parsed)?;
+    Ok(ExportedFile {
+        file,
+        segment_count: segments.len(),
+        recovered_template,
+    })
+}
+
+fn template_key(format: &str) -> &'static str {
+    if format == "lua" {
+        crate::parser::lua_table::TEMPLATE_KEY
+    } else {
+        crate::parser::SOURCE_TEMPLATE_KEY
+    }
+}
+
+fn newline_style(template: &str) -> &'static str {
+    if template.contains("\r\n") {
+        "crlf"
+    } else {
+        "lf"
+    }
+}
+
+/// Return the persisted import template. Legacy rows without one are
+/// recovered from the project copy and returned as metadata for persistence.
+pub fn export_template_for_file(
+    file: &ProjectFile,
+    project_path: &Path,
+    format: &str,
+) -> Result<(String, Option<std::collections::HashMap<String, String>>), FileIoError> {
+    let key = template_key(format);
+    if let Some(template) = file
+        .metadata
+        .get(key)
+        .filter(|template| !template.is_empty())
+    {
+        return Ok((template.clone(), None));
+    }
+    let source_path = project_path.join(&file.relative_path);
+    let template = std::fs::read_to_string(&source_path).map_err(|_| {
+        FileIoError::Export("Structured export requires the imported source template".to_string())
+    })?;
+    if template.is_empty() {
+        return Err(FileIoError::Export(
+            "Structured export source template is empty".to_string(),
+        ));
+    }
+    let mut recovered = std::collections::HashMap::new();
+    recovered.insert(key.to_string(), template.clone());
+    if format != "lua" {
+        recovered.insert(
+            crate::parser::SOURCE_NEWLINE_KEY.to_string(),
+            newline_style(&template).to_string(),
+        );
+    }
+    Ok((template, Some(recovered)))
+}
+
+/// Whether `format`'s writer patches the imported document rather than
+/// generating a new one.
+pub fn format_needs_source_template(format: &str) -> bool {
+    matches!(
+        format,
+        "lua" | "srt" | "vtt" | "markdown" | "md" | "yaml" | "yml" | "po" | "pot" | "properties"
+            | "sdlxliff" | "html" | "htm" | "xhtml" | "xlf" | "xliff" | "resx" | "resw" | "json"
+            | "android_xml" | "xml"
+    )
+}
+
+/// Serialize a parsed file with the writer matching `format`.
+pub fn write_parsed_file(path: &Path, format: &str, parsed: &ParsedFile) -> Result<(), FileIoError> {
+    use crate::parser::{
+        AndroidXmlParser, BilingualParser, CsvParser, HtmlParser, JsonI18nParser, LuaTableParser,
+        MarkdownParser, PoParser, PropertiesParser, ResxParser, SdlXliffParser, SrtParser,
+        VttParser, XliffParser, XlsxParser, YamlParser,
+    };
+    match format {
+        "xliff" => XliffParser::new().write_file(path, parsed),
+        "sdlxliff" => SdlXliffParser::new().write_file(path, parsed),
+        "json" => JsonI18nParser::new().write_file(path, parsed),
+        "srt" => SrtParser::new().write_file(path, parsed),
+        "vtt" => VttParser::new().write_file(path, parsed),
+        "markdown" | "md" => MarkdownParser::new().write_file(path, parsed),
+        "yaml" | "yml" => YamlParser::new().write_file(path, parsed),
+        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(path, parsed),
+        "po" | "pot" => PoParser::new().write_file(path, parsed),
+        "resx" | "resw" => ResxParser::new().write_file(path, parsed),
+        "properties" => PropertiesParser::new().write_file(path, parsed),
+        "lua" => LuaTableParser::new().write_file(path, parsed),
+        "html" | "htm" | "xhtml" => HtmlParser::new().write_file(path, parsed),
+        "csv" => CsvParser::new().write_file(path, parsed),
+        "xlsx" => XlsxParser::new().write_file(path, parsed),
+        _ => {
+            return Err(FileIoError::Export(format!(
+                "Unsupported export format: {format}"
+            )))
+        }
+    }
+    .map_err(FileIoError::from)
 }
 
 #[cfg(test)]
@@ -353,5 +553,76 @@ mod tests {
         )
         .unwrap();
         assert!(!imported.staged_in_git);
+    }
+
+    const VTT: &str = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello.\n\n00:00:03.000 --> 00:00:04.000\nGoodbye.\n";
+
+    #[test]
+    fn an_untouched_file_exports_byte_for_byte_in_its_own_format() {
+        let f = fixture();
+        let inside = f.project_dir.join("subs.srt");
+        std::fs::write(&inside, SRT).unwrap();
+        let imported =
+            import_file(&f.db, f.project_id, &inside, OutsidePlacement::CopyIntoProject).unwrap();
+        let out = f.dir.path().join("out.srt");
+        let exported = export_file(&f.db, imported.file.id, &out, "srt").unwrap();
+        assert_eq!(exported.segment_count, 2);
+        assert!(!exported.recovered_template);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), SRT);
+    }
+
+    #[test]
+    fn a_cross_format_export_does_not_hand_the_writer_the_wrong_template() {
+        // The desktop command used to pass a file's stored template to
+        // whatever writer was asked for; the SRT writer then refused a VTT
+        // document ("template cue structure does not match").
+        let f = fixture();
+        let inside = f.project_dir.join("scene.vtt");
+        std::fs::write(&inside, VTT).unwrap();
+        let imported =
+            import_file(&f.db, f.project_id, &inside, OutsidePlacement::CopyIntoProject).unwrap();
+        let out = f.dir.path().join("scene.srt");
+        export_file(&f.db, imported.file.id, &out, "srt").expect("vtt exports as srt");
+        let srt = std::fs::read_to_string(&out).unwrap();
+        assert!(srt.contains("00:00:01,000 --> 00:00:02,000"), "{srt}");
+        assert!(srt.contains("Hello."));
+        assert!(!srt.contains("WEBVTT"));
+    }
+
+    #[test]
+    fn export_errors_are_named() {
+        let f = fixture();
+        let out = f.dir.path().join("out.srt");
+        assert!(matches!(
+            export_file(&f.db, Uuid::new_v4(), &out, "srt"),
+            Err(FileIoError::FileNotFound)
+        ));
+        let inside = f.project_dir.join("subs.srt");
+        std::fs::write(&inside, SRT).unwrap();
+        let imported =
+            import_file(&f.db, f.project_id, &inside, OutsidePlacement::CopyIntoProject).unwrap();
+        let error = export_file(&f.db, imported.file.id, &out, "not-a-format").unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported export format: not-a-format");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_legacy_row_without_a_template_recovers_it_from_the_project_copy() {
+        let f = fixture();
+        let inside = f.project_dir.join("subs.srt");
+        std::fs::write(&inside, SRT).unwrap();
+        let imported =
+            import_file(&f.db, f.project_id, &inside, OutsidePlacement::CopyIntoProject).unwrap();
+        // A row from before templates were stored.
+        ProjectRepository::new(&f.db)
+            .update_file_metadata(&imported.file.id, &Default::default())
+            .unwrap();
+        let out = f.dir.path().join("out.srt");
+        let exported = export_file(&f.db, imported.file.id, &out, "srt").unwrap();
+        assert!(exported.recovered_template);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), SRT);
+        // The second export finds it stored.
+        let again = export_file(&f.db, imported.file.id, &out, "srt").unwrap();
+        assert!(!again.recovered_template);
     }
 }

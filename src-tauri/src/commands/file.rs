@@ -6,12 +6,14 @@ use tauri::{Emitter, State, Window};
 use uuid::Uuid;
 
 use crate::db::{ProjectRepository, SegmentRepository};
-use crate::models::{FileFormat, ProjectFile, Segment};
-use crate::parser::{
-    detect_format, AndroidXmlParser, BilingualParser, CsvParser, JsonI18nParser, LuaTableParser,
-    MarkdownParser, ParsedFile, PoParser, PropertiesParser, ResxParser, SdlXliffParser, SrtParser,
-    VttParser, XliffParser, XlsxParser, YamlParser,
-};
+use crate::models::{FileFormat, Segment};
+#[cfg(test)]
+use crate::models::ProjectFile;
+use crate::parser::{detect_format, ParsedFile};
+// Export is `housecat_core::services::file_io` now; the parsers are used by
+// this module's tests only.
+#[cfg(test)]
+use crate::parser::{BilingualParser, SdlXliffParser};
 
 use super::AppState;
 
@@ -149,131 +151,33 @@ pub async fn export_file(
     format: String,
 ) -> Result<(), String> {
     let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
-    let path = PathBuf::from(&output_path);
-
-    // Get segments
-    let segment_repo = SegmentRepository::new(&state.db);
-    let segments = segment_repo
-        .list_segments_by_file(&file_uuid)
-        .map_err(|e| e.to_string())?;
-
-    // Get file info
-    let project_repo = ProjectRepository::new(&state.db);
-    let file_info = project_repo
-        .get_file(&file_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("File not found")?;
-
-    // Convert to ParsedFile
-    let mut parsed =
-        parsed_file_from_database(&file_info, &segments).map_err(|error| error.to_string())?;
-    // Formats that rewrite strings in place need the imported file as a template,
-    // so untranslated lines and non-translatable fields survive the export.
-    // Only inject it when the export format is the file's own — a PO file's
-    // stored template handed to the JSON writer fails the document outright.
-    let requested = {
-        let by_id = FileFormat::from_id(&format);
-        if by_id == FileFormat::Unknown {
-            FileFormat::from_extension(&format)
-        } else {
-            by_id
-        }
-    };
-    if format_needs_source_template(&format) && requested == file_info.format {
-        let project = project_repo
-            .get_project(&file_info.project_id)
-            .map_err(|e| e.to_string())?
-            .ok_or("Project not found")?;
-        let key = if format == "lua" {
-            crate::parser::lua_table::TEMPLATE_KEY
-        } else {
-            crate::parser::SOURCE_TEMPLATE_KEY
-        };
-        let (template, recovered) = export_template_for_file(&file_info, &project.path, &format)?;
-        if let Some(recovered) = recovered {
-            project_repo
-                .update_file_metadata(&file_uuid, &recovered)
-                .map_err(|e| e.to_string())?;
-        }
-        parsed
-            .metadata
-            .properties
-            .insert(key.to_string(), template.clone());
-        if format != "lua"
-            && !parsed
-                .metadata
-                .properties
-                .contains_key(crate::parser::SOURCE_NEWLINE_KEY)
-        {
-            parsed.metadata.properties.insert(
-                crate::parser::SOURCE_NEWLINE_KEY.to_string(),
-                if template.contains("\r\n") {
-                    "crlf"
-                } else {
-                    "lf"
-                }
-                .to_string(),
-            );
-        }
-    }
-
-    write_parsed_file(&path, format.as_str(), &parsed)
+    // One implementation for desktop, CLI and MCP.
+    housecat_core::services::file_io::export_file(
+        &state.db,
+        file_uuid,
+        &PathBuf::from(&output_path),
+        &format,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
-/// Return the persisted import template. Legacy rows without one are
-/// recovered from the project copy and returned as metadata for persistence.
+/// Return the persisted import template; see the core service.
+#[cfg(test)]
 fn export_template_for_file(
     file_info: &ProjectFile,
     project_path: &Path,
     format: &str,
 ) -> Result<(String, Option<std::collections::HashMap<String, String>>), String> {
-    let key = if format == "lua" {
-        crate::parser::lua_table::TEMPLATE_KEY
-    } else {
-        crate::parser::SOURCE_TEMPLATE_KEY
-    };
-    if let Some(template) = file_info
-        .metadata
-        .get(key)
-        .filter(|template| !template.is_empty())
-    {
-        return Ok((template.clone(), None));
-    }
-    let source_path = project_path.join(&file_info.relative_path);
-    let template = std::fs::read_to_string(&source_path)
-        .map_err(|_| "Structured export requires the imported source template".to_string())?;
-    if template.is_empty() {
-        return Err("Structured export source template is empty".to_string());
-    }
-    let mut recovered = std::collections::HashMap::new();
-    recovered.insert(key.to_string(), template.clone());
-    if format != "lua" {
-        recovered.insert(
-            crate::parser::SOURCE_NEWLINE_KEY.to_string(),
-            if template.contains("\r\n") {
-                "crlf"
-            } else {
-                "lf"
-            }
-            .to_string(),
-        );
-    }
-    Ok((template, Some(recovered)))
-}
-
-fn format_needs_source_template(format: &str) -> bool {
-    matches!(
-        format,
-        "lua" | "srt" | "vtt" | "markdown" | "md" | "yaml" | "yml" | "po" | "pot" | "properties"
-            | "sdlxliff" | "html" | "htm" | "xhtml" | "xlf" | "xliff" | "resx" | "resw" | "json"
-            | "android_xml" | "xml"
-    )
+    housecat_core::services::file_io::export_template_for_file(file_info, project_path, format)
+        .map_err(|e| e.to_string())
 }
 
 use housecat_core::parser::parsed_segment_to_model;
 #[cfg(test)]
 use housecat_core::parser::model_to_parsed_segment;
 
+#[cfg(test)]
 fn parsed_file_from_database(
     file_info: &ProjectFile,
     segments: &[Segment],
@@ -292,54 +196,8 @@ pub(crate) fn write_parsed_file(
     format: &str,
     parsed: &ParsedFile,
 ) -> Result<(), String> {
-    match format {
-        "xliff" => XliffParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "sdlxliff" => SdlXliffParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "json" => JsonI18nParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "srt" => SrtParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "vtt" => VttParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "markdown" | "md" => MarkdownParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "yaml" | "yml" => YamlParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "po" | "pot" => PoParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "resx" | "resw" => ResxParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "properties" => PropertiesParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "lua" => LuaTableParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "html" | "htm" | "xhtml" => crate::parser::HtmlParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "csv" => CsvParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        "xlsx" => XlsxParser::new()
-            .write_file(path, parsed)
-            .map_err(|e| e.to_string()),
-        _ => Err(format!("Unsupported export format: {format}")),
-    }
+    housecat_core::services::file_io::write_parsed_file(path, format, parsed)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
