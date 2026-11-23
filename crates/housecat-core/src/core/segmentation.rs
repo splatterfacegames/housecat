@@ -4,7 +4,7 @@ use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Segmentation rules configuration
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentationConfig {
     /// Language code for language-specific rules
     pub language: String,
@@ -127,6 +127,74 @@ impl Segmenter {
         push_trimmed(&mut segments, &mut current);
         segments
     }
+
+    /// The configuration this segmenter was built from.
+    pub fn config(&self) -> &SegmentationConfig {
+        &self.config
+    }
+
+    /// Locate each unit [`Segmenter::segment`] returns inside `text`.
+    ///
+    /// **Additive: this decides no boundary.** It re-derives *where* each
+    /// returned unit sits, which two callers need and neither can get from a
+    /// `Vec<String>`:
+    ///
+    /// * the preview API, because a translator wants to see the boundary in
+    ///   their text, not a list of detached strings;
+    /// * the import path, because a parser that reconstructs a file byte for
+    ///   byte has to keep the spacing *between* two sentences, and `segment`
+    ///   trims it away.
+    ///
+    /// It is exact rather than a search heuristic, for two reasons that hold
+    /// by construction of [`Segmenter::segment_paragraph`]: each unit is built
+    /// by pushing consecutive characters and then trimming, so it is a
+    /// contiguous slice of `text`; and the only text ever skipped between two
+    /// units is whitespace — inter-sentence spacing, and the blank-line
+    /// paragraph separator. So a unit's first occurrence at or after the
+    /// previous unit's end *is* its origin.
+    ///
+    /// Both facts are checked rather than assumed. `None` means a unit could
+    /// not be located, or something other than whitespace was skipped — which
+    /// would mean source text had been dropped. A caller must refuse to
+    /// segment on `None`; it must never fall back to a lossy split.
+    pub fn segment_spans(&self, text: &str) -> Option<Vec<SegmentSpan>> {
+        let mut spans = Vec::new();
+        let mut cursor = 0usize;
+        for unit in self.segment(text) {
+            let offset = text.get(cursor..)?.find(&unit)?;
+            let start = cursor + offset;
+            if !text[cursor..start].chars().all(char::is_whitespace) {
+                return None;
+            }
+            cursor = start + unit.len();
+            spans.push(SegmentSpan { start, end: cursor });
+        }
+        // Whatever trails the last unit was skipped too, and must be
+        // whitespace for the same reason.
+        if !text[cursor..].chars().all(char::is_whitespace) {
+            return None;
+        }
+        Some(spans)
+    }
+}
+
+/// Where one segment came from: a byte range into the text that was segmented.
+///
+/// `text[start..end]` is exactly the string [`Segmenter::segment`] returned at
+/// the same position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SegmentSpan {
+    /// Inclusive byte offset of the unit's first byte.
+    pub start: usize,
+    /// Exclusive byte offset of the unit's last byte.
+    pub end: usize,
+}
+
+impl SegmentSpan {
+    /// The unit's text.
+    pub fn slice<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.start..self.end]
+    }
 }
 
 fn paragraph_separator() -> Regex {
@@ -194,8 +262,12 @@ fn is_cjk_char(c: char) -> bool {
     )
 }
 
-/// Default abbreviations for English
-fn default_abbreviations() -> Vec<String> {
+/// Default abbreviations for English.
+///
+/// Public since L09-02 so a project can *amend* this list through
+/// `ProjectSettings::segmentation` rather than being stuck with it. The list
+/// itself is unchanged.
+pub fn default_abbreviations() -> Vec<String> {
     vec![
         // Titles
         "Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr", // Common abbreviations
@@ -402,6 +474,76 @@ mod tests {
                 "generated input {number}: {input:?}"
             );
         }
+    }
+
+    /// `segment_spans` must agree with `segment` exactly, and must account for
+    /// every byte it does not return as whitespace. Run over the same
+    /// deterministic corpus the conservation property uses, so a boundary
+    /// change can never quietly desynchronise the two APIs.
+    #[test]
+    fn spans_slice_back_to_the_segments_and_skip_only_whitespace() {
+        let atoms = [
+            "Alpha.",
+            "3.14",
+            "「日本語。」",
+            "😀!",
+            "e\u{301}?",
+            "<ph id=\"1\"/>",
+        ];
+        for number in 0..64 {
+            let mut input = String::new();
+            for offset in 0..8 {
+                if offset > 0 {
+                    input.push_str(if (number + offset) % 3 == 0 {
+                        "\r\n\r\n"
+                    } else {
+                        " "
+                    });
+                }
+                input.push_str(atoms[(number + offset) % atoms.len()]);
+            }
+            let language = if number % 2 == 0 { "en" } else { "ja" };
+            let segmenter = Segmenter::new(SegmentationConfig {
+                language: language.into(),
+                ..Default::default()
+            });
+            let units = segmenter.segment(&input);
+            let spans = segmenter
+                .segment_spans(&input)
+                .unwrap_or_else(|| panic!("generated input {number} has no spans: {input:?}"));
+            assert_eq!(spans.len(), units.len(), "input {number}");
+            for (span, unit) in spans.iter().zip(&units) {
+                assert_eq!(span.slice(&input), unit, "input {number}");
+            }
+            // Everything outside a span is whitespace, which is the whole
+            // conservation claim stated positionally.
+            let mut cursor = 0usize;
+            for span in &spans {
+                assert!(input[cursor..span.start].chars().all(char::is_whitespace));
+                cursor = span.end;
+            }
+            assert!(input[cursor..].chars().all(char::is_whitespace));
+        }
+    }
+
+    #[test]
+    fn spans_cover_an_unsegmented_document_whole() {
+        let disabled = Segmenter::new(SegmentationConfig {
+            segment_at_sentences: false,
+            ..Default::default()
+        });
+        let text = "  One.\r\n\r\nTwo.  ";
+        assert_eq!(
+            disabled.segment_spans(text).unwrap(),
+            [SegmentSpan {
+                start: 0,
+                end: text.len()
+            }]
+        );
+        assert!(Segmenter::new(SegmentationConfig::default())
+            .segment_spans("\r\n \t")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

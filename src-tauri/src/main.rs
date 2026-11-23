@@ -186,6 +186,8 @@ fn main() {
             housecat_lib::commands::generate_commit_message,
             // QA commands
             housecat_lib::commands::run_qa_check,
+            housecat_lib::commands::preview_segmentation,
+            housecat_lib::commands::preview_segmentation_rules,
             housecat_lib::commands::run_batch_qa,
             housecat_lib::commands::get_default_qa_profile,
             // Settings commands

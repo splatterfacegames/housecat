@@ -771,6 +771,17 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "segmentation_preview",
+            "Show the sentence boundaries a project's segmentation rules would produce for a              text, without changing anything. Use it to check an abbreviation exception before              it rewrites a file",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "text": p_str("The text to segment"),
+                }),
+                &["text"],
+            ),
+        ),
+        Tool::new(
             "qa_check",
             "Run QA checks on a segment or on a whole project",
             schema(
@@ -1229,6 +1240,7 @@ impl HousecatMcp {
             "project_glossary_link" => self.project_glossary_link(params).await,
             "project_glossary_unlink" => self.project_glossary_unlink(params).await,
             "project_glossary_reprioritise" => self.project_glossary_reprioritise(params).await,
+            "segmentation_preview" => self.segmentation_preview(params).await,
             "qa_check" => self.qa_check(params).await,
             "character_list" => self.character_list(params).await,
             "character_get" => self.character_get(params).await,
@@ -1934,6 +1946,25 @@ impl HousecatMcp {
 
     // -- QA ----------------------------------------------------------------
 
+    /// The preview API, reachable by an agent. Reads the project row and
+    /// nothing else; writes nothing at all.
+    async fn segmentation_preview(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::segmentation::preview_for_project;
+
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let text = req_str(params, "text")?;
+        let db = Arc::clone(&self.rt.db);
+        let result =
+            tokio::task::spawn_blocking(move || preview_for_project(&db, project_id, &text))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+        Self::ok(result)
+    }
+
     async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::services::qa;
 
@@ -2188,7 +2219,7 @@ impl HousecatMcp {
         use crate::cli::file::{parsed_to_segments, resolve_imported_speakers};
         use housecat_core::db::{ProjectRepository, SegmentRepository};
         use housecat_core::models::{FileStats, ProjectFile};
-        use housecat_core::parser::{detect_format, parse_file_by_format};
+        use housecat_core::parser::detect_format;
 
         let project_id = self.project_id(params, &["project_id"]).await?;
         let path = PathBuf::from(req_str(params, "file_path")?);
@@ -2200,8 +2231,6 @@ impl HousecatMcp {
                 .map_err(internal)?;
             return Self::json_response(serde_json::to_value(receipt).map_err(internal)?);
         }
-        let parsed = parse_file_by_format(&path, format).map_err(parser_error)?;
-
         let filename = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -2213,6 +2242,17 @@ impl HousecatMcp {
             .get_project(&project_id)
             .map_err(internal)?
             .ok_or_else(|| invalid("Project not found"))?;
+
+        // The project is loaded first because the segmentation rules live on
+        // it. Same core entry as the desktop shell and the CLI; with the
+        // default (disabled) settings this is exactly `parse_file_by_format`.
+        let parsed = housecat_core::services::segmentation::parse_and_segment(
+            &path,
+            format,
+            &project.settings.segmentation,
+            project.source_lang.as_str(),
+        )
+        .map_err(internal)?;
 
         // Store the path relative to the project when the file lives inside
         // it, so the project stays relocatable.
@@ -2901,6 +2941,8 @@ mod tests {
         "glossary_entries",
         "glossary_match",
         "qa_check",
+        // L09-02: the segmentation engine, reachable at last.
+        "segmentation_preview",
         "character_list",
         "character_get",
         "prompt_list",
@@ -2959,11 +3001,12 @@ mod tests {
     /// `tm_import_bilingual`: 51; L04-06 added the four project-TM link
     /// operations: 55; L05-04 added the four project-glossary link
     /// operations: 59; L02-11 added `file_reimport`: 60; L08-04 added
-    /// `segment_variants` and `segment_variant_edit`: 62.
+    /// `segment_variants` and `segment_variant_edit`: 62; L09-02 added
+    /// `segmentation_preview`: 63.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 62);
-        assert_eq!(EXPECTED.len(), 62);
+        assert_eq!(tools().len(), 63);
+        assert_eq!(EXPECTED.len(), 63);
     }
 
     #[test]

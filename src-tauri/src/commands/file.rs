@@ -87,9 +87,6 @@ pub(crate) fn import_file_inner(
         return Ok(result);
     }
 
-    // Parse file
-    let parsed = parse_file_by_format(&path, format)?;
-
     // Create project file entry
     let filename = path
         .file_name()
@@ -103,6 +100,19 @@ pub(crate) fn import_file_inner(
         .get_project(&project_uuid)
         .map_err(|e| e.to_string())?
         .ok_or("Project not found")?;
+
+    // Parse file, then apply the project's segmentation rules. The project is
+    // loaded first because those rules live on it: this is the one import
+    // entry that reaches the segmentation engine, and it is the same call the
+    // CLI and the MCP server make. With the default (disabled) settings it is
+    // exactly `parse_file_by_format`.
+    let parsed = housecat_core::services::segmentation::parse_and_segment(
+        &path,
+        format,
+        &project.settings.segmentation,
+        project.source_lang.as_str(),
+    )
+    .map_err(|e| format!("{}: {e}", e.code()))?;
 
     // Files live inside the project directory so exports, checkpoints and git
     // never touch the assets the translator imported from.
@@ -615,6 +625,92 @@ pub async fn export_tmx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project set up for the two segmentation tests below: the imported
+    /// file lives inside the project directory, so `import_file_inner` stores
+    /// it by relative path instead of copying it.
+    fn segmentation_project(
+        dir: &std::path::Path,
+        settings: housecat_core::models::SegmentationSettings,
+    ) -> (crate::db::Database, Uuid) {
+        // A file-backed database, not `in_memory()`: the in-memory pool is
+        // capped at one connection, and `import_file_inner` legitimately holds
+        // more than one at a time.
+        let db = crate::db::Database::new(dir.join("segmentation.db")).unwrap();
+        let mut project = crate::models::Project::new(
+            "segmentation".into(),
+            crate::models::LanguageCode::new_unchecked("en"),
+            crate::models::LanguageCode::new_unchecked("ja"),
+            dir.to_path_buf(),
+        );
+        project.settings.segmentation = settings;
+        ProjectRepository::new(&db).create_project(&project).unwrap();
+        (db, project.id)
+    }
+
+    const SEGMENTATION_SCRIPT: &str = "Dr. Acme arrived.  He left.\nOne. Two.\n";
+
+    /// Import has never segmented anything. A project that sets nothing must
+    /// keep producing the parser's units — one per line for `Txt`.
+    #[test]
+    fn import_does_not_segment_a_project_that_asked_for_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.txt");
+        std::fs::write(&path, SEGMENTATION_SCRIPT).unwrap();
+        let (db, project_id) =
+            segmentation_project(dir.path(), Default::default());
+
+        let result = import_file_inner(&db, &project_id.to_string(), path.to_str().unwrap())
+            .expect("import");
+        let file_id = Uuid::parse_str(&result.file_id).unwrap();
+        let sources: Vec<String> = SegmentRepository::new(&db)
+            .list_segments_by_file(&file_id)
+            .unwrap()
+            .into_iter()
+            .map(|segment| segment.source)
+            .collect();
+        assert_eq!(sources, ["Dr. Acme arrived.  He left.", "One. Two."]);
+    }
+
+    /// The engine, reached from the desktop import path at last — and the
+    /// conservation property asserted end to end rather than only inside the
+    /// engine: every non-whitespace scalar of the file survives into the
+    /// stored segments, in order.
+    #[test]
+    fn import_segments_an_enabled_project_and_conserves_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.txt");
+        std::fs::write(&path, SEGMENTATION_SCRIPT).unwrap();
+        let (db, project_id) = segmentation_project(
+            dir.path(),
+            housecat_core::models::SegmentationSettings {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        let result = import_file_inner(&db, &project_id.to_string(), path.to_str().unwrap())
+            .expect("import");
+        let file_id = Uuid::parse_str(&result.file_id).unwrap();
+        let sources: Vec<String> = SegmentRepository::new(&db)
+            .list_segments_by_file(&file_id)
+            .unwrap()
+            .into_iter()
+            .map(|segment| segment.source)
+            .collect();
+        // `Dr.` is a built-in abbreviation and is not a boundary.
+        assert_eq!(sources, ["Dr. Acme arrived.", "He left.", "One.", "Two."]);
+        assert_eq!(result.segment_count, 4);
+
+        let material = |text: &str| -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        };
+        assert_eq!(
+            material(&sources.concat()),
+            material(SEGMENTATION_SCRIPT),
+            "segmentation dropped source text on the way into the database"
+        );
+    }
 
     #[test]
     fn import_command_preserves_lua_unsupported_shape_message() {

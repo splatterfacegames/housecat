@@ -103,6 +103,105 @@ pub struct ProjectSettings {
     /// exactly what it was before the voice model existed.
     #[serde(default)]
     pub voice: super::character::VoiceSettings,
+    /// Segmentation rules. Inert by default: while `segmentation.enabled` is
+    /// false no import calls the sentence segmenter and every format keeps the
+    /// units its parser produced, which is exactly what happened before this
+    /// setting existed.
+    #[serde(default)]
+    pub segmentation: SegmentationSettings,
+}
+
+/// A project's own segmentation rules.
+///
+/// This is the persisted subset of
+/// [`crate::core::segmentation::SegmentationConfig`]: a project carries its
+/// language, its sentence-vs-paragraph mode and — the reason the setting
+/// exists — **its own abbreviation exceptions**, which were previously
+/// unreachable because `default_abbreviations()` is a hard-coded list with no
+/// model, setting or adapter able to touch it.
+///
+/// It lives in `ProjectSettings`, which is JSON in `projects.settings`, so it
+/// needs no DDL and a project written by an older build decodes with every
+/// field defaulted.
+///
+/// [`crate::services::segmentation::config_for`] is the single place that
+/// turns these settings into an engine config; do not rebuild one by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentationSettings {
+    /// Run the sentence segmenter at import, for the formats
+    /// [`crate::parser::segmentation_policy`] declares eligible.
+    ///
+    /// **Off by default, and that is load-bearing.** Import has never
+    /// segmented anything, so a project that sets nothing must keep producing
+    /// the parser's units byte for byte. Turning this on changes how many
+    /// units an eligible file yields — see the reconciliation note on
+    /// [`crate::services::segmentation::parse_and_segment`].
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// BCP-47 language whose rules apply. `None` means the project's own
+    /// source language, which is what a translator means by "my source".
+    #[serde(default)]
+    pub language: Option<String>,
+
+    /// Break at sentence boundaries. `false` yields one unit per paragraph.
+    #[serde(default = "segmentation_true")]
+    pub segment_at_sentences: bool,
+
+    /// Abbreviations this project adds to the built-in list. `Acme.` in a
+    /// game script, `Abb.` in a German contract: the exception that was
+    /// unreachable before.
+    #[serde(default)]
+    pub extra_abbreviations: Vec<String>,
+
+    /// Built-in abbreviations this project removes, matched case-sensitively
+    /// against [`crate::core::segmentation::default_abbreviations`]. A name
+    /// that is not in the built-in list is simply not there to remove.
+    #[serde(default)]
+    pub removed_abbreviations: Vec<String>,
+
+    /// Replace the built-in abbreviation list outright rather than amending
+    /// it. A client whose SRX-equivalent list is authoritative wants this;
+    /// most projects do not.
+    #[serde(default)]
+    pub replace_default_abbreviations: bool,
+
+    /// Advisory minimum unit size. The engine never drops source text to meet
+    /// it; see [`crate::core::segmentation::SegmentationConfig`].
+    #[serde(default = "segmentation_min_length")]
+    pub min_segment_length: usize,
+
+    /// Advisory maximum unit size, on the same terms.
+    #[serde(default = "segmentation_max_length")]
+    pub max_segment_length: usize,
+}
+
+fn segmentation_true() -> bool {
+    true
+}
+/// Mirrors `SegmentationConfig::default().min_segment_length`; the equality is
+/// asserted by `default_settings_reproduce_engine_defaults`.
+fn segmentation_min_length() -> usize {
+    1
+}
+/// Mirrors `SegmentationConfig::default().max_segment_length`.
+fn segmentation_max_length() -> usize {
+    10000
+}
+
+impl Default for SegmentationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            language: None,
+            segment_at_sentences: segmentation_true(),
+            extra_abbreviations: Vec::new(),
+            removed_abbreviations: Vec::new(),
+            replace_default_abbreviations: false,
+            min_segment_length: segmentation_min_length(),
+            max_segment_length: segmentation_max_length(),
+        }
+    }
 }
 
 /// TM penalty settings - penalties are subtracted from match percentage
@@ -148,6 +247,7 @@ impl Default for ProjectSettings {
             custom_fields: Vec::new(),
             tm_penalties: TmPenaltySettings::default(),
             voice: Default::default(),
+            segmentation: Default::default(),
         }
     }
 }
@@ -461,7 +561,30 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
-    use super::ProjectSettings;
+    use super::{ProjectSettings, SegmentationSettings};
+
+    #[test]
+    fn a_project_written_before_segmentation_existed_decodes_inert() {
+        let mut legacy = serde_json::to_value(ProjectSettings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("segmentation");
+        let decoded: ProjectSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.segmentation, SegmentationSettings::default());
+        assert!(!decoded.segmentation.enabled);
+    }
+
+    #[test]
+    fn segmentation_settings_accept_a_partial_object() {
+        let decoded: SegmentationSettings =
+            serde_json::from_value(serde_json::json!({ "extra_abbreviations": ["Acme"] })).unwrap();
+        assert_eq!(decoded.extra_abbreviations, vec!["Acme".to_string()]);
+        assert_eq!(
+            SegmentationSettings {
+                extra_abbreviations: Vec::new(),
+                ..decoded
+            },
+            SegmentationSettings::default()
+        );
+    }
 
     #[test]
     fn project_settings_round_trip_uses_match_threshold() {
