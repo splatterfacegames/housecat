@@ -286,3 +286,32 @@ jobs:
       # The Slint shell is its own cargo workspace (docs/slint-port.md), so
       # `cargo test --workspace` at the root does not reach it.
       - run: cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked
+      # The journey scenarios drive the real window. The runner has no GPU or
+      # desktop session, so they run on a virtual display with the software
+      # renderer. Say what is missing rather than fail in the middle.
+      - name: Check the runner can show a window
+        shell: bash
+        run: |
+          missing=0
+          for tool in xvfb-run pkg-config; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on the runner (packages: xvfb, pkg-config)"; missing=1; }
+          done
+          if command -v pkg-config >/dev/null; then
+            for lib in fontconfig xkbcommon; do
+              pkg-config --exists "$lib" || { echo "::error::the $lib development files are not installed on the runner (packages: libfontconfig1-dev, libxkbcommon-dev)"; missing=1; }
+            done
+          fi
+          exit $missing
+      - run: cargo build --manifest-path crates/housecat-slint/Cargo.toml --locked
+      - name: User journeys on the real window (housecat-slint --selftest)
+        shell: bash
+        env:
+          SLINT_BACKEND: winit-skia-software
+        run: |
+          out="$RUNNER_TEMP/housecat-selftest"
+          rm -rf "$out"
+          status=0
+          xvfb-run -a -s "-screen 0 1400x900x24" "${CARGO_TARGET_DIR:-crates/housecat-slint/target}/debug/housecat-slint" --selftest "$out" || status=$?
+          echo "----- report -----"
+          cat "$out/report.txt" || true
+          exit $status

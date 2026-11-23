@@ -223,8 +223,49 @@ and re-pinning to jethaForge `085e26f`, with a headless binary built from the
 same `master` and the harness at `085e26f`: **11 window checks and 7 database
 checks passed, 0 failed**, on the first run.
 
-This is the selftest pattern for later slices: a scenario script per slice,
-window state through UI Automation, stored state from the database.
+That script stays as the real-key check of the editor on Windows. The journey
+scenarios are the self-test below.
+
+## Journey self-test (`housecat-slint --selftest`)
+
+`housecat-slint --selftest <empty dir> [journey ids]` runs the user-journey
+scenarios against the real window and exits 0 only if every journey asked for
+passed. The shape is Byron's `byron-studio --selftest`, so one report format
+serves both apps:
+
+- Steps are in `crates/housecat-slint/src/selftest.rs`. Each belongs to one
+  journey from the journey list and is a function over the app; they run one
+  per timer tick so the window renders between them.
+- Keys are injected into the process's own window (`dispatch_event`), so a
+  run needs no harness lock and types into nothing else. It therefore says
+  nothing about the real IME or a screen reader; those remain the harness
+  checks below, on Windows.
+- Everything is under `<dir>`: the database, the project folder, `report.txt`
+  (one line per step, one per journey, then "N of M journeys passed") and a
+  screenshot per step. A folder that is not empty, or one inside the real
+  application's data folders, is refused with exit code 2 before anything is
+  created.
+- A journey is listed only when the window can take it from start to finish.
+  Where the window cannot do a thing yet (create a project, import a file) the
+  scenario seeds it through the core service and the step's line says
+  "seeded".
+
+Journeys in it now: **H-08** (translate a line and confirm it: arrow keys and
+Enter, typing, the autosaved draft at revision 1, Ctrl+Enter, the reviewed
+line at revision 2 with two ledger operations by `desktop:local`, and a line
+changed by another writer not being overwritten) and **H-31** (the status bar
+counts equal the database's, before and after a confirm). Each later slice
+adds its journey here.
+
+On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
+(it waits for the UI harness lock to be free, because the window takes the
+foreground). In CI the `slint` job runs it under `xvfb-run` with
+`SLINT_BACKEND=winit-skia-software`.
+
+Run on 2026-11-24, Windows 11, debug build: 10 steps, 2 of 2 journeys passed;
+`h-31` alone: 1 of 1; the three refusals (non-empty folder, unknown journey,
+a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
+has not run on the Linux runner yet.
 
 ## IME check (automated)
 
