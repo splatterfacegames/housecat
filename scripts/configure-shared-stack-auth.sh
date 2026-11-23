@@ -27,5 +27,5 @@ echo "::add-mask::$authorization"
 for repository in https://github.com/jethac/tools-frontend-stack https://github.com/jethac/tools-frontend-stack.git; do
   git config --global --replace-all "http.$repository.extraheader" "AUTHORIZATION: basic $authorization"
 done
-git config --global url.https://github.com/jethac/tools-frontend-stack.git.insteadOf \
+git config --global --replace-all url.https://github.com/jethac/tools-frontend-stack.git.insteadOf \
   ssh://git@github.com/jethac/tools-frontend-stack.git
