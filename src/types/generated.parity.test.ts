@@ -129,7 +129,7 @@ const expectedRecordKeys: Record<string, string[]> = {
   Segment: [
     'created_at', 'file_id', 'id', 'locked', 'match_info', 'metadata', 'modified_at', 'modified_by',
     'notes', 'phase_id', 'phase_source', 'project_id', 'revision', 'segment_number', 'source',
-    'speaker_id', 'speaker_raw', 'speaker_source', 'staged', 'status', 'target',
+    'speaker_id', 'speaker_raw', 'speaker_source', 'staged', 'status', 'target', 'target_present',
   ],
   SegmentMetadata: [
     'context_group', 'max_length', 'original_id', 'properties', 'resname', 'size_unit',
