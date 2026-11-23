@@ -6,6 +6,7 @@
 
 pub mod character;
 pub mod edit;
+pub mod file_io;
 pub mod glossary_io;
 pub mod git_diff;
 pub mod pretranslate;

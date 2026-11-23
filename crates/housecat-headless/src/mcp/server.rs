@@ -1478,85 +1478,36 @@ impl HousecatMcp {
     // -- files -------------------------------------------------------------
 
     async fn file_import(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use crate::cli::file::{parsed_to_segments, resolve_imported_speakers};
-        use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::models::{FileStats, ProjectFile};
-        use housecat_core::parser::{detect_format, parse_file_by_format};
+        use housecat_core::services::file_io::{self, FileIoError, OutsidePlacement};
 
         let project_id = self.project_id(params, &["project_id"]).await?;
         let path = PathBuf::from(req_str(params, "file_path")?);
-        let format = detect_format(&path);
-        let parsed = parse_file_by_format(&path, format).map_err(parser_error)?;
 
-        let filename = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown")
-            .to_string();
-
-        let project_repo = ProjectRepository::new(&self.rt.db);
-        let project = project_repo
-            .get_project(&project_id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("Project not found"))?;
-
-        // Store the path relative to the project when the file lives inside
-        // it, so the project stays relocatable.
-        let project_path = PathBuf::from(&project.path);
-        let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let canonical_project = project_path
-            .canonicalize()
-            .unwrap_or_else(|_| project_path.clone());
-        let relative_path = canonical_file
-            .strip_prefix(&canonical_project)
-            .map(|rel| rel.to_path_buf())
-            .unwrap_or(canonical_file);
-
-        let now = chrono::Utc::now();
-        let project_file = ProjectFile {
-            id: Uuid::new_v4(),
+        // The same service the desktop app and the CLI call, so a file
+        // imported by an agent carries the speaker tags and write-back
+        // properties a file imported by a human does. Like the CLI, an
+        // agent's import leaves a file outside the project where it is.
+        let imported = file_io::import_file(
+            &self.rt.db,
             project_id,
-            filename: filename.clone(),
-            format,
-            relative_path,
-            imported_at: now,
-            modified_at: now,
-            stats: FileStats {
-                total_segments: parsed.segments.len() as u32,
-                translated_segments: parsed
-                    .segments
-                    .iter()
-                    .filter(|s| !s.target.is_empty())
-                    .count() as u32,
-                total_words: 0,
-                translated_words: 0,
-            },
-            // The parser's file-level metadata, kept so export can rebuild the
-            // original document. VTT refuses to export without its template.
-            metadata: parsed.metadata.properties.clone(),
-        };
-        project_repo.add_file(&project_file).map_err(internal)?;
-
-        // The same projection the CLI and desktop imports use, so a file
-        // imported by an agent carries the speaker tags and the per-segment
-        // write-back properties a file imported by a human does.
-        let segments = parsed_to_segments(&parsed, project_file.id, project_id);
-
-        SegmentRepository::new(&self.rt.db)
-            .bulk_insert_segments(&segments)
-            .map_err(internal)?;
-
-        // Without this an agent's import leaves every tag unattributed, and
-        // `voice_unattributed_speakers` — the tool built for exactly this
-        // moment — has nothing to report back. Warnings go to stderr; stdout
-        // is the transport.
-        resolve_imported_speakers(&self.rt.db, &project_id, &segments);
+            &path,
+            OutsidePlacement::ReferenceInPlace,
+        )
+        .map_err(|error| match error {
+            FileIoError::Parser(error) => parser_error(error),
+            FileIoError::ProjectNotFound => invalid("Project not found"),
+            other => internal(other),
+        })?;
+        // Warnings go to stderr; stdout is the transport.
+        if let Some(warning) = &imported.speaker_resolution_warning {
+            eprintln!("Warning: speaker alias resolution failed after import: {warning}");
+        }
 
         Self::json_response(json!({
-            "file_id": project_file.id.to_string(),
-            "filename": filename,
-            "segment_count": segments.len(),
-            "source_lang": parsed.source_lang,
+            "file_id": imported.file.id.to_string(),
+            "filename": imported.file.filename,
+            "segment_count": imported.segments.len(),
+            "source_lang": imported.source_lang,
         }))
     }
 

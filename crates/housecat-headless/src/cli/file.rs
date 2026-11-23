@@ -5,7 +5,7 @@ use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
 use housecat_core::models::Segment;
 use housecat_core::parser::{
-    BilingualParser, detect_format, parse_file_by_format,
+    BilingualParser,
     XliffParser, SdlXliffParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser, HtmlParser, CsvParser, ParsedFile,
@@ -73,6 +73,7 @@ enum FileCommand {
 /// an agent importing a VTT must reach the same database state a human does,
 /// or the attribution work queue comes back empty for the one caller that
 /// cannot look at the file itself.
+#[cfg(test)]
 pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> Vec<Segment> {
     parsed
         .segments
@@ -82,96 +83,30 @@ pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id:
         .collect()
 }
 
-/// Resolve the raw speaker tags an import just wrote, through the alias table.
-///
-/// **Skipped entirely when nothing carried a tag**, so a file with no speaker
-/// information imports exactly as it did before speaker capture existed: not one
-/// extra query is issued.
-///
-/// A tag no alias matches is left unresolved and surfaces in the unattributed
-/// work queue. **Characters are never auto-created from tags** — that is
-/// [`voice::resolve_speakers`]'s guarantee, and this call site adds nothing to
-/// it. Failure is reported but not fatal: the raw tags are already durable, and
-/// re-running resolution later fixes everything a failed pass missed.
-///
-/// Shared with the MCP shell. The warning goes to stderr, which is the only
-/// stream it may use there: stdout is the JSON-RPC transport.
-pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segments: &[Segment]) {
-    if !segments.iter().any(|s| s.speaker_raw.is_some()) {
-        return;
-    }
-
-    if let Err(e) = voice::resolve_speakers(db, project_id) {
-        eprintln!("Warning: speaker alias resolution failed after import: {}", e);
-    }
-}
-
 impl FileArgs {
     pub async fn run(&self, rt: &Runtime) -> anyhow::Result<()> {
         match &self.cmd {
             FileCommand::Import { project_id, file_path } => {
                 let project_uuid = Uuid::parse_str(project_id)?;
                 let path = PathBuf::from(file_path);
-                let format = detect_format(&path);
-                let parsed = parse_file_by_format(&path, format).map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                let filename = path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-
-                let project_repo = ProjectRepository::new(&rt.db);
-                let project = project_repo.get_project(&project_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?
-                    .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
-
-                let project_path = PathBuf::from(&project.path);
-                let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
-                let canonical_project = project_path.canonicalize().unwrap_or_else(|_| project_path.clone());
-
-                let stored_path = if let Ok(rel) = canonical_file.strip_prefix(&canonical_project) {
-                    rel.to_path_buf()
-                } else {
-                    canonical_file
-                };
-
-                use housecat_core::models::{ProjectFile, FileStats};
-                let project_file = ProjectFile {
-                    id: Uuid::new_v4(),
-                    project_id: project_uuid,
-                    filename: filename.clone(),
-                    format,
-                    relative_path: stored_path,
-                    imported_at: chrono::Utc::now(),
-                    modified_at: chrono::Utc::now(),
-                    stats: FileStats {
-                        total_segments: parsed.segments.len() as u32,
-                        translated_segments: parsed.segments.iter().filter(|s| !s.target.is_empty()).count() as u32,
-                        total_words: 0,
-                        translated_words: 0,
-                    },
-                    // The parser's file-level metadata, kept so export can
-                    // rebuild the original document. VTT refuses to export
-                    // without its template.
-                    metadata: parsed.metadata.properties.clone(),
-                };
-
-                project_repo.add_file(&project_file)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                let segments = parsed_to_segments(&parsed, project_file.id, project_uuid);
-
-                let segment_repo = SegmentRepository::new(&rt.db);
-                segment_repo.bulk_insert_segments(&segments)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                resolve_imported_speakers(&rt.db, &project_uuid, &segments);
+                // The same service the desktop app and the MCP tool call.
+                // The CLI leaves a file outside the project where it is.
+                let imported = housecat_core::services::file_io::import_file(
+                    &rt.db,
+                    project_uuid,
+                    &path,
+                    housecat_core::services::file_io::OutsidePlacement::ReferenceInPlace,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                if let Some(warning) = &imported.speaker_resolution_warning {
+                    eprintln!("Warning: speaker alias resolution failed after import: {warning}");
+                }
 
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "file_id": project_file.id.to_string(),
-                    "filename": filename,
-                    "segment_count": segments.len(),
-                    "source_lang": parsed.source_lang,
+                    "file_id": imported.file.id.to_string(),
+                    "filename": imported.file.filename,
+                    "segment_count": imported.segments.len(),
+                    "source_lang": imported.source_lang,
                 }))?);
             }
             FileCommand::Export { file_id, output_path, format } => {

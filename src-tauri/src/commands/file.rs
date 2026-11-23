@@ -6,8 +6,7 @@ use tauri::{Emitter, State, Window};
 use uuid::Uuid;
 
 use crate::db::{ProjectRepository, SegmentRepository};
-use crate::git::GitRepo;
-use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
+use crate::models::{FileFormat, ProjectFile, Segment};
 use crate::parser::{
     detect_format, AndroidXmlParser, BilingualParser, CsvParser, JsonI18nParser, LuaTableParser,
     MarkdownParser, ParsedFile, PoParser, PropertiesParser, ResxParser, SdlXliffParser, SrtParser,
@@ -38,119 +37,27 @@ pub async fn import_file(
     let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
 
-    // Detect format
-    let format = detect_format(&path);
-
-    // Parse file
-    let parsed = parse_file_by_format(&path, format)?;
-
-    // Create project file entry
-    let filename = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("unknown")
-        .to_string();
-
-    // Get project to determine relative path
-    let project_repo = ProjectRepository::new(&state.db);
-    let project = project_repo
-        .get_project(&project_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("Project not found")?;
-
-    // Files live inside the project directory so exports, checkpoints and git
+    // One implementation for desktop, CLI and MCP. The desktop app copies a
+    // file from outside the project into it, so exports, checkpoints and git
     // never touch the assets the translator imported from.
-    let project_path = PathBuf::from(&project.path);
-    let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
-    let canonical_project = project_path
-        .canonicalize()
-        .unwrap_or_else(|_| project_path.clone());
+    let imported = housecat_core::services::file_io::import_file(
+        &state.db,
+        project_uuid,
+        &path,
+        housecat_core::services::file_io::OutsidePlacement::CopyIntoProject,
+    )
+    .map_err(|e| e.to_string())?;
 
-    let stored_path = match canonical_file.strip_prefix(&canonical_project) {
-        Ok(rel) => rel.to_path_buf(),
-        Err(_) => {
-            std::fs::create_dir_all(&project_path)
-                .map_err(|_| "Failed to create project directory".to_string())?;
-            let destination = project_path.join(&filename);
-            std::fs::copy(&canonical_file, &destination)
-                .map_err(|_| "Failed to copy imported file into project".to_string())?;
-            PathBuf::from(&filename)
-        }
-    };
-
-    let project_file = ProjectFile {
-        id: Uuid::new_v4(),
-        project_id: project_uuid,
-        filename: filename.clone(),
-        format,
-        relative_path: stored_path,
-        imported_at: chrono::Utc::now(),
-        modified_at: chrono::Utc::now(),
-        stats: FileStats {
-            total_segments: parsed.segments.len() as u32,
-            translated_segments: parsed
-                .segments
-                .iter()
-                .filter(|s| !s.target.is_empty())
-                .count() as u32,
-            total_words: 0, // Calculate later
-            translated_words: 0,
-        },
-        metadata: parsed.metadata.properties.clone(),
-    };
-
-    // Save project file, replacing any earlier import of the same path
-    let project_repo = ProjectRepository::new(&state.db);
-    let segment_repo = SegmentRepository::new(&state.db);
-    for existing in project_repo
-        .list_files(&project_uuid)
-        .map_err(|e| e.to_string())?
-        .iter()
-        .filter(|f| f.relative_path == project_file.relative_path)
-    {
-        segment_repo
-            .delete_segments_by_file(&existing.id)
-            .map_err(|e| e.to_string())?;
-        project_repo
-            .delete_file(&existing.id)
-            .map_err(|e| e.to_string())?;
-    }
-    project_repo
-        .add_file(&project_file)
-        .map_err(|e| e.to_string())?;
-
-    // Create segments
-    let segments: Vec<Segment> = parsed
-        .segments
-        .iter()
-        .enumerate()
-        .map(|(i, s)| parsed_segment_to_model(project_file.id, project_uuid, i as u32, s))
-        .collect();
-
-    // Save segments
-    segment_repo
-        .bulk_insert_segments(&segments)
-        .map_err(|e| e.to_string())?;
-
-    // Stage the file in git so it's no longer shown as untracked
-    // Get project to find its path
-    if let Some(project) = project_repo.get_project(&project_uuid).ok().flatten() {
-        if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
-            // Stage the project's copy of the imported file
-            let staged_path = PathBuf::from(&project.path).join(&project_file.relative_path);
-            if repo.stage_file(&staged_path).is_err() {
-                // Log but don't fail - staging is nice-to-have
-                log::warn!("file_stage_failed");
-            }
-        }
+    if let Some(warning) = &imported.speaker_resolution_warning {
+        log::warn!("speaker_resolution_failed_after_import: {warning}");
     }
 
     Ok(ImportResult {
-        file_id: project_file.id.to_string(),
-        filename,
-        segment_count: segments.len(),
-        source_lang: parsed.source_lang,
-        target_lang: parsed.target_lang,
+        file_id: imported.file.id.to_string(),
+        filename: imported.file.filename.clone(),
+        segment_count: imported.segments.len(),
+        source_lang: imported.source_lang,
+        target_lang: imported.target_lang,
     })
 }
 
@@ -562,6 +469,7 @@ pub async fn export_tmx(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::FileStats;
 
     #[test]
     fn import_command_preserves_lua_unsupported_shape_message() {
