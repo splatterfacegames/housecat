@@ -72,6 +72,48 @@ impl std::fmt::Display for EditProblem {
     }
 }
 
+/// One argument the action form asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormField {
+    pub name: &'static str,
+    pub label: String,
+    pub hint: &'static str,
+}
+
+/// A registry action's result as a person reads it: one line per top-level
+/// field, lists as a count, nested objects by their own scalar fields.
+pub fn describe_result(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    fn scalar(value: &Value) -> Option<String> {
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Bool(flag) => Some(if *flag { "yes".into() } else { "no".into() }),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }
+    }
+    let Value::Object(map) = value else {
+        return scalar(value).unwrap_or_else(|| value.to_string());
+    };
+    let mut lines = Vec::new();
+    for (key, value) in map {
+        let label = key.replace('_', " ");
+        match value {
+            Value::Null => {}
+            Value::Array(items) => lines.push(format!("{label}: {}", items.len())),
+            Value::Object(inner) => {
+                let parts: Vec<String> = inner
+                    .iter()
+                    .filter_map(|(key, value)| scalar(value).map(|text| format!("{} {text}", key.replace('_', " "))))
+                    .collect();
+                lines.push(format!("{label}: {}", parts.join(", ")));
+            }
+            other => lines.push(format!("{label}: {}", scalar(other).unwrap_or_default())),
+        }
+    }
+    lines.join("\n")
+}
+
 /// Counts for the status bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -155,44 +197,119 @@ impl Workspace {
         Ok(())
     }
 
-    /// The registry actions the command palette offers: those whose required
-    /// arguments are all things the window knows (the open project, the open
-    /// file). The list is fixed; whether one can run right now is decided
-    /// when it is invoked.
+    /// The registry actions the command palette offers: all of them. One
+    /// whose arguments the window knows (the open project, the open file)
+    /// runs at once; one that needs more (a path, a name) opens the action
+    /// form, which asks for exactly those.
     pub fn palette_actions() -> Vec<&'static housecat_core::services::actions::Spec> {
-        use housecat_core::services::actions::{palette, Context};
-        palette(&[Context::Project, Context::File])
+        housecat_core::services::actions::all().iter().map(|action| &action.spec).collect()
     }
 
-    /// Run a registry action with the open project and file as its
-    /// arguments, and say in one line what happened. The segments are read
-    /// again afterwards, since an action may have changed them.
-    pub fn run_action(&mut self, id: &str) -> Result<String, String> {
-        use housecat_core::services::actions::{self, Context};
+    /// What the action form must ask for: every argument of `id` the window
+    /// cannot fill in from what is open. Empty when the action can run as is.
+    pub fn form_fields(id: &str) -> Vec<FormField> {
+        let Some(action) = housecat_core::services::actions::find(id) else {
+            return Vec::new();
+        };
+        action
+            .spec
+            .params
+            .iter()
+            .filter(|param| param.context.is_none())
+            .map(|param| FormField {
+                name: param.name,
+                label: if param.required {
+                    param.name.replace('_', " ")
+                } else {
+                    format!("{} (optional)", param.name.replace('_', " "))
+                },
+                hint: param.about,
+            })
+            .collect()
+    }
+
+    /// Run a registry action. The open project and file fill the arguments
+    /// that name them; `typed` holds what the action form collected, by
+    /// argument name (an empty value is an argument left out). The segments
+    /// and the file list are read again after a real run, since an action may
+    /// have changed them.
+    pub fn run_action_with(
+        &mut self,
+        id: &str,
+        typed: &[(String, String)],
+        dry_run: bool,
+    ) -> Result<serde_json::Value, String> {
+        use housecat_core::services::actions::{self, Context, ParamKind};
 
         let action = actions::find(id).ok_or_else(|| format!("There is no action named {id}."))?;
         let mut arguments = serde_json::Map::new();
-        for param in action.spec.params.iter().filter(|param| param.required) {
-            let value = match param.context {
-                Some(Context::Project) => self
-                    .current_project()
-                    .map(|project| project.id)
-                    .ok_or("Open a project first.")?,
-                Some(Context::File) => self
-                    .current_file()
-                    .map(|file| file.id)
-                    .ok_or("Open a file first.")?,
-                _ => return Err(format!("{} needs more than the window can supply.", action.spec.title)),
+        for param in action.spec.params {
+            let context = match param.context {
+                Some(Context::Project) => Some(
+                    self.current_project().map(|project| project.id).ok_or("Open a project first.")?,
+                ),
+                Some(Context::File) => {
+                    Some(self.current_file().map(|file| file.id).ok_or("Open a file first.")?)
+                }
+                Some(_) => return Err(format!("{} needs more than the window can supply.", action.spec.title)),
+                None => None,
             };
-            arguments.insert(param.name.to_string(), serde_json::Value::String(value.to_string()));
+            if let Some(id) = context {
+                arguments.insert(param.name.to_string(), serde_json::Value::String(id.to_string()));
+                continue;
+            }
+            let Some(text) = typed
+                .iter()
+                .find(|(name, _)| name == param.name)
+                .map(|(_, value)| value.trim())
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let value = match param.kind {
+                ParamKind::UuidList => serde_json::Value::Array(
+                    text.split([',', ' ', '\n'])
+                        .filter(|item| !item.is_empty())
+                        .map(|item| serde_json::Value::String(item.to_string()))
+                        .collect(),
+                ),
+                // Text, paths and ids go as typed; the registry checks them
+                // and says what is wrong.
+                _ => serde_json::Value::String(text.to_string()),
+            };
+            arguments.insert(param.name.to_string(), value);
+        }
+        if dry_run {
+            arguments.insert("dry_run".to_string(), serde_json::Value::Bool(true));
         }
         let result = actions::run(&self.db, id, &arguments, "desktop:local")
             .map_err(|failure| format!("{} {}", failure.error, failure.next))?;
-        if let Some(index) = self.file {
-            self.open_file(index)?;
+        if !dry_run {
+            self.reload_open()?;
         }
+        Ok(result)
+    }
 
-        let title = action.spec.title;
+    /// Read the open project's files and the open file's segments again.
+    fn reload_open(&mut self) -> Result<(), String> {
+        let Some(project) = self.current_project().map(|project| project.id) else {
+            return Ok(());
+        };
+        let open_file = self.current_file().map(|file| file.id);
+        self.files = ProjectRepository::new(&self.db).list_files(&project).map_err(|error| error.to_string())?;
+        self.file = open_file.and_then(|id| self.files.iter().position(|file| file.id == id));
+        match self.file {
+            Some(index) => self.open_file(index)?,
+            None => self.segments.clear(),
+        }
+        Ok(())
+    }
+
+    /// Run a registry action with the open project and file as its
+    /// arguments, and say in one line what happened.
+    pub fn run_action(&mut self, id: &str) -> Result<String, String> {
+        let result = self.run_action_with(id, &[], false)?;
+        let title = housecat_core::services::actions::find(id).map_or(id, |action| action.spec.title);
         let count = |key: &str| result.get(key).and_then(serde_json::Value::as_array).map(Vec::len);
         Ok(if let Some(restored) = count("restored") {
             match restored {
@@ -525,7 +642,13 @@ mod tests {
     fn palette_actions_come_from_the_registry_and_run_on_the_open_file() {
         let ids: Vec<&str> = Workspace::palette_actions().iter().map(|spec| spec.id).collect();
         assert!(ids.contains(&"file_set_aside") && ids.contains(&"file_restore_removed"), "{ids:?}");
-        assert!(!ids.contains(&"kit_import"), "an action that needs a path is not a one-key command");
+        // Every registry action is offered; one that needs a path asks for
+        // it in the action form, and one the window can fill in asks nothing.
+        assert!(ids.contains(&"kit_import") && ids.contains(&"file_export"), "{ids:?}");
+        assert!(Workspace::form_fields("file_set_aside").is_empty());
+        let export: Vec<&str> = Workspace::form_fields("file_export").iter().map(|field| field.name).collect();
+        assert_eq!(export, ["output_path", "format"], "the open file is not asked for");
+        assert_eq!(Workspace::form_fields("file_export")[1].label, "format (optional)");
 
         let fixture = fixture(&["おはよう。"]);
         let mut closed = Workspace::new(fixture.db.clone()).unwrap();
@@ -542,6 +665,33 @@ mod tests {
         );
         assert_eq!(workspace.run_action("kit_list").unwrap(), "List imported Byron kits: 0.");
         assert_eq!(workspace.segments.len(), 1, "the grid's segments are still loaded");
+    }
+
+    #[test]
+    fn the_action_form_previews_then_runs_an_action_with_what_was_typed() {
+        let fixture = fixture(&["おはよう。"]);
+        let mut workspace = opened(&fixture);
+        let out = fixture._dir.path().join("out.txt");
+        let typed = vec![
+            ("output_path".to_string(), format!("  {}  ", out.display())),
+            ("format".to_string(), String::new()),
+        ];
+
+        let preview = workspace.run_action_with("file_export", &typed, true).unwrap();
+        assert_eq!(preview["dry_run"], true);
+        assert!(!out.exists(), "a preview wrote the file");
+
+        let done = workspace.run_action_with("file_export", &typed, false).unwrap();
+        assert_eq!(done["changed"], true);
+        assert!(out.is_file());
+        let said = describe_result(&done);
+        assert!(said.contains("segment count: 1") && said.contains("changed: yes"), "{said}");
+
+        // A refusal comes back as the registry's error and next step.
+        let refused = workspace
+            .run_action_with("file_export", &[("output_path".into(), String::new())], false)
+            .unwrap_err();
+        assert!(refused.contains("needs `output_path`") && refused.contains("Add `output_path`"), "{refused}");
     }
 
     #[test]

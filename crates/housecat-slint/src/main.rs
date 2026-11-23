@@ -145,6 +145,12 @@ struct App {
     /// row it belongs to.
     pending: RefCell<Option<(usize, String)>>,
     autosave: slint::Timer,
+    /// The registry action the action form is open on, and what has been
+    /// typed into each of its fields.
+    form: RefCell<Option<(&'static str, Vec<(String, String)>)>>,
+    /// Used only by the self-test: whether a step that waits has already
+    /// pressed its key, so a retry does not press it again.
+    selftest_flag: Cell<bool>,
 }
 
 impl App {
@@ -374,9 +380,81 @@ impl App {
         self.model.notify.reset();
     }
 
+    /// Open the action form on a registry action that needs arguments the
+    /// window cannot supply.
+    fn open_action_form(&self, id: &'static str) {
+        let Some(action) = housecat_core::services::actions::find(id) else {
+            return;
+        };
+        let fields = Workspace::form_fields(id);
+        *self.form.borrow_mut() =
+            Some((id, fields.iter().map(|field| (field.name.to_string(), String::new())).collect()));
+        self.window.set_action_form_title(action.spec.title.into());
+        self.window.set_action_form_about(action.spec.about.into());
+        self.window.set_action_form_writes(action.spec.writes);
+        self.window.set_action_form_result("".into());
+        self.window.set_action_form_failed(false);
+        self.window.set_action_form_fields(ModelRc::new(VecModel::from(
+            fields
+                .into_iter()
+                .map(|field| ActionField {
+                    name: field.name.into(),
+                    label: field.label.into(),
+                    hint: field.hint.into(),
+                    value: "".into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        self.window.set_action_form_open(true);
+    }
+
+    fn action_form_edited(&self, index: usize, text: String) {
+        if let Some((_, values)) = self.form.borrow_mut().as_mut() {
+            if let Some(value) = values.get_mut(index) {
+                value.1 = text;
+            }
+        }
+    }
+
+    /// Preview or run the action the form is open on, and show what it said
+    /// in the form. The form stays open: after a preview the next step is
+    /// Run, and after a run the result is there to read.
+    fn action_form_submitted(&self, dry_run: bool) {
+        let Some((id, values)) = self.form.borrow().clone() else {
+            return;
+        };
+        if !self.flush() {
+            return;
+        }
+        let result = self.workspace.borrow_mut().run_action_with(id, &values, dry_run);
+        match result {
+            Ok(value) => {
+                let heading = if dry_run { "Preview (nothing was written)" } else { "Done" };
+                self.window
+                    .set_action_form_result(format!("{heading}\n{}", workspace::describe_result(&value)).into());
+                self.window.set_action_form_failed(false);
+                if !dry_run {
+                    self.refresh_lists();
+                    self.model.notify.reset();
+                    self.show_row(self.window.get_current_row().max(0) as usize);
+                }
+            }
+            Err(message) => {
+                self.window.set_action_form_result(message.into());
+                self.window.set_action_form_failed(true);
+            }
+        }
+    }
+
     /// Run a registry action from the palette or the Actions menu, and show
-    /// what it did (or why it did not, and what to do next) as a toast.
-    fn run_registry_action(&self, id: &str) {
+    /// what it did (or why it did not, and what to do next) as a toast. An
+    /// action that needs more than the open project and file opens the
+    /// action form instead.
+    fn run_registry_action(&self, id: &'static str) {
+        if !Workspace::form_fields(id).is_empty() {
+            self.open_action_form(id);
+            return;
+        }
         if !self.flush() {
             return;
         }
@@ -597,6 +675,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dark: Cell::new(options.dark),
         pending: RefCell::new(None),
         autosave: slint::Timer::default(),
+        form: RefCell::new(None),
+        selftest_flag: Cell::new(false),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -621,6 +701,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_target_edited(move |text| {
         if let Some(app) = weak.upgrade() {
             app.typed(text.to_string());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_action_form_edited(move |index, text| {
+        if let Some(app) = weak.upgrade() {
+            app.action_form_edited(index.max(0) as usize, text.to_string());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_action_form_submitted(move |dry_run| {
+        if let Some(app) = weak.upgrade() {
+            app.action_form_submitted(dry_run);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_action_form_closed(move || {
+        if let Some(app) = weak.upgrade() {
+            *app.form.borrow_mut() = None;
         }
     });
     let weak = Rc::downgrade(&app);
@@ -682,7 +780,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let selftest_failed = Rc::new(Cell::new(false));
     if let Some(dir) = options.selftest.clone() {
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         selftest::run(app.clone(), dir, options.journeys.clone(), selftest_failed.clone());
     }
     slint::run_event_loop()?;

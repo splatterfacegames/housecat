@@ -5,7 +5,7 @@
 // ListView with one fixed row height over a lazy Rust model, and one
 // ProseEditor for the active segment's target.
 import { ListView } from "std-widgets.slint";
-import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus } from "@jethaforge";
+import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField } from "@jethaforge";
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus } from "@jethaforge";
 
@@ -18,9 +18,33 @@ export struct SegmentRow {
     locked: bool,
 }
 
+/// One argument of a registry action, as the action form asks for it.
+export struct ActionField {
+    name: string,
+    label: string,
+    hint: string,
+    value: string,
+}
+
 export struct ListEntry {
     title: string,
     detail: string,
+}
+
+/// A field of the action form. The first one takes the keyboard once the
+/// dialog is on screen: a popup's content cannot be focused while it is still
+/// being created, so this waits one timer tick.
+component FormField inherits TextField {
+    in property <bool> grab-focus;
+    private property <bool> grabbed;
+    Timer {
+        interval: 30ms;
+        running: root.grab-focus && !root.grabbed;
+        triggered => {
+            root.grabbed = true;
+            root.focus-input();
+        }
+    }
 }
 
 component PaneTitle inherits Rectangle {
@@ -100,6 +124,22 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> target-text <=> target.text;
     in property <bool> target-read-only;
     out property <bool> target-focused: target.has-focus;
+
+    // The action form: a dialog generated from a registry action's
+    // description, for the arguments the window cannot supply by itself (a
+    // path, a name). Everything in it comes from the registry.
+    in-out property <bool> action-form-open;
+    in property <string> action-form-title;
+    in property <string> action-form-about;
+    in property <[ActionField]> action-form-fields;
+    /// Whether the action writes, and so has a preview.
+    in property <bool> action-form-writes;
+    /// What the last preview or run said.
+    in property <string> action-form-result;
+    in property <bool> action-form-failed;
+    callback action-form-edited(index: int, text: string);
+    callback action-form-submitted(dry-run: bool);
+    callback action-form-closed();
 
     callback project-chosen(index: int);
     callback file-chosen(index: int);
@@ -256,6 +296,84 @@ export component AppWindow inherits WorkspaceShell {
                 key-pressed(event) => {
                     if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
                     reject
+                }
+            }
+        }
+    }
+
+    Modal {
+        open <=> root.action-form-open;
+        title: root.action-form-title;
+        size: ModalSize.xl;
+        close-on-overlay-click: false;
+        footer-actions: root.action-form-writes ? [
+            { id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false },
+            { id: "preview", label: "Preview", kind: DialogButtonKind.default, enabled: true, loading: false },
+            { id: "run", label: "Run", kind: DialogButtonKind.confirm, enabled: true, loading: false },
+        ] : [
+            { id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false },
+            { id: "run", label: "Run", kind: DialogButtonKind.confirm, enabled: true, loading: false },
+        ];
+        close-requested => {
+            root.action-form-open = false;
+            root.action-form-closed();
+        }
+        footer-action(id) => {
+            if (id == "run") {
+                root.action-form-submitted(false);
+            } else if (id == "preview") {
+                root.action-form-submitted(true);
+            } else {
+                root.action-form-open = false;
+                root.action-form-closed();
+            }
+        }
+        // The shell's Modal closes on Escape only while its own scope has
+        // the focus; once a field inside has it, Escape goes nowhere. This
+        // scope is an ancestor of the fields, so it sees the key first.
+        FocusScope {
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.action-form-open = false;
+                    root.action-form-closed();
+                    return accept;
+                }
+                reject
+            }
+            VerticalLayout {
+                spacing: 12px;
+                Paragraph {
+                    text: root.action-form-about;
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                for field[index] in root.action-form-fields: FormField {
+                    label: field.label;
+                    text: field.value;
+                    helper-text: field.hint;
+                    edited(text) => { root.action-form-edited(index, text); }
+                    // Enter in a field runs the action, as the Run button does.
+                    accepted(text) => {
+                        root.action-form-edited(index, text);
+                        root.action-form-submitted(false);
+                    }
+                    grab-focus: index == 0;
+                }
+                if root.action-form-result != "": Rectangle {
+                    accessible-role: text;
+                    accessible-label: (root.action-form-failed ? "Not done: " : "Result: ") + root.action-form-result;
+                    background: Theme.color.surface-raised;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: root.action-form-failed ? Theme.color.danger : Theme.color.border;
+                    VerticalLayout {
+                        padding: 10px;
+                        Paragraph {
+                            text: root.action-form-result;
+                            font-size: 12px;
+                            accessible-role: none;
+                        }
+                    }
                 }
             }
         }

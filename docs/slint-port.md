@@ -250,19 +250,41 @@ serves both apps:
   scenario seeds it through the core service and the step's line says
   "seeded".
 
+### The action form
+
+Every action in the registry is a palette command (Ctrl+K) and an entry in
+the Actions menu. One whose arguments the window knows (the open project, the
+open file) runs at once and reports in a toast. One that needs more opens the
+**action form**: a dialog generated from the registry's description of the
+action, with one field per argument the window cannot supply, the action's
+own description above them, **Preview** (the action's dry run) when it writes,
+and **Run**. The result, or the refusal with its next step, is shown in the
+form. Enter in a field runs; Escape closes. Nothing in the form is written
+per action, so an action added to the registry is usable from the window the
+moment it exists; a purpose-built screen can replace the form for an action
+later without changing what runs.
+
+This is how export (H-04), kit import, returns export, and creating a memory
+or a glossary are reachable from the window today.
+
 Journeys in it now: **H-08** (translate a line and confirm it: arrow keys and
 Enter, typing, the autosaved draft at revision 1, Ctrl+Enter, the reviewed
 line at revision 2 with two ledger operations by `desktop:local`, and a line
 changed by another writer not being overwritten) and **H-31** (the status bar
-counts equal the database's, before and after a confirm). Each later slice
-adds its journey here.
+counts equal the database's, before and after a confirm) and **H-04** (hand
+back files the engine still loads: translate one string of a nested JSON
+string table, find "Export this file" in the palette by typing, type the
+destination into the action form, preview writes nothing, Enter writes, and
+the delivered bytes are the source's with that one value replaced). Each
+later slice adds its journey here.
 
 On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
 (it waits for the UI harness lock to be free, because the window takes the
 foreground). In CI the `slint` job runs it under `xvfb-run` with
 `SLINT_BACKEND=winit-skia-software`.
 
-Run on 2026-11-24, Windows 11, debug build: 10 steps, 2 of 2 journeys passed;
+Run on 2026-11-24, Windows 11, debug build, with H-04 added: 18 steps, 3 of 3
+journeys passed. The first run, before H-04: 10 steps, 2 of 2 journeys passed;
 `h-31` alone: 1 of 1; the three refusals (non-empty folder, unknown journey,
 a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
 has not run on the Linux runner yet.
