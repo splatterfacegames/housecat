@@ -1,16 +1,19 @@
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 use uuid::Uuid;
-use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
+use housecat_core::services::tmx_io;
+
+// Import and export are `housecat_core::services::file_io` now; what is left
+// of the parser and voice imports is used by this module's tests only.
+#[cfg(test)]
 use housecat_core::models::Segment;
-use housecat_core::parser::{
-    BilingualParser, detect_format, parse_file_by_format,
-    XliffParser, SdlXliffParser, JsonI18nParser,
-    SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
-    PoParser, ResxParser, PropertiesParser, HtmlParser, CsvParser, ParsedFile,
-};
-use housecat_core::services::{tmx_io, voice};
+#[cfg(test)]
+use housecat_core::parser::{BilingualParser, ParsedFile};
+#[cfg(test)]
+use housecat_core::services::voice;
+#[cfg(test)]
+use housecat_core::Database;
 
 use super::Runtime;
 
@@ -73,6 +76,7 @@ enum FileCommand {
 /// an agent importing a VTT must reach the same database state a human does,
 /// or the attribution work queue comes back empty for the one caller that
 /// cannot look at the file itself.
+#[cfg(test)]
 pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> Vec<Segment> {
     parsed
         .segments
@@ -82,156 +86,43 @@ pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id:
         .collect()
 }
 
-/// Resolve the raw speaker tags an import just wrote, through the alias table.
-///
-/// **Skipped entirely when nothing carried a tag**, so a file with no speaker
-/// information imports exactly as it did before speaker capture existed: not one
-/// extra query is issued.
-///
-/// A tag no alias matches is left unresolved and surfaces in the unattributed
-/// work queue. **Characters are never auto-created from tags** — that is
-/// [`voice::resolve_speakers`]'s guarantee, and this call site adds nothing to
-/// it. Failure is reported but not fatal: the raw tags are already durable, and
-/// re-running resolution later fixes everything a failed pass missed.
-///
-/// Shared with the MCP shell. The warning goes to stderr, which is the only
-/// stream it may use there: stdout is the JSON-RPC transport.
-pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segments: &[Segment]) {
-    if !segments.iter().any(|s| s.speaker_raw.is_some()) {
-        return;
-    }
-
-    if let Err(e) = voice::resolve_speakers(db, project_id) {
-        eprintln!("Warning: speaker alias resolution failed after import: {}", e);
-    }
-}
-
 impl FileArgs {
     pub async fn run(&self, rt: &Runtime) -> anyhow::Result<()> {
         match &self.cmd {
             FileCommand::Import { project_id, file_path } => {
                 let project_uuid = Uuid::parse_str(project_id)?;
                 let path = PathBuf::from(file_path);
-                let format = detect_format(&path);
-                let parsed = parse_file_by_format(&path, format).map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                let filename = path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-
-                let project_repo = ProjectRepository::new(&rt.db);
-                let project = project_repo.get_project(&project_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?
-                    .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
-
-                let project_path = PathBuf::from(&project.path);
-                let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
-                let canonical_project = project_path.canonicalize().unwrap_or_else(|_| project_path.clone());
-
-                let stored_path = if let Ok(rel) = canonical_file.strip_prefix(&canonical_project) {
-                    rel.to_path_buf()
-                } else {
-                    canonical_file
-                };
-
-                use housecat_core::models::{ProjectFile, FileStats};
-                let project_file = ProjectFile {
-                    id: Uuid::new_v4(),
-                    project_id: project_uuid,
-                    filename: filename.clone(),
-                    format,
-                    relative_path: stored_path,
-                    imported_at: chrono::Utc::now(),
-                    modified_at: chrono::Utc::now(),
-                    stats: FileStats {
-                        total_segments: parsed.segments.len() as u32,
-                        translated_segments: parsed.segments.iter().filter(|s| !s.target.is_empty()).count() as u32,
-                        total_words: 0,
-                        translated_words: 0,
-                    },
-                    // The parser's file-level metadata, kept so export can
-                    // rebuild the original document. VTT refuses to export
-                    // without its template.
-                    metadata: parsed.metadata.properties.clone(),
-                };
-
-                project_repo.add_file(&project_file)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                let segments = parsed_to_segments(&parsed, project_file.id, project_uuid);
-
-                let segment_repo = SegmentRepository::new(&rt.db);
-                segment_repo.bulk_insert_segments(&segments)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                resolve_imported_speakers(&rt.db, &project_uuid, &segments);
+                // The same service the desktop app and the MCP tool call.
+                // The CLI leaves a file outside the project where it is.
+                let imported = housecat_core::services::file_io::import_file(
+                    &rt.db,
+                    project_uuid,
+                    &path,
+                    housecat_core::services::file_io::OutsidePlacement::ReferenceInPlace,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+                if let Some(warning) = &imported.speaker_resolution_warning {
+                    eprintln!("Warning: speaker alias resolution failed after import: {warning}");
+                }
 
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "file_id": project_file.id.to_string(),
-                    "filename": filename,
-                    "segment_count": segments.len(),
-                    "source_lang": parsed.source_lang,
+                    "file_id": imported.file.id.to_string(),
+                    "filename": imported.file.filename,
+                    "segment_count": imported.segments.len(),
+                    "source_lang": imported.source_lang,
                 }))?);
             }
             FileCommand::Export { file_id, output_path, format } => {
                 let file_uuid = Uuid::parse_str(file_id)?;
-                let path = PathBuf::from(output_path);
-                let segment_repo = SegmentRepository::new(&rt.db);
-                let segments = segment_repo.list_segments_by_file(&file_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                let project_repo = ProjectRepository::new(&rt.db);
-                let file_info = project_repo.get_file(&file_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?
-                    .ok_or_else(|| anyhow::anyhow!("File not found"))?;
-
-                // Core's projection, not a third copy of it: `save-all` below
-                // writes the same segments through the same function, and the
-                // two must not disagree about what a segment carries back out.
-                //
-                // The stored template describes the document this file was
-                // imported from, so it only applies when writing that same
-                // format back. Handing a VTT template to the SRT writer asks it
-                // to patch cues into a document it did not come from.
-                // `--format` takes format ids (`android_xml`, `sdlxliff`), not
-                // just extensions — `from_extension("android_xml")` is
-                // Unknown, which would withhold the template the writer needs.
-                let requested = {
-                    let by_id = housecat_core::models::FileFormat::from_id(&format);
-                    if by_id == housecat_core::models::FileFormat::Unknown {
-                        housecat_core::models::FileFormat::from_extension(&format)
-                    } else {
-                        by_id
-                    }
-                };
-                let same_format = requested == file_info.format;
-                let template = if same_format {
-                    file_info.metadata.clone()
-                } else {
-                    Default::default()
-                };
-                let parsed = housecat_core::parser::segments_to_parsed_file(
-                    &segments, file_info.format, &file_info.filename, &template,
-                )?;
-
-                match format.as_str() {
-                    "xliff" => XliffParser::new().write_file(&path, &parsed),
-                    "sdlxliff" => SdlXliffParser::new().write_file(&path, &parsed),
-                    "json" => JsonI18nParser::new().write_file(&path, &parsed),
-                    "srt" => SrtParser::new().write_file(&path, &parsed),
-                    "vtt" => VttParser::new().write_file(&path, &parsed),
-                    "markdown" | "md" => MarkdownParser::new().write_file(&path, &parsed),
-                    "yaml" | "yml" => YamlParser::new().write_file(&path, &parsed),
-                    "android_xml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed),
-                    "po" => PoParser::new().write_file(&path, &parsed),
-                    "resx" => ResxParser::new().write_file(&path, &parsed),
-                    "properties" => PropertiesParser::new().write_file(&path, &parsed),
-                    "html" | "htm" | "xhtml" => HtmlParser::new().write_file(&path, &parsed),
-                    "csv" => CsvParser::new().write_file(&path, &parsed),
-                    "xlsx" => housecat_core::parser::XlsxParser::new().write_file(&path, &parsed),
-                    "lua" => housecat_core::parser::LuaTableParser::new().write_file(&path, &parsed),
-                    _ => return Err(anyhow::anyhow!("Unsupported export format: {}", format)),
-                }.map_err(|e| anyhow::anyhow!("{}", e))?;
+                // The same service the desktop app calls: one rule for when a
+                // stored template applies, one writer table.
+                housecat_core::services::file_io::export_file(
+                    &rt.db,
+                    file_uuid,
+                    &PathBuf::from(output_path),
+                    format,
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
 
                 println!("{}", serde_json::json!({ "exported": output_path }));
             }

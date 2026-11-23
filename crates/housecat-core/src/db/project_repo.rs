@@ -236,17 +236,22 @@ impl<'a> ProjectRepository<'a> {
 
     /// List files in a project
     pub fn list_files(&self, project_id: &Uuid) -> DbResult<Vec<ProjectFile>> {
-        let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT * FROM project_files WHERE project_id = ? ORDER BY filename",
-        )?;
-        let files = stmt
-            .query_map([project_id.to_string()], Self::row_to_file)?
-            .collect::<Result<Vec<_>, _>>()?;
+        let files = {
+            let conn = self.db.get()?;
+            let mut stmt = conn.prepare(
+                "SELECT * FROM project_files WHERE project_id = ? ORDER BY filename",
+            )?;
+            let files = stmt
+                .query_map([project_id.to_string()], Self::row_to_file)?
+                .collect::<Result<Vec<_>, _>>()?;
+            files
+        };
 
-        // If no files found, try to reconstruct from segments
+        // If no files found, try to reconstruct from segments. The connection
+        // above is released first: the reconstruction takes its own, and a
+        // pool of one (every in-memory database) would otherwise wait on
+        // itself until it timed out.
         if files.is_empty() {
-            drop(stmt);
             return self.reconstruct_files_from_segments(project_id);
         }
 
