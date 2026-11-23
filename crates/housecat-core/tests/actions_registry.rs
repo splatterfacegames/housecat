@@ -220,7 +220,7 @@ fn notes_and_returns_have_dry_runs_and_are_safe_to_repeat() {
         json!({ "kit_id": kit_id, "text": "?", "chunk": "no-such-chunk" }),
     )
     .unwrap_err();
-    assert!(unknown.next.contains("byron segments"), "{unknown}");
+    assert!(unknown.next.contains("kit_segment_list"), "{unknown}");
 
     let before = dump(&w.db);
     let preview = run(
@@ -322,4 +322,142 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
         .map(|spec| spec.id)
         .collect();
     assert_eq!(with_file, ["kit_list", "kit_note_list", "file_set_aside", "file_restore_removed"]);
+}
+
+/// Creating a memory or a glossary: a dry run writes nothing, a repeat creates
+/// no second one, and a bad language code is refused with what to pass.
+#[test]
+fn tm_and_glossary_create_have_dry_runs_and_are_safe_to_repeat() {
+    let w = world();
+    let count = |table: &str| -> i64 {
+        w.db.get()
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap()
+    };
+    for (action, table, key) in [
+        ("tm_create", "translation_memories", "tm"),
+        ("glossary_create", "glossaries", "glossary"),
+    ] {
+        let before = count(table);
+        let request = json!({ "name": "Night Shift", "source_lang": "ja", "target_lang": "en" });
+
+        let mut dry = request.clone();
+        dry["dry_run"] = json!(true);
+        let preview = run(&w, action, dry).unwrap();
+        assert_eq!(preview["changed"], false, "{preview}");
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["would_create"]["name"], "Night Shift");
+        assert_eq!(count(table), before, "{action}: a dry run wrote a row");
+
+        let created = run(&w, action, request.clone()).unwrap();
+        assert_eq!(created["changed"], true, "{created}");
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created[key]["id"], id.as_str());
+        assert_eq!(count(table), before + 1);
+
+        let again = run(&w, action, request).unwrap();
+        assert_eq!(again["changed"], false, "{again}");
+        assert_eq!(again["id"], id.as_str(), "{action}: a repeat made a second one");
+        assert_eq!(count(table), before + 1);
+
+        let bad = run(&w, action, json!({ "name": "x", "source_lang": "not a language", "target_lang": "en" }))
+            .unwrap_err();
+        assert!(bad.next.contains("source_lang"), "{bad}");
+        assert_eq!(count(table), before + 1);
+    }
+
+    let created = run(&w, "tm_create", json!({ "name": "t", "source_lang": "ja", "target_lang": "en" })).unwrap();
+    assert_eq!(created["tm"]["tm_type"], "project", "{created}");
+    let refused = run(
+        &w,
+        "tm_create",
+        json!({ "name": "t", "source_lang": "ja", "target_lang": "en", "tm_type": "reference" }),
+    )
+    .unwrap_err();
+    assert!(refused.next.contains("`project` or `master`"), "{refused}");
+}
+
+/// The kit's segments and records, so a note can be aimed without the CLI.
+#[test]
+fn kit_segments_and_records_can_be_listed() {
+    let w = world();
+    let imported = run(&w, "kit_import", json!({ "project_id": w.project_id, "path": w.kit })).unwrap();
+    let kit_id = imported["kit_id"].as_str().unwrap().to_string();
+
+    let segments = run(&w, "kit_segment_list", json!({ "kit_id": kit_id })).unwrap();
+    assert_eq!(segments["count"], imported["segments"], "{segments}");
+    let first = &segments["segments"][0];
+    assert!(first["chunk_id"].as_str().is_some_and(|id| !id.is_empty()), "{first}");
+    assert!(first["segment_id"].as_str().is_some(), "{first}");
+
+    let records = run(&w, "kit_record_list", json!({ "kit_id": kit_id })).unwrap();
+    let fact = records["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["kind"] == "fact")
+        .unwrap_or_else(|| panic!("the fixture kit has facts: {records}"));
+    // A listed fact id and a listed chunk id are accepted as note targets.
+    let on_fact = run(&w, "kit_note_add", json!({ "kit_id": kit_id, "text": "a", "fact": fact["id"] })).unwrap();
+    assert_eq!(on_fact["changed"], true, "{on_fact}");
+    let on_chunk =
+        run(&w, "kit_note_add", json!({ "kit_id": kit_id, "text": "b", "chunk": first["chunk_id"] })).unwrap();
+    assert_eq!(on_chunk["changed"], true, "{on_chunk}");
+
+    let missing = run(&w, "kit_segment_list", json!({ "kit_id": Uuid::new_v4() })).unwrap_err();
+    assert!(missing.next.contains("kit_list"), "{missing}");
+    let missing = run(&w, "kit_record_list", json!({ "kit_id": Uuid::new_v4() })).unwrap_err();
+    assert!(missing.next.contains("kit_list"), "{missing}");
+}
+
+/// Export: a dry run writes no file, the real run writes it, a repeat rewrites
+/// the same bytes, and an unknown file or format is refused with a next step.
+#[test]
+fn file_export_has_a_dry_run_and_is_safe_to_repeat() {
+    let w = world();
+    let source = w.dir.path().join("strings.json");
+    std::fs::write(&source, "{\n  \"greeting\": \"Hello\",\n  \"bye\": \"Goodbye\"\n}\n").unwrap();
+    let imported = housecat_core::services::file_io::import_file(
+        &w.db,
+        w.project_id,
+        &source,
+        housecat_core::services::file_io::OutsidePlacement::ReferenceInPlace,
+        "test:import",
+    )
+    .unwrap();
+    let file_id = imported.file_id();
+    let out = w.dir.path().join("out").join("strings.json");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+
+    let before = dump(&w.db);
+    let preview =
+        run(&w, "file_export", json!({ "file_id": file_id, "output_path": out, "dry_run": true })).unwrap();
+    assert_eq!(preview["would_export"], true, "{preview}");
+    assert_eq!(preview["segment_count"], 2);
+    assert_eq!(preview["format"], "json");
+    assert_eq!(preview["changed"], false);
+    assert!(!out.exists(), "a dry run wrote the file");
+    assert_eq!(dump(&w.db), before);
+
+    let exported = run(&w, "file_export", json!({ "file_id": file_id, "output_path": out })).unwrap();
+    assert_eq!(exported["changed"], true, "{exported}");
+    assert_eq!(exported["path"], json!(out));
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(!bytes.is_empty());
+
+    let again = run(&w, "file_export", json!({ "file_id": file_id, "output_path": out })).unwrap();
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+
+    let unknown = run(&w, "file_export", json!({ "file_id": Uuid::new_v4(), "output_path": out })).unwrap_err();
+    assert!(unknown.next.contains("project_files"), "{unknown}");
+    let bad_format = run(
+        &w,
+        "file_export",
+        json!({ "file_id": file_id, "output_path": out, "format": "wordperfect" }),
+    )
+    .unwrap_err();
+    assert!(bad_format.next.contains("`json`"), "{bad_format}");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
 }

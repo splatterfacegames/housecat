@@ -562,11 +562,25 @@ fn every_adapter_reaches_the_shared_variant_service() {
             source.contains("index_po_file_variants") || source.contains("file_io::import_file("),
             "{adapter} imports without making plural forms editable",
         );
+        // The MCP server's `file_export` is an action in the registry
+        // (`services::actions`), which every registry front end dispatches
+        // to; the registry's export is checked below.
+        let through_registry = adapter.ends_with("mcp/server.rs")
+            && source.contains("services::actions::find(")
+            && !source.contains("\"file_export\" =>");
         assert!(
-            source.contains("project_file_variants") || source.contains("file_io::export_file("),
+            source.contains("project_file_variants")
+                || source.contains("file_io::export_file(")
+                || through_registry,
             "{adapter} exports without reading the variant rows",
         );
     }
+    let registry = std::fs::read_to_string(repo.join("crates/housecat-core/src/services/actions.rs"))
+        .expect("services/actions.rs is readable");
+    assert!(
+        registry.contains("id: \"file_export\"") && registry.contains("file_io::export_file("),
+        "the registry's file_export does not call the shared export",
+    );
     let service = std::fs::read_to_string(repo.join("crates/housecat-core/src/services/file_io.rs"))
         .expect("services/file_io.rs is readable");
     assert!(

@@ -203,6 +203,64 @@ jobs:
       - name: Compile target-gated backend
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
 
+  # Journeys A-05 and X-01 to X-03: Byron's own two-server scenario, run
+  # against the housecat-headless this commit builds. The test lives in Byron
+  # (crates/byron-cli/tests/cross_app_mcp.rs); it starts `byron mcp` and
+  # `housecat-headless mcp` and drives the kit round trip through tools only.
+  # BYRON_REV is the Byron commit it is taken from: move it when Byron's side
+  # of the scenario changes.
+  cross-app:
+    name: Byron and HouseCat over MCP (A-05)
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 120
+    env:
+      BYRON_REV: dc6cc07b2766d87dc59939026f5866c4cb61fccf
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directories on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          # The backend job's directory already holds this build of
+          # housecat-headless; one runner, one job at a time.
+          dir="$HOME/.cache/housecat-ci/backend"
+          byron_dir="$HOME/.cache/housecat-ci/cross-app-byron"
+          mkdir -p "$dir" "$byron_dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          echo "BYRON_TARGET_DIR=$byron_dir" >> "$GITHUB_ENV"
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
+          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
+      - name: Authenticate private Byron dependency
+        shell: bash
+        env:
+          HOUSECAT_BYRON_DEPLOY_KEY: ${{ secrets.HOUSECAT_BYRON_DEPLOY_KEY }}
+        run: bash scripts/configure-byron-auth.sh
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: stable
+      - run: cargo build --locked -p housecat-headless
+      - name: Check out Byron at the pinned commit
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/byron"
+          git clone --no-checkout https://github.com/jethac/byron "$RUNNER_TEMP/byron"
+          git -C "$RUNNER_TEMP/byron" checkout --detach "$BYRON_REV"
+      - name: Run Byron's two-server scenario against this build
+        shell: bash
+        run: |
+          set -o pipefail
+          export HOUSECAT_HEADLESS="${CARGO_TARGET_DIR:-$PWD/target}/debug/housecat-headless"
+          test -x "$HOUSECAT_HEADLESS"
+          cd "$RUNNER_TEMP/byron"
+          CARGO_TARGET_DIR="${BYRON_TARGET_DIR:-$PWD/target}" \
+            cargo test -p byron-cli --test cross_app_mcp --locked -- --ignored 2>&1 | tee "$RUNNER_TEMP/cross-app.log"
+          # An ignored test that was filtered out would also exit 0.
+          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/cross-app.log"
+
   slint:
     name: Slint shell (housecat-slint)
     runs-on: [self-hosted, linux, x64]

@@ -364,7 +364,22 @@ pub(crate) fn confirm_segment_with_failpoint(
 
     match outcome {
         ApplyOutcome::Applied { value, .. } => {
-            let (tm, not_learned) = learned.into_inner().unwrap_or((None, None));
+            let (tm, not_learned) = match learned.into_inner() {
+                Some(learned) => learned,
+                // The participant did not run: this is a replay of an
+                // operation that already committed. Hand back what that
+                // operation filed, so a caller retrying after a lost reply
+                // reads the receipt it would have read the first time,
+                // rather than one that says nothing was learned.
+                None => {
+                    let conn = db.get()?;
+                    let filed = tm_repo::find_tu_created_by_confirm(&conn, &request.operation_id.0)?;
+                    (
+                        filed.map(|unit| TmWriteReceipt { tm_id: unit.tm_id, tu_id: unit.id, created: true }),
+                        None,
+                    )
+                }
+            };
             let learned_unit = tm.as_ref().is_some_and(|receipt| receipt.created);
             Ok(ConfirmReceipt {
                 operation_id: request.operation_id,

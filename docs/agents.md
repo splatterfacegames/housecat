@@ -62,6 +62,11 @@ Actions in the registry follow these rules, and tests hold them to it
 | `kit_note_list` | H-37 | no | `project_id` | `count`, `notes` |
 | `kit_note_delete` | H-37 | yes | `note_id` | `deleted`; a note that is not there gives `changed: false` |
 | `returns_export` | H-37 | yes | `kit_id`, `out` (a file outside any `.byron` folder) | `path`, `notes`, `fact_notes`, `chunk_notes` |
+| `kit_segment_list` | H-37 | no | `kit_id` | `count`, `segments`, each with its `segment_id`, `chunk_id`, `scene_id`, `position` and `status` |
+| `kit_record_list` | H-37 | no | `kit_id` | `count`, `records`, each with its `kind` (`entity`, `alias`, `fact`), Byron `id` and `row` |
+| `tm_create` | H-12 | yes | `name`, `source_lang`, `target_lang`, `tm_type` (`project` by default, or `master`) | `id`, `tm`; the same name, languages and type again returns the existing one |
+| `glossary_create` | H-15 | yes | `name`, `source_lang`, `target_lang` | `id`, `glossary`; the same name and languages again returns the existing one |
+| `file_export` | H-04 | yes | `file_id`, `output_path`, `format` (optional) | `path`, `format`, `segment_count`; the same bytes again gives `changed: false` |
 | `file_set_aside` | H-05 | no | `file_id` | the worked segments reimports removed from the file |
 | `file_restore_removed` | H-05 | yes | `file_id`, `segment_ids` (optional) | `restored`, `already_present`, `would_restore` |
 
@@ -84,9 +89,37 @@ HouseCat  kit_diff { kit_id, new: path }    -> affected delivered segments
 HouseCat only reads a kit folder and refuses to write anything inside a
 `.byron` folder.
 
+### Translating a file (journey H-40)
+
+```text
+project_create { name, source_lang, target_lang, path }   -> { id }
+project_open { project_id }
+tm_create { name, source_lang, target_lang }               -> { id }
+project_tm_link { tm_id }
+glossary_create { ... }, glossary_import_tbx { glossary_id, file_path }, project_glossary_link { glossary_id }
+file_import { file_path }                                  -> { file_id, segment_count }
+segment_list { }                                           -> segments, each with `id` and `revision`
+  tm_find_matches { text, source_lang, target_lang, tm_ids }
+  glossary_match { text }
+  segment_edit_v2 { segment_id, operation_id, expected_revision, patch: { target: { set } } }
+  qa_check { segment_id }
+  segment_confirm { segment_id, operation_id, expected_revision }   (files the line in the project memory)
+project_stats { }
+file_export { file_id, output_path }                       -> { path }
+```
+
+`crates/housecat-headless/tests/mcp_stdio.rs`
+(`h_40_an_agent_translates_a_file_through_mcp`) runs exactly this against the
+built binary and then checks the database and the exported bytes.
+
+A result that is a JSON object is returned as structured content and as the
+same JSON in a text block. A result that is a bare array (`project_list`,
+`project_files`, `tm_list`, `tm_find_matches`, `glossary_list`) is text only,
+because MCP allows only an object as structured content.
+
 ## Tools that are not in the registry yet
 
-The other 65 tools (`project_*`, `segment_*`, `file_import`, `tm_*`,
+The other 64 tools (`project_*`, `segment_*`, `file_import`, `tm_*`,
 `glossary_*`, `voice_*`, `mt_translate`, ...) predate the registry. They are
 hand-written in `crates/housecat-headless/src/mcp/server.rs`, most have no
 `dry_run`, and they report a failure as an MCP error with a message rather

@@ -29,7 +29,8 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::db::Database;
+use crate::db::{Database, GlossaryRepository, ProjectRepository, SegmentRepository, TmRepository};
+use crate::models::{FileFormat, Glossary, LanguageCode, TmType, TranslationMemory};
 use crate::services::byron_kit::{self, ByronKitError, NoteTarget};
 use crate::services::file_io::{self, FileIoError};
 use crate::services::reconcile::ReconcileError;
@@ -442,6 +443,90 @@ static ACTIONS: &[Action] = &[
     },
     Action {
         spec: Spec {
+            id: "kit_segment_list",
+            title: "List a kit's segments and chunk ids",
+            about: "List the segments an imported kit produced, each with the Byron chunk id, \
+                    scene and position it came from and its status. Use a `chunk_id` or a \
+                    `segment_id` from here as the target of kit_note_add.",
+            journey: Some("H-37"),
+            writes: false,
+            params: &[required("kit_id", ParamKind::Uuid, KIT)],
+        },
+        run: kit_segment_list,
+    },
+    Action {
+        spec: Spec {
+            id: "kit_record_list",
+            title: "List a kit's entities and facts",
+            about: "List the entities, aliases and facts an imported kit delivered, each with \
+                    its `kind`, its Byron `id` and the row as Byron wrote it. Use a fact's `id` \
+                    as the `fact` of kit_note_add.",
+            journey: Some("H-37"),
+            writes: false,
+            params: &[required("kit_id", ParamKind::Uuid, KIT)],
+        },
+        run: kit_record_list,
+    },
+    Action {
+        spec: Spec {
+            id: "tm_create",
+            title: "Create a translation memory",
+            about: "Create a translation memory and return it with its `id`. `tm_type` is \
+                    `project` (the default: a working memory a project can confirm into, once \
+                    linked with project_tm_link) or `master` (the translator's own corpus, never \
+                    exported). A memory with the same name, languages and type already there is \
+                    returned with `changed: false` instead of creating a second one.",
+            journey: Some("H-12"),
+            writes: true,
+            params: &[
+                required("name", ParamKind::Text, "The memory's name"),
+                required("source_lang", ParamKind::Text, "Source language code, for example `ja`"),
+                required("target_lang", ParamKind::Text, "Target language code, for example `en`"),
+                optional("tm_type", ParamKind::Text, "`project` (default) or `master`"),
+            ],
+        },
+        run: tm_create,
+    },
+    Action {
+        spec: Spec {
+            id: "glossary_create",
+            title: "Create a glossary",
+            about: "Create an empty glossary and return it with its `id`; fill it with \
+                    glossary_import_tbx and attach it with project_glossary_link. A glossary \
+                    with the same name and languages already there is returned with \
+                    `changed: false` instead of creating a second one.",
+            journey: Some("H-15"),
+            writes: true,
+            params: &[
+                required("name", ParamKind::Text, "The glossary's name"),
+                required("source_lang", ParamKind::Text, "Source language code, for example `ja`"),
+                required("target_lang", ParamKind::Text, "Target language code, for example `en`"),
+            ],
+        },
+        run: glossary_create,
+    },
+    Action {
+        spec: Spec {
+            id: "file_export",
+            title: "Export this file",
+            about: "Write a project file with its translations to `output_path`, in the file's \
+                    own format unless `format` names another. This is the export the desktop \
+                    app runs: untranslated strings keep their source and everything that is not \
+                    a translation is written back as it was imported. Returns the absolute \
+                    `path`. Exporting again with nothing new rewrites the same bytes and \
+                    reports `changed: false`.",
+            journey: Some("H-04"),
+            writes: true,
+            params: &[
+                from_context("file_id", Context::File, "The project file's UUID (from project_files or file_import)"),
+                required("output_path", ParamKind::Path, "The file to write"),
+                optional("format", ParamKind::Text, "A format id or extension (`srt`, `po`, `android_xml`, ...); defaults to the file's own"),
+            ],
+        },
+        run: file_export,
+    },
+    Action {
+        spec: Spec {
             id: "file_set_aside",
             title: "Show segments set aside by reimport",
             about: "List the worked segments that reimports removed from a file and that can be \
@@ -509,10 +594,10 @@ fn kit_failure(error: ByronKitError) -> Failure {
             "Choose a path outside every `.byron` folder and outside the kit folder, for example next to the HouseCat project.".to_string()
         }
         ByronKitError::UnknownTarget { kind, .. } => format!(
-            "Use a {kind} id that is in this kit. `housecat-headless byron records <kit_id>` lists facts; `byron segments <kit_id>` lists chunk ids."
+            "Use a {kind} id that is in this kit: kit_record_list lists the kit's facts, and kit_segment_list lists its chunk ids."
         ),
         ByronKitError::SegmentNotFromKit(_) => {
-            "Pass a segment that came from this kit (`housecat-headless byron segments <kit_id>` lists them), or name the `chunk` or `fact` directly.".to_string()
+            "Pass a segment that came from this kit (kit_segment_list lists them), or name the `chunk` or `fact` directly.".to_string()
         }
         ByronKitError::NoteLength { max, .. } => {
             format!("Shorten the note to at most {max} bytes of UTF-8, or split it into several notes.")
@@ -532,6 +617,12 @@ fn file_failure(error: FileIoError) -> Failure {
         }
         FileIoError::Reconcile(ReconcileError::NotSetAside { .. }) => {
             "List what can be restored with file_set_aside and pass only those segment ids, or leave `segment_ids` out to restore all."
+        }
+        FileIoError::Parser(_) | FileIoError::Export(_) => {
+            "This file cannot be written that way. Leave `format` out to write the file's own format; a Word document is delivered with file_export_preserved."
+        }
+        FileIoError::ProjectNotFound => {
+            "List projects with project_list and pass one of those ids as `project_id`."
         }
         _ => "Try again; if it fails the same way, report it with the action id and arguments.",
     };
@@ -675,4 +766,136 @@ fn file_restore_removed(db: &Database, args: &Args<'_>) -> Result<Value, Failure
     )
     .map_err(file_failure)?;
     to_value(&outcome)
+}
+
+fn kit_segment_list(db: &Database, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    byron_kit::get_kit(db, kit_id).map_err(kit_failure)?;
+    let segments = byron_kit::list_kit_segments(db, kit_id).map_err(kit_failure)?;
+    Ok(json!({ "kit_id": kit_id, "count": segments.len(), "segments": to_value(&segments)? }))
+}
+
+fn kit_record_list(db: &Database, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    let records = byron_kit::list_kit_records(db, kit_id).map_err(kit_failure)?;
+    Ok(json!({ "kit_id": kit_id, "count": records.len(), "records": to_value(&records)? }))
+}
+
+fn language(args: &Args<'_>, name: &str) -> Result<LanguageCode, Failure> {
+    let raw = args.text(name).unwrap_or_default();
+    LanguageCode::new(raw).map_err(|error| {
+        Failure::new(
+            format!("`{name}` is not a language code: {error}."),
+            format!("Pass `{name}` as a BCP 47 code such as `ja`, `en` or `en-US`."),
+        )
+    })
+}
+
+fn storage_failure(error: impl std::fmt::Display) -> Failure {
+    Failure::new(
+        format!("The database refused the request: {error}."),
+        "Try again; if it fails the same way, report it with the action id and arguments.",
+    )
+}
+
+fn tm_create(db: &Database, args: &Args<'_>) -> Result<Value, Failure> {
+    let name = args.text("name").unwrap_or_default();
+    let source = language(args, "source_lang")?;
+    let target = language(args, "target_lang")?;
+    let tm_type = match args.text("tm_type").unwrap_or("project") {
+        "project" => TmType::Project,
+        "master" => TmType::Master,
+        other => {
+            return Err(Failure::new(
+                format!("`{other}` is not a kind of translation memory this action creates."),
+                "Pass `tm_type` as `project` or `master`, or leave it out for `project`.",
+            ))
+        }
+    };
+    let repo = TmRepository::new(db);
+    let existing = repo.list_tms().map_err(storage_failure)?.into_iter().find(|tm| {
+        tm.name == name && tm.tm_type == tm_type && tm.source_lang == source && tm.target_lang == target
+    });
+    if let Some(tm) = existing {
+        return Ok(json!({ "tm": to_value(&tm)?, "id": tm.id, "changed": false }));
+    }
+    let mut tm = TranslationMemory::new_master(name.to_string(), source, target);
+    tm.tm_type = tm_type;
+    if args.dry_run {
+        return Ok(json!({ "would_create": {
+            "name": tm.name, "tm_type": tm.tm_type,
+            "source_lang": tm.source_lang, "target_lang": tm.target_lang,
+        }}));
+    }
+    repo.create_tm(&tm).map_err(storage_failure)?;
+    Ok(json!({ "tm": to_value(&tm)?, "id": tm.id, "changed": true }))
+}
+
+fn glossary_create(db: &Database, args: &Args<'_>) -> Result<Value, Failure> {
+    let name = args.text("name").unwrap_or_default();
+    let source = language(args, "source_lang")?;
+    let target = language(args, "target_lang")?;
+    let repo = GlossaryRepository::new(db);
+    let existing = repo
+        .list_glossaries()
+        .map_err(storage_failure)?
+        .into_iter()
+        .find(|glossary| {
+            glossary.name == name && glossary.source_lang == source && glossary.target_lang == target
+        });
+    if let Some(glossary) = existing {
+        return Ok(json!({ "glossary": to_value(&glossary)?, "id": glossary.id, "changed": false }));
+    }
+    let glossary = Glossary::new(name.to_string(), source, target);
+    if args.dry_run {
+        return Ok(json!({ "would_create": {
+            "name": glossary.name,
+            "source_lang": glossary.source_lang, "target_lang": glossary.target_lang,
+        }}));
+    }
+    repo.create_glossary(&glossary).map_err(storage_failure)?;
+    Ok(json!({ "glossary": to_value(&glossary)?, "id": glossary.id, "changed": true }))
+}
+
+fn file_export(db: &Database, args: &Args<'_>) -> Result<Value, Failure> {
+    let file_id = args.uuid("file_id");
+    let out = args.path("output_path");
+    let file = ProjectRepository::new(db)
+        .get_file(&file_id)
+        .map_err(storage_failure)?
+        .ok_or_else(|| file_failure(FileIoError::FileNotFound))?;
+    let own_format = file.format.as_str();
+    let format = args.text("format").unwrap_or(own_format);
+    let known = |format: &str| {
+        FileFormat::from_id(format) != FileFormat::Unknown
+            || FileFormat::from_extension(format) != FileFormat::Unknown
+    };
+    if !known(format) {
+        return Err(Failure::new(
+            format!("`{format}` is not a format HouseCat writes."),
+            format!("Leave `format` out to write the file's own format (`{own_format}`), or pass a format id or file extension such as `xliff`, `po`, `srt`, `json`."),
+        ));
+    }
+    if args.dry_run {
+        let segments = SegmentRepository::new(db)
+            .list_segments_by_file(&file_id)
+            .map_err(storage_failure)?;
+        return Ok(json!({
+            "would_export": true,
+            "path": out,
+            "exists": out.is_file(),
+            "format": format,
+            "segment_count": segments.len(),
+        }));
+    }
+    let before = std::fs::read(&out).ok();
+    let exported = file_io::export_file(db, file_id, &out, format).map_err(file_failure)?;
+    let after = std::fs::read(&out).ok();
+    Ok(json!({
+        "path": out,
+        "exported": out,
+        "format": format,
+        "segment_count": exported.segment_count,
+        "changed": before != after,
+    }))
 }

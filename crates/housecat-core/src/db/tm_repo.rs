@@ -761,6 +761,33 @@ pub fn insert_tus(conn: &Connection, tus: &[TranslationUnit]) -> DbResult<usize>
     Ok(tus.len())
 }
 
+/// The unit the confirm operation `operation_id` created, in whichever memory
+/// it was filed — identified by [`CONFIRM_OPERATION_ID_KEY`] in its metadata.
+/// This is what lets a replayed confirm hand back the receipt it gave the
+/// first time.
+pub fn find_tu_created_by_confirm(
+    conn: &Connection,
+    operation_id: &Uuid,
+) -> DbResult<Option<TranslationUnit>> {
+    let result = conn
+        .query_row(
+            r#"
+            SELECT * FROM translation_units
+            WHERE json_valid(metadata)
+              AND json_extract(metadata, ?) = ?
+            ORDER BY created_at, id
+            LIMIT 1
+            "#,
+            params![
+                format!("$.properties.\"{CONFIRM_OPERATION_ID_KEY}\""),
+                operation_id.to_string(),
+            ],
+            TmRepository::row_to_tu,
+        )
+        .optional()?;
+    Ok(result)
+}
+
 /// The unit a confirm of `segment_id` at `revision` already wrote into
 /// `tm_id`, if any — identified by the provenance properties
 /// [`CONFIRM_SEGMENT_ID_KEY`] and [`CONFIRM_REVISION_KEY`] in its metadata.
