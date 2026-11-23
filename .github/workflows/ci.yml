@@ -4,6 +4,10 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    # Nightly, for the jobs that do not run on pull requests.
+    - cron: '17 18 * * *'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,6 +22,15 @@ env:
 # artifacts) are unavailable: a cache save hung a job for 25 minutes and the
 # artifact upload failed an otherwise green one. So this workflow uses neither,
 # and every job has a time limit.
+#
+# In place of the Rust cache, each cargo job keeps its target directory on the
+# runner host between runs ($HOME/.cache/housecat-ci/<job>). There is one
+# runner and it takes one job at a time, so two jobs never share a directory
+# at once. If the disk fills, delete that folder on the runner; the next run
+# rebuilds it.
+#
+# The MSRV and target-gated compile jobs do not run on pull requests: with one
+# runner they tripled the queue. They run on master, nightly and on demand.
 jobs:
   frontend:
     runs-on: [self-hosted, linux, x64]
@@ -45,6 +58,13 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/backend"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
@@ -84,10 +104,18 @@ jobs:
 
   msrv:
     name: Rust MSRV (1.88.0)
+    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/msrv"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
@@ -124,10 +152,18 @@ jobs:
             os: ubuntu-latest
           - name: macOS
             os: macos-latest
+    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/platform-${{ matrix.name }}"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
