@@ -1,0 +1,263 @@
+// HouseCat on jethaForge's Slint shell. Slice 1: open a project, pick a file,
+// walk the segment grid, edit and confirm the target.
+//
+// Layout follows examples/slint-text-tools in jethaForge: a virtualised
+// ListView with one fixed row height over a lazy Rust model, and one
+// ProseEditor for the active segment's target.
+import { ListView } from "std-widgets.slint";
+import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus } from "@jethaforge";
+// The globals and structs the Rust side drives.
+export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus } from "@jethaforge";
+
+export struct SegmentRow {
+    number: int,
+    status: SegmentStatus,
+    source: styled-text,
+    source-plain: string,
+    target: string,
+    locked: bool,
+}
+
+export struct ListEntry {
+    title: string,
+    detail: string,
+}
+
+component PaneTitle inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    height: 26px;
+    background: Theme.color.surface;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Label { text: root.text; font-size: 11px; font-weight: 650; }
+        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
+    }
+}
+
+component EntryList inherits Rectangle {
+    in property <[ListEntry]> entries;
+    in property <int> current: -1;
+    in property <string> empty-text;
+    in property <string> list-label;
+    callback chosen(index: int);
+
+    ListView {
+        width: parent.width;
+        height: parent.height;
+        accessible-label: root.list-label;
+        for entry[index] in root.entries: Rectangle {
+            height: 40px;
+            background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
+            accessible-role: list-item;
+            accessible-label: entry.title + ", " + entry.detail;
+            accessible-item-index: index;
+            accessible-item-selectable: true;
+            accessible-item-selected: index == root.current;
+            accessible-action-default => { root.chosen(index); }
+            touch := TouchArea { clicked => { root.chosen(index); } }
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+                spacing: 2px;
+                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
+                Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+            }
+        }
+    }
+    if root.entries.length == 0: Paragraph {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        text: root.empty-text;
+        font-size: 11px;
+        color: Theme.color.text-muted;
+    }
+}
+
+export component AppWindow inherits WorkspaceShell {
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    title-text: "HouseCat";
+    status: root.status-items;
+
+    in property <[string]> status-items;
+    in property <[ListEntry]> projects;
+    in property <int> current-project: -1;
+    in property <[ListEntry]> files;
+    in property <int> current-file: -1;
+    in property <[SegmentRow]> segments;
+    /// What a screen reader should say for the current row (set from Rust
+    /// whenever the selection or the row's content changes).
+    in property <string> current-announcement;
+    in-out property <int> current-row: 0;
+    in property <string> source-text;
+    in property <styled-text> source-marks;
+    in-out property <string> target-text <=> target.text;
+    in property <bool> target-read-only;
+    out property <bool> target-focused: target.has-focus;
+
+    callback project-chosen(index: int);
+    callback file-chosen(index: int);
+    callback target-edited(text: string);
+    /// The current row changed (from the grid or the keyboard).
+    callback row-selected(index: int);
+
+    public function focus-target() { target.focus-input(); }
+    public function focus-grid() { grid-keys.focus(); }
+    public function select-row(index: int) {
+        if (index < 0 || index >= root.segments.length) { return; }
+        root.current-row = index;
+        // Keep the row in view.
+        if (index * root.row-height < -grid.content-y) {
+            grid.content-y = -index * root.row-height;
+        } else if ((index + 1) * root.row-height > -grid.content-y + grid.visible-height) {
+            grid.content-y = -((index + 1) * root.row-height - grid.visible-height);
+        }
+        root.row-selected(index);
+    }
+    public function scroll-to-top() { grid.content-y = 0px; }
+
+    private property <length> row-height: 32px;
+    private property <int> page-rows: max(1, floor(grid.visible-height / self.row-height) - 1);
+
+    HorizontalLayout {
+        // Projects and files.
+        VerticalLayout {
+            width: 260px;
+            PaneTitle { text: "Projects"; hint: "Ctrl+O reload"; }
+            EntryList {
+                vertical-stretch: 1;
+                entries: root.projects;
+                current: root.current-project;
+                list-label: "Projects";
+                empty-text: "No projects in this database yet. Create one with the Tauri app or `housecat-headless project create`.";
+                chosen(index) => { root.project-chosen(index); }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            PaneTitle { text: "Files"; }
+            EntryList {
+                vertical-stretch: 1;
+                entries: root.files;
+                current: root.current-file;
+                list-label: "Files";
+                empty-text: root.current-project < 0 ? "Open a project to see its files." : "This project has no files.";
+                chosen(index) => { root.file-chosen(index); }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.color.border; }
+        // Segment grid and the active segment.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            PaneTitle { text: "Segments"; hint: "Ctrl+G grid · ↑↓ PgUp PgDn Home End · Enter edit · Ctrl+Enter confirm"; }
+            grid-keys := FocusScope {
+                vertical-stretch: 1;
+                // The stop a screen reader lands on. Focus stays here while the
+                // selection moves, so each row is spoken through the
+                // Announcement below (without it NVDA is silent in the grid).
+                accessible-role: groupbox;
+                accessible-label: "Segment grid";
+                accessible-description: "Arrow keys move between segments, Enter edits the target";
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) { root.select-row(root.current-row + 1); return accept; }
+                    if (event.text == Key.UpArrow) { root.select-row(root.current-row - 1); return accept; }
+                    if (event.text == Key.PageDown) { root.select-row(min(root.segments.length - 1, root.current-row + root.page-rows)); return accept; }
+                    if (event.text == Key.PageUp) { root.select-row(max(0, root.current-row - root.page-rows)); return accept; }
+                    if (event.text == Key.Home) { root.select-row(0); return accept; }
+                    if (event.text == Key.End) { root.select-row(root.segments.length - 1); return accept; }
+                    if (event.text == Key.Return) { target.focus-input(); return accept; }
+                    reject
+                }
+                grid := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-label: "Segments, " + root.segments.length + " rows";
+                    for row[index] in root.segments: Rectangle {
+                        height: root.row-height;
+                        background: index == root.current-row ? Theme.color.accent-subtle : row-touch.has-hover ? Theme.color.surface-hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: "Segment " + row.number + ", " + badge.status-name + (row.locked ? ", locked" : "") + ": " + row.source-plain;
+                        accessible-item-index: index;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: index == root.current-row;
+                        accessible-action-default => { root.select-row(index); }
+                        row-touch := TouchArea {
+                            clicked => {
+                                grid-keys.focus();
+                                root.select-row(index);
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Label { width: 44px; text: row.number; font-size: 10px; color: Theme.color.text-muted; horizontal-alignment: right; accessible-role: none; }
+                            VerticalLayout {
+                                alignment: center;
+                                badge := StatusBadge { status: row.status; accessible-role: none; }
+                            }
+                            // Source and target share the width evenly.
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                MarkedText { text: row.source; max-lines: 1; accessible-role: none; }
+                            }
+                            Label { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: row.target; overflow: elide; color: row.target == "" ? Theme.color.text-muted : Theme.color.text; accessible-role: none; }
+                            Label { width: 44px; text: row.locked ? "locked" : ""; font-size: 10px; color: Theme.color.text-muted; accessible-role: none; }
+                        }
+                    }
+                }
+                if grid-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
+                Announcement { text: root.current-announcement; }
+                if root.segments.length == 0: Label {
+                    x: 12px;
+                    y: 12px;
+                    text: root.current-file < 0 ? "Open a file to see its segments." : "This file has no segments.";
+                    font-size: 11px;
+                    color: Theme.color.text-muted;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            PaneTitle { text: "Source"; }
+            Rectangle {
+                height: 84px;
+                background: Theme.color.surface;
+                clip: true;
+                accessible-role: text;
+                accessible-label: "Source text: " + root.source-text;
+                MarkedText {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    text: root.source-marks;
+                    accessible-role: none;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            // While the IME is composing, the hint shows the text being composed. It is
+            // also how the automated IME check (jethaForge tools/ui-harness) sees it.
+            PaneTitle { text: "Target"; hint: target.composing ? "IME composing: " + target.preedit-text : "Esc back to grid · Alt+↓ / Alt+↑ next / previous · Ctrl+Enter confirm"; }
+            target := ProseEditor {
+                height: 150px;
+                label: "Target text";
+                placeholder: root.target-read-only ? "This segment is locked" : "Translation";
+                read-only: root.target-read-only;
+                font-size: 14px;
+                content-padding: 10px;
+                measure: 2000px;
+                edited(text) => { root.target-edited(text); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
+                    reject
+                }
+            }
+        }
+    }
+}

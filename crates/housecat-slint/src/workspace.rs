@@ -1,0 +1,493 @@
+//! The state behind the window: which project and file are open, the
+//! segments on screen, and the edits made to them.
+//!
+//! Nothing here knows about Slint, so it is tested without a window. It holds
+//! no logic of its own either: every read is a repository call and every
+//! write goes through `housecat_core::services::edit::apply_edit`, the same
+//! revision-checked operation the Tauri shell's `apply_segment_edit` command
+//! calls. The shell only decides *which* edit to ask for.
+
+use std::sync::Arc;
+
+use housecat_core::db::{Database, ProjectRepository, SegmentRepository};
+use housecat_core::models::{
+    ActorId, ApplyOutcome, EditSegmentRequest, FieldChange, OperationId, Project, ProjectFile,
+    RevisionToken, Segment, SegmentPatch, SegmentStatus,
+};
+use housecat_core::services::edit;
+use uuid::Uuid;
+
+/// The actor recorded on every edit made from this shell. The Tauri shell
+/// uses the same value, so the operation ledger does not distinguish the two.
+pub const ACTOR: &str = "desktop:local";
+
+/// What the status column shows. `Draft` with no target text is shown as
+/// untranslated; the stored status is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowStatus {
+    Untranslated,
+    Draft,
+    Translated,
+    Reviewed,
+    Rejected,
+}
+
+impl RowStatus {
+    pub fn of(segment: &Segment) -> Self {
+        match segment.status {
+            SegmentStatus::Draft if segment.target.is_empty() => Self::Untranslated,
+            SegmentStatus::Draft => Self::Draft,
+            SegmentStatus::Translated => Self::Translated,
+            SegmentStatus::Reviewed | SegmentStatus::Approved => Self::Reviewed,
+            SegmentStatus::Rejected => Self::Rejected,
+        }
+    }
+}
+
+/// Why an edit did not land. The text is shown to the translator as is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditProblem {
+    /// Nothing is open at that row.
+    NoSuchRow,
+    /// Someone else changed the segment since it was loaded. The row has been
+    /// reloaded from the database; the translator's text was not written.
+    Conflict,
+    /// The edit service refused it (a locked segment, for instance).
+    Rejected { code: String, message: String },
+    /// A database or service failure.
+    Failed(String),
+}
+
+impl std::fmt::Display for EditProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSuchRow => write!(f, "No segment is selected."),
+            Self::Conflict => write!(
+                f,
+                "This segment changed somewhere else. It was reloaded and your edit was not saved."
+            ),
+            Self::Rejected { message, .. } => write!(f, "Not saved: {message}"),
+            Self::Failed(message) => write!(f, "Not saved: {message}"),
+        }
+    }
+}
+
+/// Counts for the status bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub total: usize,
+    pub untranslated: usize,
+    pub draft: usize,
+    pub translated: usize,
+    pub reviewed: usize,
+    pub rejected: usize,
+}
+
+pub struct Workspace {
+    db: Arc<Database>,
+    pub projects: Vec<Project>,
+    pub project: Option<usize>,
+    pub files: Vec<ProjectFile>,
+    pub file: Option<usize>,
+    pub segments: Vec<Segment>,
+}
+
+impl Workspace {
+    pub fn new(db: Arc<Database>) -> Result<Self, String> {
+        let mut workspace = Self {
+            db,
+            projects: Vec::new(),
+            project: None,
+            files: Vec::new(),
+            file: None,
+            segments: Vec::new(),
+        };
+        workspace.refresh_projects()?;
+        Ok(workspace)
+    }
+
+    /// Reload the project list (the Tauri `list_projects` command).
+    pub fn refresh_projects(&mut self) -> Result<(), String> {
+        let open = self.current_project().map(|project| project.id);
+        self.projects = ProjectRepository::new(&self.db)
+            .list_projects()
+            .map_err(|error| error.to_string())?;
+        self.project = open.and_then(|id| self.projects.iter().position(|p| p.id == id));
+        if self.project.is_none() {
+            self.files.clear();
+            self.file = None;
+            self.segments.clear();
+        }
+        Ok(())
+    }
+
+    pub fn current_project(&self) -> Option<&Project> {
+        self.project.and_then(|index| self.projects.get(index))
+    }
+
+    pub fn current_file(&self) -> Option<&ProjectFile> {
+        self.file.and_then(|index| self.files.get(index))
+    }
+
+    /// Open a project: load its files (`list_project_files`) and open the
+    /// first one, as the React shell does when a project has files.
+    pub fn open_project(&mut self, index: usize) -> Result<(), String> {
+        let project = self
+            .projects
+            .get(index)
+            .ok_or_else(|| "No such project.".to_string())?;
+        let files = ProjectRepository::new(&self.db)
+            .list_files(&project.id)
+            .map_err(|error| error.to_string())?;
+        self.project = Some(index);
+        self.files = files;
+        self.file = None;
+        self.segments.clear();
+        if !self.files.is_empty() {
+            self.open_file(0)?;
+        }
+        Ok(())
+    }
+
+    /// Open a file of the current project (`list_segments_by_file`).
+    pub fn open_file(&mut self, index: usize) -> Result<(), String> {
+        let file = self
+            .files
+            .get(index)
+            .ok_or_else(|| "No such file.".to_string())?;
+        self.segments = SegmentRepository::new(&self.db)
+            .list_segments_by_file(&file.id)
+            .map_err(|error| error.to_string())?;
+        self.file = Some(index);
+        Ok(())
+    }
+
+    pub fn progress(&self) -> Progress {
+        let mut progress = Progress {
+            total: self.segments.len(),
+            ..Progress::default()
+        };
+        for segment in &self.segments {
+            match RowStatus::of(segment) {
+                RowStatus::Untranslated => progress.untranslated += 1,
+                RowStatus::Draft => progress.draft += 1,
+                RowStatus::Translated => progress.translated += 1,
+                RowStatus::Reviewed => progress.reviewed += 1,
+                RowStatus::Rejected => progress.rejected += 1,
+            }
+        }
+        progress
+    }
+
+    /// Save the target text of `row`. Typing into a segment that had no
+    /// status beyond draft leaves it a draft; the status is not touched.
+    ///
+    /// Returns whether anything changed.
+    pub fn set_target(&mut self, row: usize, text: &str) -> Result<bool, EditProblem> {
+        let unchanged = self
+            .segments
+            .get(row)
+            .ok_or(EditProblem::NoSuchRow)?
+            .target
+            == text;
+        if unchanged {
+            return Ok(false);
+        }
+        self.apply(
+            row,
+            SegmentPatch {
+                target: FieldChange::Set(text.to_string()),
+                ..SegmentPatch::default()
+            },
+        )
+    }
+
+    /// Confirm `row`: save `text` if it differs and mark the segment
+    /// reviewed, in one operation. `reviewed` is what the Tauri shell's
+    /// confirm sets.
+    pub fn confirm(&mut self, row: usize, text: &str) -> Result<bool, EditProblem> {
+        let segment = self.segments.get(row).ok_or(EditProblem::NoSuchRow)?;
+        let target = if segment.target == text {
+            FieldChange::Keep
+        } else {
+            FieldChange::Set(text.to_string())
+        };
+        if target.is_keep() && segment.status == SegmentStatus::Reviewed {
+            return Ok(false);
+        }
+        self.apply(
+            row,
+            SegmentPatch {
+                target,
+                status: FieldChange::Set(SegmentStatus::Reviewed),
+                ..SegmentPatch::default()
+            },
+        )
+    }
+
+    /// The next row after `row` that still needs a translation, wrapping
+    /// around once. `None` when every other row has one.
+    pub fn next_untranslated(&self, row: usize) -> Option<usize> {
+        let count = self.segments.len();
+        (1..count)
+            .map(|step| (row + step) % count)
+            .find(|index| RowStatus::of(&self.segments[*index]) == RowStatus::Untranslated)
+    }
+
+    fn apply(&mut self, row: usize, patch: SegmentPatch) -> Result<bool, EditProblem> {
+        let segment = self.segments.get(row).ok_or(EditProblem::NoSuchRow)?;
+        let segment_id = segment.id;
+        let outcome = edit::apply_edit(
+            &self.db,
+            &EditSegmentRequest {
+                operation_id: OperationId(Uuid::new_v4()),
+                actor_id: ActorId(ACTOR.to_string()),
+                segment_id,
+                expected_revision: RevisionToken(segment.revision),
+                patch,
+                draft_key: None,
+            },
+        )
+        .map_err(|error| EditProblem::Failed(error.to_string()))?;
+
+        match outcome {
+            ApplyOutcome::Applied { value, .. } => {
+                self.reload_row(row, segment_id)?;
+                Ok(value.changed)
+            }
+            ApplyOutcome::Conflict { .. } => {
+                self.reload_row(row, segment_id)?;
+                Err(EditProblem::Conflict)
+            }
+            ApplyOutcome::Rejected { code, message } => {
+                // A stale revision is reported as a rejection by the edit
+                // service; show it as the conflict it is and reload.
+                if code.contains("stale") || code.contains("revision") {
+                    self.reload_row(row, segment_id)?;
+                    return Err(EditProblem::Conflict);
+                }
+                Err(EditProblem::Rejected { code, message })
+            }
+        }
+    }
+
+    fn reload_row(&mut self, row: usize, segment_id: Uuid) -> Result<(), EditProblem> {
+        let fresh = SegmentRepository::new(&self.db)
+            .get_segment(&segment_id)
+            .map_err(|error| EditProblem::Failed(error.to_string()))?
+            .ok_or_else(|| EditProblem::Failed("the segment no longer exists".to_string()))?;
+        self.segments[row] = fresh;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use housecat_core::models::{FileFormat, FileStats, LanguageCode};
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        db: Arc<Database>,
+        project_id: Uuid,
+    }
+
+    fn fixture(sources: &[&str]) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::new(dir.path().join("slint.db")).unwrap());
+        let project = Project::new(
+            "Slint slice".into(),
+            LanguageCode::new_unchecked("ja"),
+            LanguageCode::new_unchecked("en"),
+            dir.path().to_path_buf(),
+        );
+        let repo = ProjectRepository::new(&db);
+        repo.create_project(&project).unwrap();
+        let now = housecat_core::models::Segment::new(Uuid::new_v4(), project.id, 0, String::new())
+            .created_at;
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            filename: "scene.txt".into(),
+            format: FileFormat::Txt,
+            relative_path: "scene.txt".into(),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats {
+                total_segments: sources.len() as u32,
+                translated_segments: 0,
+                total_words: 0,
+                translated_words: 0,
+            },
+            metadata: Default::default(),
+        };
+        repo.add_file(&file).unwrap();
+        let segments: Vec<Segment> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| Segment::new(file.id, project.id, index as u32, source.to_string()))
+            .collect();
+        SegmentRepository::new(&db)
+            .bulk_insert_segments(&segments)
+            .unwrap();
+        Fixture {
+            _dir: dir,
+            db,
+            project_id: project.id,
+        }
+    }
+
+    fn opened(fixture: &Fixture) -> Workspace {
+        let mut workspace = Workspace::new(fixture.db.clone()).unwrap();
+        let index = workspace
+            .projects
+            .iter()
+            .position(|project| project.id == fixture.project_id)
+            .unwrap();
+        workspace.open_project(index).unwrap();
+        workspace
+    }
+
+    #[test]
+    fn opening_a_project_lists_its_files_and_loads_the_first() {
+        let fixture = fixture(&["おはよう。", "ありがとう。", "さようなら。"]);
+        let mut workspace = Workspace::new(fixture.db.clone()).unwrap();
+        assert_eq!(workspace.projects.len(), 1);
+        assert!(workspace.current_project().is_none());
+        assert!(workspace.segments.is_empty());
+
+        workspace.open_project(0).unwrap();
+        assert_eq!(workspace.current_project().unwrap().name, "Slint slice");
+        assert_eq!(workspace.files.len(), 1);
+        assert_eq!(workspace.current_file().unwrap().filename, "scene.txt");
+        let sources: Vec<&str> = workspace.segments.iter().map(|s| s.source.as_str()).collect();
+        assert_eq!(sources, ["おはよう。", "ありがとう。", "さようなら。"]);
+        assert_eq!(
+            workspace.progress(),
+            Progress {
+                total: 3,
+                untranslated: 3,
+                ..Progress::default()
+            }
+        );
+        assert!(workspace.open_project(7).is_err());
+        assert!(workspace.open_file(7).is_err());
+    }
+
+    #[test]
+    fn typing_saves_the_target_through_the_edit_service_and_keeps_the_status() {
+        let fixture = fixture(&["おはよう。", "ありがとう。"]);
+        let mut workspace = opened(&fixture);
+        let before = workspace.segments[0].revision;
+
+        assert_eq!(workspace.set_target(0, "Good morning."), Ok(true));
+        assert_eq!(workspace.segments[0].target, "Good morning.");
+        assert_eq!(workspace.segments[0].status, SegmentStatus::Draft);
+        assert_eq!(RowStatus::of(&workspace.segments[0]), RowStatus::Draft);
+        assert!(workspace.segments[0].revision > before);
+
+        // The same text again writes nothing.
+        let revision = workspace.segments[0].revision;
+        assert_eq!(workspace.set_target(0, "Good morning."), Ok(false));
+        assert_eq!(workspace.segments[0].revision, revision);
+
+        // It is in the database, and in the operation ledger under this actor.
+        let stored = SegmentRepository::new(&fixture.db)
+            .get_segment(&workspace.segments[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.target, "Good morning.");
+        let conn = fixture.db.get().unwrap();
+        let operations: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM operations WHERE actor_id = ?1",
+                [ACTOR],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(operations, 1);
+
+        assert_eq!(workspace.set_target(9, "x"), Err(EditProblem::NoSuchRow));
+    }
+
+    #[test]
+    fn confirm_saves_the_text_and_marks_the_segment_reviewed_in_one_operation() {
+        let fixture = fixture(&["おはよう。", "ありがとう。", "さようなら。"]);
+        let mut workspace = opened(&fixture);
+
+        assert_eq!(workspace.confirm(0, "Good morning."), Ok(true));
+        assert_eq!(workspace.segments[0].target, "Good morning.");
+        assert_eq!(workspace.segments[0].status, SegmentStatus::Reviewed);
+        assert_eq!(RowStatus::of(&workspace.segments[0]), RowStatus::Reviewed);
+        // Confirming a confirmed, unchanged segment does nothing.
+        assert_eq!(workspace.confirm(0, "Good morning."), Ok(false));
+
+        let conn = fixture.db.get().unwrap();
+        let operations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(operations, 1);
+
+        assert_eq!(workspace.next_untranslated(0), Some(1));
+        assert_eq!(workspace.next_untranslated(2), Some(1));
+        workspace.confirm(1, "Thank you.").unwrap();
+        workspace.confirm(2, "Goodbye.").unwrap();
+        assert_eq!(workspace.next_untranslated(0), None);
+        assert_eq!(
+            workspace.progress(),
+            Progress {
+                total: 3,
+                reviewed: 3,
+                ..Progress::default()
+            }
+        );
+    }
+
+    #[test]
+    fn an_edit_over_a_segment_changed_elsewhere_is_a_conflict_and_reloads_the_row() {
+        let fixture = fixture(&["おはよう。"]);
+        let mut first = opened(&fixture);
+        let mut second = opened(&fixture);
+
+        assert_eq!(first.set_target(0, "Good morning."), Ok(true));
+        // `second` still holds the old revision.
+        assert_eq!(second.set_target(0, "Morning!"), Err(EditProblem::Conflict));
+        // Its row now shows what is stored, and the stored text is the first edit.
+        assert_eq!(second.segments[0].target, "Good morning.");
+        let stored = SegmentRepository::new(&fixture.db)
+            .get_segment(&first.segments[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.target, "Good morning.");
+        // After the reload the same translator can try again and succeed.
+        assert_eq!(second.set_target(0, "Morning!"), Ok(true));
+    }
+
+    #[test]
+    fn a_locked_segment_refuses_the_edit_with_the_services_reason() {
+        let fixture = fixture(&["おはよう。"]);
+        let mut workspace = opened(&fixture);
+        SegmentRepository::new(&fixture.db)
+            .set_segment_locked(&workspace.segments[0].id, true)
+            .unwrap();
+        workspace.open_file(0).unwrap();
+        let problem = workspace.set_target(0, "Good morning.").unwrap_err();
+        assert!(
+            matches!(problem, EditProblem::Rejected { .. }),
+            "{problem:?}"
+        );
+        assert_eq!(workspace.segments[0].target, "");
+    }
+
+    #[test]
+    fn row_status_shows_an_empty_draft_as_untranslated() {
+        let mut segment = Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, "s".into());
+        assert_eq!(RowStatus::of(&segment), RowStatus::Untranslated);
+        segment.target = "t".into();
+        assert_eq!(RowStatus::of(&segment), RowStatus::Draft);
+        segment.status = SegmentStatus::Approved;
+        assert_eq!(RowStatus::of(&segment), RowStatus::Reviewed);
+        segment.status = SegmentStatus::Rejected;
+        assert_eq!(RowStatus::of(&segment), RowStatus::Rejected);
+    }
+}

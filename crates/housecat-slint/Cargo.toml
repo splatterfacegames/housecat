@@ -1,0 +1,49 @@
+[package]
+name = "housecat-slint"
+version = "0.1.0"
+description = "HouseCat desktop shell on jethaForge's Slint shell (replaces the Tauri + React shell slice by slice)"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "housecat-slint"
+path = "src/main.rs"
+
+[dependencies]
+housecat-core = { path = "../housecat-core" }
+uuid = { version = "1.11", features = ["v4"] }
+# Only for `--snapshot`, which writes the window's own pixels for a launch check.
+png = "0.18"
+
+# jethaForge's Slint shell, pinned by rev (jethaForge main after PR #66).
+# The slint line must match the one
+# in that crate's Cargo.toml exactly: same fork, same rev, same features.
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "085e26ff8921faa4f72e530504d49e0612363b35" }
+slint = { git = "https://github.com/jethac/slint.git", rev = "53d838e34f5a67270765d7342e7efc963e107b01", default-features = false, features = [
+  "std",
+  "compat-1-2",
+  "backend-winit",
+  "renderer-skia",
+  "accessibility",
+  "unstable-wgpu-30",
+] }
+
+[build-dependencies]
+slint-build = { git = "https://github.com/jethac/slint.git", rev = "53d838e34f5a67270765d7342e7efc963e107b01" }
+
+[dev-dependencies]
+tempfile = "3.14"
+
+# Its own workspace root, like tools-frontend-slint itself. Cargo.lock here
+# starts from jethaForge's lockfile for the Slint tree and the repo root's for
+# housecat-core; see docs/slint-port.md.
+[workspace]
+
+[profile.dev]
+debug = 1
+
+# Skia text shaping and the renderer are unusably slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 2

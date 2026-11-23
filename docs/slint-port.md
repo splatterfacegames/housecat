@@ -1,0 +1,301 @@
+# Porting HouseCat to the Slint shell
+
+Decision (2026-11-23): HouseCat moves from Tauri + React to jethaForge's Slint
+shell. This file is the plan and the running record. The Slint shell is the
+crate `crates/housecat-slint` (binary `housecat-slint`).
+
+Rules:
+
+- `housecat-core::services` stays the one place for orchestration. The Slint
+  shell calls core directly; there is no IPC layer and no command enum.
+- `housecat-headless` (CLI and MCP) is not touched by the port.
+- The port goes in slices. A slice's React copy is deleted only after the
+  Slint slice reaches parity, and "parity" is the checklist in this file,
+  ticked with evidence.
+- Shell gaps are reported to the jethaForge lane and fixed there. HouseCat
+  does not patch jethaForge or the Slint fork.
+
+## Pins
+
+| What | Pin |
+|---|---|
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `085e26ff8921faa4f72e530504d49e0612363b35` (jethaForge `main`: ProseEditor with find and replace, a context menu and `decorations`) |
+| `slint`, `slint-build` | `jethac/slint` rev `53d838e34f5a67270765d7342e7efc963e107b01` (Slint 1.20 plus the fork's undoable `replace-selection` / `replace-range`), the same line and features as in `tools-frontend-slint/Cargo.toml` |
+
+This pin has `ProseEditor.replace-selection` / `replace-range` (one undo step each), which the TM, MT, glossary and QA-fix slices need, and the `Announcement` pattern the grid now uses for screen readers.
+
+### Why `housecat-slint` is its own cargo workspace
+
+The crate is excluded from the root workspace and has its own `Cargo.lock`,
+the same way `tools-frontend-slint` keeps itself apart in jethaForge. Putting
+it in the root workspace was tried and failed three ways:
+
+1. The root lockfile's `objc2` 0.6.4 and `smallvec` 1.16.0 (held by Tauri and
+   rusqlite) conflict with what Slint's `fontique` needs.
+2. With those bumped, a fresh resolution picks `prettyplease` 0.3 and `syn` 3
+   for `bindgen` 0.73.2, which does not compile.
+3. With that pinned, `wgpu-hal` 30.0.2 and `gpu-allocator` 0.28 end up on
+   different `windows` crate versions and do not compile.
+
+All three come from sharing one lockfile with the Tauri tree: cargo reuses
+versions Tauri already locked and pairs them with newer ones the Slint tree
+pulls in. The jethaForge lane confirmed that a standalone workspace with a
+fresh resolution builds, and documented the rule in the shell crate's README.
+
+The lockfile here was built in two steps, and should be rebuilt the same way:
+
+1. Slint, Skia and wgpu entries come from
+   `crates/tools-frontend-slint/Cargo.lock` at the pinned rev (the
+   combination jethaForge's CI tests).
+2. `housecat-core`'s own dependencies are pinned to the versions in the root
+   `Cargo.lock`. A fresh resolution picked `zip` 2.6.1, which
+   `db/project_backup.rs` does not compile against (the root lock has 2.4.2).
+   A handful could not be pinned back because the Slint tree needs newer ones
+   (`rustls`, `lindera-dictionary`, `jiff`, `ureq-proto`).
+
+Consequences:
+
+- `cargo test --workspace` at the repo root does **not** build or test the
+  Slint shell. Its gate is
+  `cargo test --manifest-path crates/housecat-slint/Cargo.toml`.
+- `housecat-core` is compiled against a second lockfile for the Slint binary.
+  Core's own tests still run against the root lockfile. When Tauri is removed
+  the two can be merged.
+- When bumping the jethaForge pin, re-seed the Slint entries of this lockfile
+  from jethaForge's at the new rev.
+
+## The spike's verdict, and what it means here
+
+jethaForge's verdict was go, with caveats (`docs/slint-text-tools.md` in
+jethaForge). The ones that shape HouseCat:
+
+| Caveat | What HouseCat does |
+|---|---|
+| The real Microsoft IME was not tried (candidate window, reconversion). | **Blocks calling the editor slice done.** HouseCat translates Japanese. It is on the manual checklist below. |
+| Setting the editor's text from code clears undo; no insert-at-caret. | Per-segment undo is the app's job. Not built. Inserting a TM match, MT result or glossary term will not be undoable with Ctrl+Z until the fork changes. |
+| Inline tags cannot be components inside text. | Tags will be literal text with a Tag mark. Deleting a tag as one unit needs key handling. Not built. |
+| Fixed-height rows only. | The grid uses one row height and a separate editor for the active segment, as the spike does. |
+| No wavy underline, no background highlight, no click on a mark in an editor. | QA and glossary marks will be underline or colour only. |
+| No spell check, no editor context menu, no find and replace. | Find and replace has to be built in the app (core already has `find_in_project`). Spell check is lost unless added to the shell. |
+
+## Slices
+
+The 133 Tauri commands, grouped by the slice that replaces them. A command is
+"mapped" when the Slint shell calls the same core function the command calls.
+
+### 1. Project open, editor and segment grid
+
+| Tauri command | Core call | Slint slice 1 |
+|---|---|---|
+| `list_projects` | `ProjectRepository::list_projects` | mapped |
+| `list_project_files` | `ProjectRepository::list_files` | mapped |
+| `list_segments_by_file` | `SegmentRepository::list_segments_by_file` | mapped |
+| `apply_segment_edit` | `services::edit::apply_edit` | mapped (target text, confirm) |
+| `update_segment_target`, `confirm_segment` | repository writes without a revision check | not ported on purpose: the Slint shell saves and confirms through `apply_edit` only |
+| `get_segment`, `get_segment_with_context` | `SegmentRepository` | not needed yet (the grid holds the file's segments) |
+| `create_project`, `get_project`, `update_project`, `delete_project` | `ProjectRepository` | not built |
+| `get_project_stats`, `calculate_project_stats` | `ProjectRepository`, stats | status-bar counts only |
+| `import_file`, `reimport_file`, `export_file` | `parser`, repositories (orchestrated in the Tauri command today) | not built. **The import and export orchestration lives in `src-tauri/src/commands/file.rs`, not in `services`.** It has to move into core before the Slint shell can call it. |
+| `lock_segment`, `add_segment_note`, `get_segment_notes` | `SegmentRepository` | lock is shown and respected; cannot be toggled; notes not built |
+| `find_in_project`, `replace_in_project` | implemented in the Tauri command | not built; same move-to-core needed |
+| `apply_segment_batch`, `undo_segment_batch`, `apply_grid_propagation_batch`, `discover_batch_recovery`, `resume_batch_operation`, `acknowledge_batch_operation` | `services::batch_edit` | not built |
+| `start_watching_project`, `stop_watching_project`, `is_watching_project` | shell-owned `notify` watcher | not built |
+
+Built in slice 1 so far (`crates/housecat-slint`):
+
+- Project list and file list; opening a project opens its first file.
+- Segment grid: virtualised `ListView`, lazy Rust model, fixed 32 px rows,
+  status badge, source, target, lock marker; keyboard navigation (arrows,
+  PgUp/PgDn, Home/End, Enter to edit, Esc back to the grid).
+- Source pane and a `ProseEditor` for the active segment's target.
+- Autosave 800 ms after typing stops, and before any row, file or project
+  change and on close; Ctrl+S saves now.
+- Confirm (Ctrl+Enter): saves the text and sets `reviewed` in one ledger
+  operation, then moves to the next untranslated segment.
+- A stale revision is shown as a conflict, the row is reloaded and the edit is
+  not written. A locked segment is read-only.
+- Light and dark theme, menus and the Ctrl+K palette from the shell.
+
+Parity checklist for slice 1 (React behaviour the Slint slice must match
+before the React editor is deleted). Unticked means not done or not checked.
+
+- [ ] Create, rename and delete a project
+- [ ] Import a file (all formats in the picker) and export it
+- [ ] Reimport with reconciliation
+- [x] Open a project and a file; segments in file order (tested in `workspace.rs`)
+- [x] Edit a target; it is saved through the revision-checked edit service (tested)
+- [x] Confirm sets `reviewed` and advances (unit-tested for the state change; the advance, autosave, Ctrl+S and grid keys are covered by the real-key editor check below)
+- [x] A concurrent edit is refused and the row reloads (tested)
+- [x] A locked segment refuses edits (tested)
+- [ ] Segment filter and search; find and replace
+- [ ] Inline tags shown, protected and checked
+- [ ] Segment notes
+- [ ] Batch edit, propagation, undo of a batch, crash recovery of a batch
+- [ ] Per-segment undo and redo across programmatic inserts
+- [ ] Go-to-next-untranslated setting (the Slint slice always does this)
+- [ ] Draft recovery after a crash (`edit_drafts`)
+- [ ] File watcher: new files detected
+- [ ] 50k-segment file opens and scrolls acceptably **with HouseCat's real model** (the spike measured its own)
+- [x] Japanese typed with the Microsoft IME in the target editor: automated, 17 of 17 checks (see "IME check" below)
+- [ ] Screen reader reads the grid rows and the editor (manual)
+
+### 2. TM and MT
+
+`create_tm`, `get_tm`, `list_tms`, `delete_tm`, `find_tm_matches`,
+`add_tu_to_tm`, `concordance_search` (`services::tm_match`, `tm_write`);
+`import_tmx`, `import_bilingual_to_tm`, `export_tmx` (`services::tmx_io`);
+`pretranslate_project` (`services::pretranslate`); the thirteen `mt` commands
+(`mt::*` providers, key lookup through `secrets`). Not started.
+
+### 3. QA
+
+`run_qa_check`, `run_batch_qa`, `get_default_qa_profile` (`services::qa`).
+Marks in the editor are limited to underline and colour. Not started.
+
+### 4. Glossary
+
+The eleven `glossary` commands (`GlossaryRepository`,
+`services::glossary_io`). Not started.
+
+### 5. Characters and voice
+
+The nineteen `character` commands and six `voice` commands
+(`services::character`, `services::voice`). The Byron kit panels (glossary,
+voice, reference, notes) belong here and in slice 4; the services exist on
+branch `byron/kit-integration`. Not started.
+
+### 6. Git and recovery
+
+The twenty-eight `git` commands (`git::*`, `services::git_diff`);
+`backup_project`, `restore_project`, `restore_project_portable`
+(`db::project_backup`). Not started.
+
+### 7. Settings and onboarding
+
+`get_settings`, `save_settings`, `get_data_directory`, `open_logs_directory`,
+`record_backend_failure`, `set_secret`, `get_secret`. The shell has a settings
+screen (`ShellSettings`); HouseCat supplies the definitions. Not started.
+
+## Work that has to happen in core first
+
+The port found orchestration that is still in the Tauri shell and so cannot be
+called from Slint without copying it, which the architecture rule forbids:
+
+1. File import, reimport and export (`src-tauri/src/commands/file.rs`).
+2. Find and replace in a project (`src-tauri/src/commands/segment.rs`).
+3. Project statistics (`src-tauri/src/commands/project.rs`,
+   `calculate_project_stats`).
+
+Each needs a `services::` function that the Tauri command, the CLI and the
+Slint shell all call. The headless CLI has its own copy of import and export
+today (`crates/housecat-headless/src/cli/file.rs`), which is the same problem.
+
+## Editor check (automated, real keys)
+
+`crates/housecat-slint/checks/editor-check.sh <housecat-slint.exe>
+<housecat-headless.exe> <ui-harness dir> <work dir>` builds a scratch database
+(one project, a four-line Japanese file), drives the window with real key
+presses through jethaForge's `tools/ui-harness`, reads the window back through
+UI Automation, then reads the database.
+
+Run on 2026-11-23 (harness at `eb635f9`): **11 window checks and 7 database
+checks passed, 0 failed.** It types a target, sees "Unsaved", confirms with
+Ctrl+Enter and lands on segment 2 with an empty editor and "1 reviewed" in the
+status bar; types again and waits for autosave; Esc, Down, Enter into segment
+3, types, Ctrl+S; goes back up and finds segment 2's saved text. The database
+then holds segment 1 `reviewed` at revision 1, segments 2 and 3 as drafts with
+the typed text, segment 4 untouched, and exactly three `edit_segment`
+operations by `desktop:local`.
+
+After the re-pin to `57d2af0` the check was run twice more. The first of
+those failed (1 window check, "Unsaved while typing", and 4 database checks:
+no edit had been stored); the second passed 11 and 7. Three cargo builds were
+running on the machine during the failed run. The cause was not found, so
+treat one failure of this check as a reason to look, not as noise.
+
+The failure was a race in the check, not in the app: the script looked for
+"Unsaved" through UI Automation while the 800 ms autosave timer was running,
+and on a busy machine the save won. `HOUSECAT_AUTOSAVE_MS` now sets the delay
+(the check uses 4000 and waits for the autosave where it tests it).
+
+Run on 2026-11-24 after merging `master` (schema 10, the integration merge)
+and re-pinning to jethaForge `085e26f`, with a headless binary built from the
+same `master` and the harness at `085e26f`: **11 window checks and 7 database
+checks passed, 0 failed**, on the first run.
+
+This is the selftest pattern for later slices: a scenario script per slice,
+window state through UI Automation, stored state from the database.
+
+## IME check (automated)
+
+`crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`
+runs jethaForge's `tools/ui-harness/Test-Ime.ps1` against the target editor:
+the real Microsoft Japanese IME, real key presses, state read back through UI
+Automation. The harness takes the machine-wide run lock (`D:/build/ui-harness.lock`)
+itself and refuses to send a key unless the app window is in front.
+
+Run on 2026-11-23 against jethaForge `tools/ui-harness` at `eb635f9` (PR #67)
+and this crate at jethaForge `f32c66f`: **17 passed, 0 failed.** It covers
+focus, layout and IME state, hiragana composition shown inline, the "IME
+composing" hint, Space converting to kanji, Enter committing once at the
+caret, the caret after the commit, Ctrl+Z removing the commit, Esc cancelling
+a second composition, and Latin typing with the IME closed.
+
+Run again on 2026-11-24 on the binary re-pinned to jethaForge `085e26f`
+(harness at `085e26f`): **17 passed, 0 failed.**
+
+Not covered by that check: the candidate window's position, reconversion of
+committed text, Chinese and Korean IMEs, and composing next to a tag.
+
+## NVDA check (automated)
+
+`crates/housecat-slint/checks/nvda-check.sh <housecat-slint.exe>
+<housecat-headless.exe> <ui-harness dir> <work dir>` runs jethaForge's
+`tools/ui-harness/Test-Nvda.ps1` with the steps in
+`checks/housecat-nvda.psd1`: a portable NVDA whose speech is read from its
+log (nothing is audible), real key presses, a scratch project.
+
+Run on 2026-11-24 (this crate and the harness at jethaForge `085e26f`): **25
+passed, 0 failed.** NVDA announces the target editor ("Target text", "edit"),
+the grid ("Segment grid"), each row arrived at with its number and status
+("Segment 2", "untranslated"; after a confirm, "reviewed"), typed characters,
+the command palette as a dialog with its highlighted command, and the menu
+bar buttons and first menu item.
+
+An earlier run (19 of 22, on the previous pin) had two steps in the wrong
+order in the step file and one unexplained silence on "Esc returns to the
+grid"; that step passes now. jethaForge notes that NVDA can speak many seconds
+late while builds are running, so a single failure should be rerun on a quiet
+machine before it is believed.
+
+Not covered: Narrator, JAWS, braille output, and what is read for a segment's
+source text or tags.
+
+## Manual checklist (needs a person at the machine)
+
+Items 1 and 4 are covered by the automated IME and NVDA checks above, apart
+from the points those sections list as not covered.
+
+Run `housecat-slint --db <scratch.db>` on a database that has a project.
+
+1. Type Japanese into the target editor with the Microsoft IME. The
+   candidate window appears at the caret; composing text is underlined inline;
+   Enter commits; Esc cancels and leaves the text unchanged; reconversion
+   (select committed text, press 変換) works or is noted as missing.
+2. Type until autosave fires (the "Unsaved" status item disappears), close the
+   window, reopen: the text is there.
+3. Ctrl+Enter confirms and moves to the next untranslated row; the badge
+   changes to reviewed.
+4. With Narrator on, arrow through the grid: each row is read as "Segment N,
+   status: source". Tab into the editor: it is announced as "Target text".
+5. Open the same database in the Tauri app, edit a segment there, then edit
+   the same segment in the Slint app without reloading: the Slint app reports
+   a conflict and shows the Tauri app's text.
+
+## Gates after the port
+
+Per GOAL.md: `cargo test --workspace` from the repo root, plus
+`cargo test --manifest-path crates/housecat-slint/Cargo.toml` while the Slint
+shell is its own workspace, then the Slint release build in place of
+`tauri:build`. `npm run typecheck` and `npm run lint`
+are retired when the last React file is deleted, not before.
