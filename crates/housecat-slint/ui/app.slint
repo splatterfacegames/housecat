@@ -231,7 +231,9 @@ export component AppWindow inherits WorkspaceShell {
                 }
             }
             Rectangle { height: 1px; background: Theme.color.border; }
-            PaneTitle { text: "Target"; hint: "Esc back to grid · Alt+↓ / Alt+↑ next / previous · Ctrl+Enter confirm"; }
+            // While the IME is composing, the hint shows the text being composed. It is
+            // also how the automated IME check (jethaForge tools/ui-harness) sees it.
+            PaneTitle { text: "Target"; hint: target.composing ? "IME composing: " + target.preedit-text : "Esc back to grid · Alt+↓ / Alt+↑ next / previous · Ctrl+Enter confirm"; }
             target := ProseEditor {
                 height: 150px;
                 label: "Target text";

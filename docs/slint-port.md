@@ -136,7 +136,7 @@ before the React editor is deleted). Unticked means not done or not checked.
 - [ ] Draft recovery after a crash (`edit_drafts`)
 - [ ] File watcher: new files detected
 - [ ] 50k-segment file opens and scrolls acceptably **with HouseCat's real model** (the spike measured its own)
-- [ ] Japanese typed with the Microsoft IME in the target editor (manual)
+- [x] Japanese typed with the Microsoft IME in the target editor: automated, 17 of 17 checks (see "IME check" below)
 - [ ] Screen reader reads the grid rows and the editor (manual)
 
 ### 2. TM and MT
@@ -190,7 +190,31 @@ Each needs a `services::` function that the Tauri command, the CLI and the
 Slint shell all call. The headless CLI has its own copy of import and export
 today (`crates/housecat-headless/src/cli/file.rs`), which is the same problem.
 
+## IME check (automated)
+
+`crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`
+runs jethaForge's `tools/ui-harness/Test-Ime.ps1` against the target editor:
+the real Microsoft Japanese IME, real key presses, state read back through UI
+Automation. It takes the machine-wide harness lock (`D:/build/ui-harness.lock`)
+and the harness refuses to send a key unless the app window is in front.
+
+Run on 2026-11-23 against jethaForge `tools/ui-harness` at `b1504b7` (PR #67)
+and this crate at jethaForge `f32c66f`: **17 passed, 0 failed.** It covers
+focus, layout and IME state, hiragana composition shown inline, the "IME
+composing" hint, Space converting to kanji, Enter committing once at the
+caret, the caret after the commit, Ctrl+Z removing the commit, Esc cancelling
+a second composition, and Latin typing with the IME closed.
+
+Not covered by that check: the candidate window's position, reconversion of
+committed text, Chinese and Korean IMEs, and composing next to a tag.
+
 ## Manual checklist (needs a person at the machine)
+
+Items 1 and 4 are being replaced by the automated IME check above and by
+jethaForge's NVDA check (`Test-Nvda.ps1`, not yet run on this crate: the grid
+needs the `Announcement` pattern from jethaForge PR #67 first, or NVDA is
+silent while arrowing through rows).
+
 
 Run `housecat-slint --db <scratch.db>` on a database that has a project.
 
