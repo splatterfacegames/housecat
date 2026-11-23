@@ -19,10 +19,10 @@ Rules:
 
 | What | Pin |
 |---|---|
-| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `f32c66fa7da728abe58bead6c12b682ee2d779b0` (jethaForge `main`, after PR #66) |
-| `slint`, `slint-build` | `jethac/slint` rev `f40541c88eefb16bf6f8544fc87ad65f27469772` (Slint 1.20), the same line and features as in `tools-frontend-slint/Cargo.toml` |
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `57d2af0da8e7bddb3dd378222490a74568a6ad81` (jethaForge `main`, after PRs #66 to #68) |
+| `slint`, `slint-build` | `jethac/slint` rev `cf25089e686ad6b5c9a28241796d764959ff6ff2` (Slint 1.20 plus the fork's undoable `replace-selection` / `replace-range`), the same line and features as in `tools-frontend-slint/Cargo.toml` |
 
-The next re-pin brings the Slint fork change for insert-at-caret that keeps undo; the jethaForge lane will announce it.
+This pin has `ProseEditor.replace-selection` / `replace-range` (one undo step each), which the TM, MT, glossary and QA-fix slices need, and the `Announcement` pattern the grid now uses for screen readers.
 
 ### Why `housecat-slint` is its own cargo workspace
 
@@ -206,6 +206,12 @@ status bar; types again and waits for autosave; Esc, Down, Enter into segment
 then holds segment 1 `reviewed` at revision 1, segments 2 and 3 as drafts with
 the typed text, segment 4 untouched, and exactly three `edit_segment`
 operations by `desktop:local`.
+
+After the re-pin to `57d2af0` the check was run twice more. The first of
+those failed (1 window check, "Unsaved while typing", and 4 database checks:
+no edit had been stored); the second passed 11 and 7. Three cargo builds were
+running on the machine during the failed run. The cause was not found, so
+treat one failure of this check as a reason to look, not as noise.
 
 This is the selftest pattern for later slices: a scenario script per slice,
 window state through UI Automation, stored state from the database.

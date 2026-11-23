@@ -5,7 +5,7 @@
 // ListView with one fixed row height over a lazy Rust model, and one
 // ProseEditor for the active segment's target.
 import { ListView } from "std-widgets.slint";
-import { Theme, WorkspaceShell, Label, Paragraph, ProseEditor, MarkedText, StatusBadge, SegmentStatus } from "@jethaforge";
+import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus } from "@jethaforge";
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus } from "@jethaforge";
 
@@ -91,6 +91,9 @@ export component AppWindow inherits WorkspaceShell {
     in property <[ListEntry]> files;
     in property <int> current-file: -1;
     in property <[SegmentRow]> segments;
+    /// What a screen reader should say for the current row (set from Rust
+    /// whenever the selection or the row's content changes).
+    in property <string> current-announcement;
     in-out property <int> current-row: 0;
     in property <string> source-text;
     in property <styled-text> source-marks;
@@ -153,6 +156,12 @@ export component AppWindow inherits WorkspaceShell {
             PaneTitle { text: "Segments"; hint: "Ctrl+G grid · ↑↓ PgUp PgDn Home End · Enter edit · Ctrl+Enter confirm"; }
             grid-keys := FocusScope {
                 vertical-stretch: 1;
+                // The stop a screen reader lands on. Focus stays here while the
+                // selection moves, so each row is spoken through the
+                // Announcement below (without it NVDA is silent in the grid).
+                accessible-role: groupbox;
+                accessible-label: "Segment grid";
+                accessible-description: "Arrow keys move between segments, Enter edits the target";
                 key-pressed(event) => {
                     if (event.text == Key.DownArrow) { root.select-row(root.current-row + 1); return accept; }
                     if (event.text == Key.UpArrow) { root.select-row(root.current-row - 1); return accept; }
@@ -206,6 +215,7 @@ export component AppWindow inherits WorkspaceShell {
                     }
                 }
                 if grid-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
+                Announcement { text: root.current-announcement; }
                 if root.segments.length == 0: Label {
                     x: 12px;
                     y: 12px;

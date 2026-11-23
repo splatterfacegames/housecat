@@ -242,7 +242,36 @@ impl App {
         self.window.set_source_text(source.into());
         self.window.set_target_read_only(locked);
         self.window.set_target_text(target.into());
+        self.announce_row(row);
         self.refresh_status();
+    }
+
+    /// Tell a screen reader what the current row is: its number, its status
+    /// and its source text, the same words the row's own label carries.
+    fn announce_row(&self, row: usize) {
+        let workspace = self.workspace.borrow();
+        let text = workspace
+            .segments
+            .get(row)
+            .map(|segment| {
+                let status = match RowStatus::of(segment) {
+                    RowStatus::Untranslated => "untranslated",
+                    RowStatus::Draft => "draft",
+                    RowStatus::Translated => "translated",
+                    RowStatus::Reviewed => "reviewed",
+                    RowStatus::Rejected => "rejected",
+                };
+                format!(
+                    "Segment {}, {}{}: {}",
+                    segment.index + 1,
+                    status,
+                    if segment.locked { ", locked" } else { "" },
+                    segment.source
+                )
+            })
+            .unwrap_or_default();
+        drop(workspace);
+        self.window.set_current_announcement(text.into());
     }
 
     /// Write any unsaved typing. Returns `false` if it could not be saved, in
