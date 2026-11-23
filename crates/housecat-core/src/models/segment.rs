@@ -1,13 +1,15 @@
 //! Segment model - the core working unit in translation
 
-use chrono::{DateTime, Utc};
 use super::character::{AttributionSource, PhaseSource};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
+use super::operation_v2::{TargetState, TargetStateError};
+
 /// A translation segment (source + target pair)
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
 pub struct Segment {
     /// Unique identifier
@@ -23,6 +25,8 @@ pub struct Segment {
     pub source: String,
     /// Target text (translation)
     pub target: String,
+    /// Whether a target exists. A present target may intentionally be empty.
+    pub target_present: bool,
     /// Segment status
     pub status: SegmentStatus,
     /// Whether the segment is locked
@@ -73,6 +77,75 @@ pub struct Segment {
     pub phase_source: Option<PhaseSource>,
 }
 
+#[derive(Deserialize)]
+struct SegmentWire {
+    id: Uuid,
+    file_id: Uuid,
+    project_id: Uuid,
+    #[serde(rename = "segment_number")]
+    index: u32,
+    source: String,
+    target: String,
+    target_present: bool,
+    status: SegmentStatus,
+    locked: bool,
+    #[serde(default)]
+    staged: bool,
+    match_info: Option<MatchInfo>,
+    notes: Vec<SegmentNote>,
+    metadata: SegmentMetadata,
+    created_at: DateTime<Utc>,
+    modified_at: DateTime<Utc>,
+    modified_by: Option<String>,
+    #[serde(default)]
+    revision: i64,
+    #[serde(default)]
+    speaker_raw: Option<String>,
+    #[serde(default)]
+    speaker_id: Option<Uuid>,
+    #[serde(default)]
+    speaker_source: Option<AttributionSource>,
+    #[serde(default)]
+    phase_id: Option<Uuid>,
+    #[serde(default)]
+    phase_source: Option<PhaseSource>,
+}
+
+impl<'de> Deserialize<'de> for Segment {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = SegmentWire::deserialize(deserializer)?;
+        TargetState::try_new(raw.target.clone(), raw.target_present)
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            id: raw.id,
+            file_id: raw.file_id,
+            project_id: raw.project_id,
+            index: raw.index,
+            source: raw.source,
+            target: raw.target,
+            target_present: raw.target_present,
+            status: raw.status,
+            locked: raw.locked,
+            staged: raw.staged,
+            match_info: raw.match_info,
+            notes: raw.notes,
+            metadata: raw.metadata,
+            created_at: raw.created_at,
+            modified_at: raw.modified_at,
+            modified_by: raw.modified_by,
+            revision: raw.revision,
+            speaker_raw: raw.speaker_raw,
+            speaker_id: raw.speaker_id,
+            speaker_source: raw.speaker_source,
+            phase_id: raw.phase_id,
+            phase_source: raw.phase_source,
+        })
+    }
+}
+
 impl Segment {
     /// Create a new segment
     pub fn new(file_id: Uuid, project_id: Uuid, index: u32, source: String) -> Self {
@@ -84,6 +157,7 @@ impl Segment {
             index,
             source,
             target: String::new(),
+            target_present: false,
             status: SegmentStatus::Draft,
             locked: false,
             staged: false,
@@ -104,7 +178,7 @@ impl Segment {
 
     /// Check if segment has translation
     pub fn is_translated(&self) -> bool {
-        !self.target.is_empty()
+        self.target_present
     }
 
     /// Get source word count
@@ -127,11 +201,26 @@ impl Segment {
         self.target.chars().filter(|c| !c.is_whitespace()).count() as u32
     }
 
-    /// Update the target and touch timestamp
+    /// Update the target and touch timestamp.
+    ///
+    /// Temporary schema-1 bridge: empty means absent and nonempty means
+    /// present. Presence-aware callers use [`Segment::set_target_state`].
     pub fn set_target(&mut self, target: String) {
-        self.target = target;
+        self.set_target_state(TargetState::from_legacy(target));
+    }
+
+    /// Return the checked target state. Public fields are revalidated because
+    /// programmatic struct construction can bypass deserialization.
+    pub fn target_state(&self) -> Result<TargetState, TargetStateError> {
+        TargetState::try_new(self.target.clone(), self.target_present)
+    }
+
+    /// Set target text and presence as one semantic state.
+    pub fn set_target_state(&mut self, state: TargetState) {
+        self.target = state.target().to_owned();
+        self.target_present = state.is_present();
         self.modified_at = Utc::now();
-        if !self.target.is_empty() && self.status == SegmentStatus::Draft {
+        if self.target_present && self.status == SegmentStatus::Draft {
             self.status = SegmentStatus::Translated;
         }
     }
@@ -198,7 +287,6 @@ pub enum SegmentStatus {
     /// Rejected - needs revision
     Rejected,
 }
-
 
 impl SegmentStatus {
     /// Get display name
@@ -399,26 +487,47 @@ mod tests {
         let file_id = Uuid::new_v4();
         let project_id = Uuid::new_v4();
         let mut segment = Segment::new(file_id, project_id, 0, "Hello".to_string());
-        
+
         assert_eq!(segment.status, SegmentStatus::Draft);
         assert!(!segment.is_translated());
-        
+
         segment.set_target("Bonjour".to_string());
         assert_eq!(segment.status, SegmentStatus::Translated);
         assert!(segment.is_translated());
-        
+
+        segment.set_target(String::new());
+        assert!(!segment.target_present);
+
+        segment.status = SegmentStatus::Draft;
+        segment.set_target_state(TargetState::present(String::new()));
+        assert!(segment.is_translated());
+        assert_eq!(segment.target, "");
+
         segment.confirm();
         assert_eq!(segment.status, SegmentStatus::Reviewed);
     }
 
     #[test]
     fn serialized_shape_matches_shared_typescript_fixture() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../src/types/segment.contract.json")).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../src/types/segment.contract.json"))
+                .unwrap();
         let mut segment = Segment::new(Uuid::nil(), Uuid::nil(), 1, "Hello".to_string());
         segment.set_target("Bonjour".to_string());
-        segment.match_info = Some(MatchInfo { match_type: MatchType::Exact, score: 100, tm_id: Uuid::nil(), tu_id: Uuid::nil(), from_client_tm: false, original_source: Some("Hello".to_string()) });
-        segment.notes.push(SegmentNote::new("note".to_string(), NoteType::Context));
-        segment.notes.push(SegmentNote::new("warning".to_string(), NoteType::Warning));
+        segment.match_info = Some(MatchInfo {
+            match_type: MatchType::Exact,
+            score: 100,
+            tm_id: Uuid::nil(),
+            tu_id: Uuid::nil(),
+            from_client_tm: false,
+            original_source: Some("Hello".to_string()),
+        });
+        segment
+            .notes
+            .push(SegmentNote::new("note".to_string(), NoteType::Context));
+        segment
+            .notes
+            .push(SegmentNote::new("warning".to_string(), NoteType::Warning));
         let encoded = serde_json::to_value(segment).unwrap();
         assert_exact_keys(&encoded, &fixture);
         assert_exact_keys(&encoded["metadata"], &fixture["metadata"]);
@@ -427,15 +536,40 @@ mod tests {
         assert_eq!(encoded["match_info"]["from_client_tm"], false);
         assert_eq!(encoded["match_info"]["original_source"], "Hello");
         assert_eq!(encoded["notes"].as_array().unwrap().len(), 2);
-        for (actual, expected) in encoded["notes"].as_array().unwrap().iter().zip(fixture["notes"].as_array().unwrap()) {
+        for (actual, expected) in encoded["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(fixture["notes"].as_array().unwrap())
+        {
             assert_exact_keys(actual, expected);
         }
         assert!(encoded["modified_by"].is_null());
     }
 
+    #[test]
+    fn segment_wire_requires_consistent_target_presence() {
+        let mut segment = Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, "source".into());
+        segment.set_target("target".into());
+        let fixture = serde_json::to_value(segment).unwrap();
+        let valid: Segment = serde_json::from_value(fixture.clone()).unwrap();
+        assert!(valid.target_present);
+
+        let mut missing = fixture.clone();
+        missing.as_object_mut().unwrap().remove("target_present");
+        assert!(serde_json::from_value::<Segment>(missing).is_err());
+
+        let mut invalid = fixture;
+        invalid["target_present"] = serde_json::json!(false);
+        assert!(serde_json::from_value::<Segment>(invalid).is_err());
+    }
+
     fn assert_exact_keys(actual: &serde_json::Value, expected: &serde_json::Value) {
         let actual = actual.as_object().expect("serialized object");
         let expected = expected.as_object().expect("fixture object");
-        assert_eq!(actual.keys().collect::<std::collections::BTreeSet<_>>(), expected.keys().collect::<std::collections::BTreeSet<_>>());
+        assert_eq!(
+            actual.keys().collect::<std::collections::BTreeSet<_>>(),
+            expected.keys().collect::<std::collections::BTreeSet<_>>()
+        );
     }
 }

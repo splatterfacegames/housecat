@@ -35,6 +35,10 @@ source: string,
  */
 target: string, 
 /**
+ * Whether a target exists. A present target may intentionally be empty.
+ */
+target_present: boolean, 
+/**
  * Segment status
  */
 status: SegmentStatus, 

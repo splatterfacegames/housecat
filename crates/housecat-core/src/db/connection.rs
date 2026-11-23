@@ -8,8 +8,6 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::OpenFlags;
 use thiserror::Error;
 
-use super::schema::SCHEMA_SQL;
-
 #[derive(Error, Debug)]
 pub enum DbError {
     #[error("Database error: {0}")]
@@ -67,12 +65,13 @@ impl Database {
                             super::schema::SCHEMA_VERSION
                         )));
                     }
-                    let requires_compatibility_repair = if version == super::schema::SCHEMA_VERSION {
-                        super::migrations::requires_compatibility_mutation(&conn)
-                            .map_err(|e| DbError::Migration(e.to_string()))?
-                    } else {
-                        false
-                    };
+                    let requires_compatibility_repair =
+                        if version == 9 || version == super::schema::SCHEMA_VERSION {
+                            super::migrations::requires_compatibility_mutation(&conn)
+                                .map_err(|e| DbError::Migration(e.to_string()))?
+                        } else {
+                            false
+                        };
                     // Preserve snapshots for every historical v1/v2/v4/v5
                     // lineage; the shape predicate additionally catches a
                     // legacy repair whose database records the current v3.
@@ -136,7 +135,15 @@ impl Database {
         Ok(db)
     }
 
-    /// Initialize the database schema
+    /// Bring the database to the declared schema.
+    ///
+    /// Open sequence: legacy card repair, then convergence on `SCHEMA_SQL`
+    /// (tables, every declared column, indexes, triggers), then the ordered
+    /// data steps up to `SCHEMA_VERSION`, then the version stamp. The
+    /// convergence and the data steps share one transaction inside
+    /// `migrate`, so a data step cannot observe columns it added itself as
+    /// pre-existing. An in-memory database has no version history to walk
+    /// and only converges.
     fn initialize(&self) -> DbResult<()> {
         let mut conn = self.get()?;
         // Repair legacy card tables before the current schema's project index
@@ -144,16 +151,13 @@ impl Database {
         // current by an earlier build.
         super::migrations::repair_legacy_character_cards(&mut conn)
             .map_err(|e| DbError::Migration(e.to_string()))?;
-        conn.execute_batch(SCHEMA_SQL)?;
-        super::migrations::ensure_parser_metadata_column(&conn)
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        // Compatibility migrations must complete before startup recovery
-        // inspects restore_journal's publication columns.  File-backed
-        // databases were snapshotted in `new` before schema initialization;
-        // the in-memory path has no external mutation boundary.
-        if self.path.as_os_str() != ":memory:" {
-            super::migrations::migrate(&mut conn)
-                .map_err(|e| DbError::Migration(e.to_string()))?;
+        // Convergence and the data steps must complete before startup
+        // recovery inspects restore_journal's publication columns.
+        // File-backed databases were snapshotted in `new` before this point.
+        if self.path.as_os_str() == ":memory:" {
+            super::migrations::converge(&mut conn).map_err(|e| DbError::Migration(e.to_string()))?;
+        } else {
+            super::migrations::migrate(&mut conn).map_err(|e| DbError::Migration(e.to_string()))?;
         }
         Ok(())
     }
@@ -259,6 +263,59 @@ mod tests {
     }
 
     #[test]
+    fn in_memory_schema_enforces_target_presence_without_migration_triggers() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let file_id = uuid::Uuid::new_v4().to_string();
+        let segment_id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
+             VALUES (?,'Presence fixture','en','fr','.','{}')",
+            [&project_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path)
+             VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+            [&file_id, &project_id],
+        )
+        .unwrap();
+
+        assert!(conn
+            .execute(
+                "INSERT INTO segments(id,file_id,project_id,idx,source,target)
+                 VALUES (?,?,?,0,'Source','ambiguous')",
+                [&segment_id, &file_id, &project_id],
+            )
+            .is_err());
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,target_present)
+             VALUES (?,?,?,0,'Source','',1)",
+            [&segment_id, &file_id, &project_id],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO segment_revisions
+                 (id,segment_id,version,target_text,target_present,source_type)
+                 VALUES ('bad-revision',?,1,CAST(X'' AS BLOB),1,'human')",
+                [&segment_id],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO edit_drafts
+                 (client_id,project_id,segment_id,base_revision,generation,
+                  latest_target,latest_target_present,state,updated_at)
+                 VALUES ('client',?,?,0,0,'nonempty',0,'dirty','2026-09-09T00:00:00Z')",
+                [&project_id, &segment_id],
+            )
+            .is_err());
+    }
+
+    #[test]
     fn test_transaction() {
         let db = Database::in_memory().unwrap();
 
@@ -308,9 +365,7 @@ mod tests {
         let db = Database::new(path.clone()).unwrap();
         let conn = db.get().unwrap();
         let columns = {
-            let mut stmt = conn
-                .prepare("PRAGMA table_info(restore_journal)")
-                .unwrap();
+            let mut stmt = conn.prepare("PRAGMA table_info(restore_journal)").unwrap();
             stmt.query_map([], |row| row.get::<_, String>(1))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()

@@ -567,11 +567,19 @@ encode_docx_target_fragment_v1(
 ) -> CanonicalDocxTargetFragmentV1
 
 project_docx_target_v1(
+    context: &DocxTargetAuthoringContextV1,
     skeleton: &VerifiedDocxTargetSkeletonV1,
     state: &TargetState,
     limits: &DocxTargetCodecLimitsV1,
 ) -> Result<TargetContentProjection, DocxTargetError>
 ```
+
+> **Root amendment 2026-09-09 (L06-04B review C8):** the signature gains a
+> leading `context: &DocxTargetAuthoringContextV1`. Without `document_epoch`
+> and `segment_id` the projection cannot produce the `target_graph_sha256`
+> this proposal defines for `DocxInline`, and dropping that digest would lose
+> the transcript's integrity witness. EXECUTION.md task A4 already required
+> "explicit authoring context" for this function; the frozen text lagged it.
 
 The verified skeleton set and verified target graph have private constructors.
 The decoder reserves and checks byte, node, depth, reference-table, and decoded

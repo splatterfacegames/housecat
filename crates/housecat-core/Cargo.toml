@@ -73,3 +73,9 @@ keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "li
 
 tempfile = "3.14"
 ts-rs = { version = "12.0.1", features = ["uuid-impl", "chrono-impl"] }
+
+# Byron kits are read through Byron's own crates so HouseCat never carries a
+# second reader of the format. Pinned by rev; see docs/byron-integration.md.
+# byron-core is named only for `Position` (ordering of story positions).
+byron-formats = { git = "https://github.com/jethac/byron", rev = "bec0123d07e492ef9ff61be9b1d65e01c0be5909" }
+byron-core = { git = "https://github.com/jethac/byron", rev = "bec0123d07e492ef9ff61be9b1d65e01c0be5909" }

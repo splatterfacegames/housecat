@@ -301,12 +301,9 @@ impl ScriptParser {
             }
 
             // Monolingual format: the file holds the translated line once it
-            // exists, and the original until then.
-            if segment.target.is_empty() {
-                out.push_str(&segment.source);
-            } else {
-                out.push_str(&segment.target);
-            }
+            // exists — a deliberately blanked one included — and the original
+            // until then.
+            out.push_str(segment.export_text());
 
             if let Some(suffix) = segment.properties.get(PROP_SUFFIX) {
                 out.push_str(suffix);
@@ -397,6 +394,7 @@ impl BilingualParser for ScriptParser {
                 id: None,
                 source: split.text,
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes: Vec::new(),
                 context: None,
@@ -680,6 +678,7 @@ Miyako: Good morning.\n\
         let parser = ScriptParser::new();
         let mut parsed = parser.parse_bytes(CORNER_SCRIPT.as_bytes()).unwrap();
         parsed.segments[0].target = "Morning, big brother.".to_string();
+        parsed.segments[0].target_present = true;
 
         let rendered = parser.render(&parsed);
         assert!(rendered.starts_with("ミヤコ「Morning, big brother.」\n"));

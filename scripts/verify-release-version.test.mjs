@@ -181,7 +181,11 @@ test('pins Node 24-backed official Actions majors by immutable commit', () => {
   const workflows = `${fs.readFileSync('.github/workflows/ci.yml', 'utf8')}\n${fs.readFileSync('.github/workflows/release.yml', 'utf8')}`;
   assert.match(workflows, /actions\/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09\s+# v5/);
   assert.match(workflows, /actions\/setup-node@a0853c24544627f65ddf259abe73b1d18a591444\s+# v5/);
-  assert.match(workflows, /actions\/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f\s+# v6/);
+  // No workflow uploads artifacts at the moment (the hosted artifact service is
+  // unavailable to this account). If one does again, it must be pinned.
+  if (/actions\/upload-artifact@/.test(workflows)) {
+    assert.match(workflows, /actions\/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f\s+# v6/);
+  }
   assert.doesNotMatch(workflows, /actions\/(?:checkout|setup-node)@(?:11d596|49933)/);
 });
 

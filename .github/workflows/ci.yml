@@ -4,6 +4,10 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    # Nightly, for the jobs that do not run on pull requests.
+    - cron: '17 18 * * *'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,9 +18,23 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 
+# The runners are self-hosted and the account's hosted services (cache,
+# artifacts) are unavailable: a cache save hung a job for 25 minutes and the
+# artifact upload failed an otherwise green one. So this workflow uses neither,
+# and every job has a time limit.
+#
+# In place of the Rust cache, each cargo job keeps its target directory on the
+# runner host between runs ($HOME/.cache/housecat-ci/<job>). There is one
+# runner and it takes one job at a time, so two jobs never share a directory
+# at once. If the disk fills, delete that folder on the runner; the next run
+# rebuilds it.
+#
+# The MSRV and target-gated compile jobs do not run on pull requests: with one
+# runner they tripled the queue. They run on master, nightly and on demand.
 jobs:
   frontend:
     runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Authenticate private shared-stack dependency
@@ -28,41 +46,43 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24.15.0
-          cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test:release
       - run: npm test
       - run: npm run build
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: frontend-dist
-          path: dist
-          retention-days: 7
 
   backend:
     runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/backend"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
           HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
           HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
+      - name: Authenticate private Byron dependency
+        shell: bash
+        env:
+          HOUSECAT_BYRON_DEPLOY_KEY: ${{ secrets.HOUSECAT_BYRON_DEPLOY_KEY }}
+        run: bash scripts/configure-byron-auth.sh
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24.15.0
-          cache: npm
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: .
-          key: compact-debug-v1
       - name: Install Tauri system dependencies
         if: runner.environment == 'github-hosted'
         run: |
@@ -89,15 +109,29 @@ jobs:
 
   msrv:
     name: Rust MSRV (1.88.0)
+    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/msrv"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
           HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
           HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
+      - name: Authenticate private Byron dependency
+        shell: bash
+        env:
+          HOUSECAT_BYRON_DEPLOY_KEY: ${{ secrets.HOUSECAT_BYRON_DEPLOY_KEY }}
+        run: bash scripts/configure-byron-auth.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.88.0
@@ -128,15 +162,29 @@ jobs:
             os: ubuntu-latest
           - name: macOS
             os: macos-latest
+    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the cargo target directory on the runner between runs
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/housecat-ci/platform-${{ matrix.name }}"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
           HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
           HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
+      - name: Authenticate private Byron dependency
+        shell: bash
+        env:
+          HOUSECAT_BYRON_DEPLOY_KEY: ${{ secrets.HOUSECAT_BYRON_DEPLOY_KEY }}
+        run: bash scripts/configure-byron-auth.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.88.0

@@ -1,0 +1,18 @@
+{
+  "part_uri": "word/footer1.xml",
+  "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+  "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+  "text_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+  "run_open": "<w:r>",
+  "run_close": "</w:r>",
+  "text_open": "<w:t>",
+  "text_close": "</w:t>",
+  "source_text": "Footer",
+  "word_namespace": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+  "package_sha256": "800e41ed2deff62d1f362ebd7a34222f140d2c168962038dd2d4f86837955082",
+  "source_graph_sha256": "0f98161eb626da3b565491fbb86a640959299d86a750b2b3027aa6a8994b1d11",
+  "container_id": "docx-container:v1:2534f9aa8176e39fa1a6d0777b312a96aa57a98f1e30de72cf910b5f09da26bf",
+  "movement_zone_id": "docx-zone:v1:3ca06c04238e9b0d9b35c5e4ca8dcfdd46c5dbb63949009edb1ca225571da3fa",
+  "interval_id": "docx-text-interval:v1:b59727c7ef35943b2c5f4658ef70176d65d4cca2e9d4900d6ae37be89c5c65a5",
+  "expected_target_skeleton_sha256": "a7fdebde5e24c767fdffe56e56d2f8af25af04bdc11cf0d250f233de310a161e"
+}

@@ -55,6 +55,17 @@ pub struct ParsedSegment {
     pub source: String,
     /// Target text
     pub target: String,
+    /// Whether a target exists. A present target may be empty.
+    ///
+    /// **Import lift:** every parser sets this to `!target.is_empty()`.
+    /// Imported text cannot express intent, so an empty parsed target is
+    /// absent even when the format proves an empty-target syntax was there
+    /// (PO `msgstr ""`, XLIFF `<target/>`, an empty CSV cell); that syntax
+    /// stays in `state`/`properties` as round-trip metadata. Presence is not
+    /// derived anywhere else: the model projection carries the pair exactly,
+    /// and writers choose between target and source fallback on this flag
+    /// via [`ParsedSegment::export_text`].
+    pub target_present: bool,
     /// Segment state from file
     pub state: Option<String>,
     /// Notes/comments
@@ -73,6 +84,24 @@ pub struct ParsedSegment {
     pub speaker: Option<String>,
     /// Additional properties
     pub properties: std::collections::HashMap<String, String>,
+}
+
+impl ParsedSegment {
+    /// The text a monolingual writer puts in the file: the target when one is
+    /// present — including a present-empty target, which is written as `""` —
+    /// and the source when the target is absent.
+    ///
+    /// This is the single writer rule. Writers with a source fallback call
+    /// this instead of testing `target.is_empty()`, so "the translator
+    /// blanked this line" and "this line was never translated" stop looking
+    /// identical on export.
+    pub fn export_text(&self) -> &str {
+        if self.target_present {
+            &self.target
+        } else {
+            &self.source
+        }
+    }
 }
 
 /// File metadata

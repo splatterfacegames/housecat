@@ -10,7 +10,8 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import type { UntrackedFile } from '../../types/git';
 import { useProjectStore } from '../../stores/projectStore';
-import { gitApi } from '../../lib/api';
+import { gitApi, watcherApi } from '../../lib/api';
+import { isTauri } from '../../lib/tauri';
 import { Archive as ArchiveBoxIcon, CircleCheck as CheckCircleIcon, CircleX as XCircleIcon } from 'lucide-react';
 // Poll interval in milliseconds
 const POLL_INTERVAL = 5000; // 5 seconds
@@ -218,6 +219,44 @@ export function NewFilesNotification() {
       window.removeEventListener('focus', handleFocus);
     };
   }, [currentProject?.path, currentProject?.id, checkAndImport]);
+
+  // The folder watcher. The backend has always been able to watch a project
+  // folder and emit `new-files-detected`, but nothing started it and nothing
+  // listened, so a dropped file waited for the next poll. Start it for the open
+  // project and rescan the moment it reports a file. Polling stays as the
+  // fallback (browser mode, a folder the watcher cannot open).
+  const checkAndImportRef = useRef(checkAndImport);
+  useEffect(() => {
+    checkAndImportRef.current = checkAndImport;
+  }, [checkAndImport]);
+  const watchedProjectId = currentProject?.id;
+  const watchedProjectPath = currentProject?.path;
+  useEffect(() => {
+    if (!watchedProjectId || !watchedProjectPath || !isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const stop = await listen('new-files-detected', () => {
+          void checkAndImportRef.current();
+        });
+        if (disposed) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+        await watcherApi.startWatching(watchedProjectId, watchedProjectPath);
+      } catch {
+        console.debug('[AutoImport] folder watcher unavailable; polling only');
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+      void watcherApi.stopWatching(watchedProjectId).catch(() => {});
+    };
+  }, [watchedProjectId, watchedProjectPath]);
 
   // Don't render anything if no toasts
   if (toasts.length === 0) {

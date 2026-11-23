@@ -210,10 +210,12 @@ export const AutoComplete = memo(function AutoComplete({
 
     const requestedOwner = selectionOwnership;
     // The old glossary list must not remain actionable during the async gap.
-    glossaryApi.findMatchingTerms(
-      currentSegmentSource,
-      currentProject.settings.glossary_ids
-    ).then(terms => {
+    // These are the entries the backend recognizer activated, so a source
+    // synonym that triggers an entry suggests that entry's preferred target.
+    glossaryApi.recognizeTerms(
+      currentProject.id,
+      currentSegmentSource
+    ).then(({ entries: terms }) => {
       const latestEditor = useEditorStore.getState();
       const latestProject = useProjectStore.getState().currentProject;
       const latestFile = useProjectStore.getState().currentFile;
@@ -241,7 +243,7 @@ export const AutoComplete = memo(function AutoComplete({
         setGlossaryOwnerRevision(null);
       }
     });
-  }, [currentSegmentId, currentSegmentSource, currentProject?.settings.glossary_ids, selectionOwnership]);
+  }, [currentSegmentId, currentSegmentSource, currentProject?.id, currentProject?.settings.glossary_ids, selectionOwnership]);
 
   // Build translation history from TM
   useEffect(() => {

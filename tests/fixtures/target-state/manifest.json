@@ -31,6 +31,46 @@
       "path": "v2-batch-receipt.json",
       "sha256": "9b2a37624c8d407911bed47942ed6962aa9194184d6c3cdd3ec6c8136809010a",
       "intent": "Schema-2 receipt requires target_present and exercises absent-to-present-empty history."
+    },
+    {
+      "path": "edit-v2-set-empty-request.json",
+      "sha256": "b6737c499c657e53f25a7781d972ddd130ebb26ad6088b4665961a11710ed8a6",
+      "intent": "Schema-2 single-edit Set(\"\") request with its recorded canonical bytes and sha256; the service must reproduce both byte for byte."
+    },
+    {
+      "path": "edit-v2-unset-request.json",
+      "sha256": "f8a9dd2ae0e1cd9953fce511995918bcafc5520a3d24998ca138d38c4adbb9f9",
+      "intent": "Schema-2 single-edit Unset request carrying a draft key, with its recorded canonical bytes and sha256."
+    },
+    {
+      "path": "edit-v2-set-empty-receipt.json",
+      "sha256": "55bb693aed8363891cc81374efc29b18196f9396976dd71bbe1872f0890947cd",
+      "intent": "Schema-2 applied single-edit receipt for absent-to-present-empty; decodes strictly and re-serializes to the same value."
+    },
+    {
+      "path": "grid-v2-request.json",
+      "sha256": "a35d7ed43750610157c8da88f356150413e8e5db39bfd0c3df2ef7498aae74e9",
+      "intent": "Schema-2 grid propagation request with its recorded canonical bytes and sha256; identity and expected revisions only, the donor text is read live."
+    },
+    {
+      "path": "undo-v2-request.json",
+      "sha256": "38ebe5fc5e1a4cbf77552653074197ffe9b605fb04a0be8c734eac5f25001432",
+      "intent": "Schema-2 undo request naming the grid fixture's operation, with its recorded canonical bytes and sha256."
+    },
+    {
+      "path": "batch-v2-request.json",
+      "sha256": "754ed63f2d2d8b0a5cb3787ececd9d4d961bb2809b71d33883e72f43a404086c",
+      "intent": "Schema-2 direct propagation request whose patches carry TargetChangeV2::Set, with its recorded canonical bytes and sha256."
+    },
+    {
+      "path": "grid-v2-receipt.json",
+      "sha256": "5bae13f4a9795d0797c1a7657608419dd8fa76090bdad4566262f777bf83832c",
+      "intent": "Schema-2 applied grid receipt: one absent recipient filled to present, one present-empty recipient protected with changed=false; decodes strictly and re-serializes identically."
+    },
+    {
+      "path": "undo-v2-receipt.json",
+      "sha256": "d2c2e9efe69f4e3009917a1cfde47c32bdd7501fe64fdd2b81710331b94d9765",
+      "intent": "Schema-2 applied undo receipt returning a filled recipient to absent; decodes strictly and re-serializes identically."
     }
   ]
 }

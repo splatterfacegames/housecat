@@ -25,6 +25,9 @@ pub struct SegmentChange {
     pub source: String,
     pub old_target: String,
     pub new_target: String,
+    /// Whether the database target is present; `new_target` alone cannot
+    /// tell a deliberately blank line from an untranslated one.
+    pub new_target_present: bool,
     pub staged: bool,
 }
 
@@ -206,10 +209,18 @@ pub async fn git_get_uncommitted_changes(
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<ChangeSummary, String> {
-    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+    uncommitted_changes_inner(&state.db, &project_id)
+}
 
-    let project_repo = ProjectRepository::new(&state.db);
-    let segment_repo = SegmentRepository::new(&state.db);
+/// The body of `git_get_uncommitted_changes`, testable without a Tauri `State`.
+pub(crate) fn uncommitted_changes_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+) -> Result<ChangeSummary, String> {
+    let project_uuid = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+
+    let project_repo = ProjectRepository::new(db);
+    let segment_repo = SegmentRepository::new(db);
 
     // Get project and its path
     let project = project_repo.get_project(&project_uuid)
@@ -242,7 +253,7 @@ pub async fn git_get_uncommitted_changes(
         let mut file_targets: HashMap<String, String> = HashMap::new();
         for (idx, seg) in file_segments.iter().enumerate() {
             let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
-            file_targets.insert(key, effective_text(&seg.target, &seg.source));
+            file_targets.insert(key, written_text(seg.export_text()));
         }
 
         // Compare each DB segment with file segment
@@ -252,8 +263,14 @@ pub async fn git_get_uncommitted_changes(
 
             let file_target = file_targets.get(&key).cloned().unwrap_or_default();
 
-            // Check if what we would write differs from what is on disk
-            if effective_text(&db_seg.target, &db_seg.source) != file_target {
+            // Check if what we would write differs from what is on disk.
+            // The writer chooses on presence, so the comparison does too.
+            let would_write = written_text(if db_seg.target_present {
+                &db_seg.target
+            } else {
+                &db_seg.source
+            });
+            if would_write != file_target {
                 files_with_changes.insert(file.id.to_string());
 
                 changes.push(SegmentChange {
@@ -265,6 +282,7 @@ pub async fn git_get_uncommitted_changes(
                     source: db_seg.source.clone(),
                     old_target: file_target,
                     new_target: db_seg.target.clone(),
+                    new_target_present: db_seg.target_present,
                     staged: db_seg.staged,
                 });
             }
@@ -363,7 +381,7 @@ pub async fn git_get_staged_segments(
                 let mut targets = HashMap::new();
                 for (idx, fs) in file_segments.iter().enumerate() {
                     let key = fs.id.clone().unwrap_or_else(|| idx.to_string());
-                    targets.insert(key, effective_text(&fs.target, &fs.source));
+                    targets.insert(key, written_text(fs.export_text()));
                 }
                 e.insert(targets);
             }
@@ -386,6 +404,7 @@ pub async fn git_get_staged_segments(
             source: seg.source,
             old_target,
             new_target: seg.target,
+            new_target_present: seg.target_present,
             staged: true,
         });
     }
@@ -401,10 +420,22 @@ pub async fn git_commit_translation_changes(
     message: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+    commit_translation_changes_inner(&state.db, &project_id, &message)
+}
 
-    let project_repo = ProjectRepository::new(&state.db);
-    let segment_repo = SegmentRepository::new(&state.db);
+/// The body of `git_commit_translation_changes`, testable without a Tauri
+/// `State`. Every staged segment reaches the writer as its exact presence
+/// pair; the writer for the file's format decides what an absent or a
+/// present-empty target becomes on disk.
+pub(crate) fn commit_translation_changes_inner(
+    db: &housecat_core::Database,
+    project_id: &str,
+    message: &str,
+) -> Result<String, String> {
+    let project_uuid = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+
+    let project_repo = ProjectRepository::new(db);
+    let segment_repo = SegmentRepository::new(db);
 
     // Get project
     let project = project_repo.get_project(&project_uuid)
@@ -457,7 +488,7 @@ pub async fn git_commit_translation_changes(
     }
 
     // Create commit
-    let commit_id = repo.create_checkpoint(&message).map_err(|e| e.to_string())?;
+    let commit_id = repo.create_checkpoint(message).map_err(|e| e.to_string())?;
 
     // Clear staged flags
     segment_repo.clear_staged(&project_uuid).map_err(|e| e.to_string())?;
@@ -469,17 +500,20 @@ pub async fn git_commit_translation_changes(
 // Helper Functions
 // =========================================================
 
-/// The text a writer puts on disk for a segment: the target, or the source
-/// when the segment is untranslated. Monolingual formats (Lua tables, JSON,
-/// YAML, ...) parse back with an empty target, so comparing raw targets would
-/// report every translated segment as changed forever.
+/// The text a writer puts on disk for a segment, decoded for comparison.
+///
+/// The writer chooses between the target and the source fallback on
+/// *presence* (`ParsedSegment::export_text`): a present target — including a
+/// present-empty one, written as `""` — is the target; an absent one falls
+/// back to the source. Monolingual formats (Lua tables, JSON, YAML, ...)
+/// parse back with an absent target and the written value as the source, so
+/// the same rule on the parsed side yields the written value again.
 ///
 /// Escape sequences are decoded so both sides of a comparison sit on the same
 /// side of the writer's escaping: a target holding the two characters `\n`
 /// round-trips through the file as a real newline, and the two must compare
 /// equal or the segment stays dirty no matter how often it is committed.
-fn effective_text(target: &str, source: &str) -> String {
-    let text = if target.is_empty() { source } else { target };
+fn written_text(text: &str) -> String {
     crate::parser::lua_table::LuaTableParser::unescape(text)
 }
 
@@ -544,12 +578,14 @@ fn export_segments_to_file(
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read file: {e}"))?;
 
-    // Build a map of segment updates by original_id
-    let mut updates: HashMap<String, &str> = HashMap::new();
+    // Build a map of segment updates by original_id, carrying the exact
+    // presence pair: the writer, not this function, decides what an absent
+    // or a present-empty target becomes on disk.
+    let mut updates: HashMap<String, (&str, bool)> = HashMap::new();
     for seg in segments {
         let key = seg.metadata.original_id.clone()
             .unwrap_or_else(|| seg.index.to_string());
-        updates.insert(key, &seg.target);
+        updates.insert(key, (seg.target.as_str(), seg.target_present));
     }
 
     // For XLIFF, we need to update target elements
@@ -575,14 +611,15 @@ fn rewrite_via_parser(
     path: &Path,
     format: &FileFormat,
     content: &str,
-    updates: &HashMap<String, &str>,
+    updates: &HashMap<String, (&str, bool)>,
 ) -> Result<(), String> {
     let mut parsed = super::file::parse_file_by_format(path, *format)?;
 
     for (idx, segment) in parsed.segments.iter_mut().enumerate() {
         let key = segment.id.clone().unwrap_or_else(|| idx.to_string());
-        if let Some(target) = updates.get(&key) {
+        if let Some((target, present)) = updates.get(&key) {
             segment.target = (*target).to_string();
+            segment.target_present = *present;
         }
     }
 
@@ -597,7 +634,7 @@ fn rewrite_via_parser(
 }
 
 /// Update target elements in XLIFF content
-fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Result<String, String> {
+fn update_xliff_targets(content: &str, updates: &HashMap<String, (&str, bool)>) -> Result<String, String> {
     use quick_xml::events::{Event, BytesText};
     use quick_xml::reader::Reader;
     use quick_xml::writer::Writer;
@@ -636,7 +673,10 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
                 if name_str == "target" {
                     in_target = true;
                     if let Some(ref id) = current_unit_id {
-                        if let Some(new_target) = updates.get(id) {
+                        // XLIFF has no source fallback: the target element
+                        // holds the target text whether present or absent
+                        // (an absent target's text is empty by invariant).
+                        if let Some((new_target, _present)) = updates.get(id) {
                             skip_target_content = true;
                             pending_target = Some(*new_target);
                         }
@@ -717,29 +757,144 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
 mod tests {
     use super::*;
 
+    /// What the checkpoint would write for a database pair, before decoding.
+    fn db_side(target: &str, present: bool, source: &str) -> String {
+        written_text(if present { target } else { source })
+    }
+
+    /// What the parsed file yields for the same line: the parser lifts by
+    /// emptiness, so the written value comes back as the source of an absent
+    /// segment (`export_text` = source).
+    fn file_side(parsed_target: &str, parsed_source: &str) -> String {
+        let segment = crate::parser::ParsedSegment {
+            id: None,
+            source: parsed_source.into(),
+            target: parsed_target.into(),
+            target_present: !parsed_target.is_empty(),
+            state: None,
+            notes: vec![],
+            context: None,
+            max_length: None,
+            speaker: None,
+            properties: Default::default(),
+        };
+        written_text(segment.export_text())
+    }
+
     #[test]
     fn escaped_targets_match_their_written_form() {
         // A target holding the two characters `\n` is written as an escape and
         // parses back as a real newline; both must compare equal.
         assert_eq!(
-            effective_text(r"一行目\n二行目", "first"),
-            effective_text("", "一行目\n二行目")
+            db_side(r"一行目\n二行目", true, "first"),
+            file_side("", "一行目\n二行目")
         );
     }
 
     #[test]
     fn monolingual_files_compare_against_the_written_text() {
-        // A Lua table parses back with an empty target, so the translated value
-        // arrives as the source; comparing raw targets would keep reporting a
-        // committed segment as changed.
+        // A Lua table parses back with an absent target, so the translated
+        // value arrives as the source; comparing raw targets would keep
+        // reporting a committed segment as changed.
         assert_eq!(
-            effective_text("", "それはできない。"),
-            effective_text("それはできない。", "I can't do that.")
+            file_side("", "それはできない。"),
+            db_side("それはできない。", true, "I can't do that.")
         );
         assert_ne!(
-            effective_text("", "I can't do that."),
-            effective_text("それはできない。", "I can't do that.")
+            file_side("", "I can't do that."),
+            db_side("それはできない。", true, "I can't do that.")
         );
+    }
+
+    #[test]
+    fn present_empty_and_absent_compare_distinctly_against_the_written_file() {
+        // A present-empty target is written as "" and parses back as source
+        // ""; an absent target is written as its source. The two never compare
+        // equal to each other's file form, and each is stable against its own.
+        assert_eq!(db_side("", true, "Hello"), file_side("", ""));
+        assert_eq!(db_side("", false, "Hello"), file_side("", "Hello"));
+        assert_ne!(db_side("", true, "Hello"), file_side("", "Hello"));
+        assert_ne!(db_side("", false, "Hello"), file_side("", ""));
+    }
+
+    /// Packet L00-02, item 1: a checkpoint carries the pair. A present-empty
+    /// and an absent segment of one JSON file commit as `""` and as the
+    /// source respectively, the comparison is stable afterwards (neither
+    /// stays dirty), and the change list states each row's presence.
+    #[test]
+    fn checkpoint_records_present_empty_and_absent_distinctly_and_stays_clean() {
+        use crate::db::{ProjectRepository, SegmentRepository};
+        use crate::models::{FileStats, LanguageCode, Project, ProjectFile, TargetState};
+
+        let dir = tempfile::tempdir().unwrap();
+        GitRepo::init(dir.path()).unwrap();
+        let file_path = dir.path().join("strings.json");
+        std::fs::write(&file_path, "{
+  \"blank\": \"Hello\",
+  \"untouched\": \"World\"
+}
+").unwrap();
+        let parsed = super::super::file::parse_file_by_format(&file_path, FileFormat::Json).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+
+        let db = crate::db::Database::in_memory().unwrap();
+        let project = Project::new(
+            "checkpoint".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            dir.path().to_path_buf(),
+        );
+        let projects = ProjectRepository::new(&db);
+        projects.create_project(&project).unwrap();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            filename: "strings.json".into(),
+            format: FileFormat::Json,
+            relative_path: "strings.json".into(),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: parsed.metadata.properties.clone(),
+        };
+        projects.add_file(&file).unwrap();
+        let mut rows: Vec<crate::models::Segment> = parsed
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(i, s)| housecat_core::parser::parsed_segment_to_model(file.id, project.id, i as u32, s))
+            .collect();
+        // Presence is stated: "blank" is present-empty, "untouched" is absent.
+        rows[0].set_target_state(TargetState::present(String::new()));
+        rows[1].set_target_state(TargetState::absent());
+        let segments = SegmentRepository::new(&db);
+        segments.bulk_insert_segments(&rows).unwrap();
+
+        // Before the checkpoint the present-empty row is a change (the file
+        // still holds the source); the absent row is not.
+        let summary = uncommitted_changes_inner(&db, &project.id.to_string()).unwrap();
+        assert_eq!(summary.segments_changed, 1);
+        assert_eq!(summary.changes[0].original_id.as_deref(), Some("/blank"));
+        assert_eq!(summary.changes[0].new_target, "");
+        assert!(summary.changes[0].new_target_present);
+
+        segments.stage_segments(&[rows[0].id, rows[1].id]).unwrap();
+        let commit = commit_translation_changes_inner(&db, &project.id.to_string(), "presence").unwrap();
+        assert!(!commit.is_empty());
+
+        // The file records the two distinctly: "" for present-empty, the
+        // source for absent. Nothing derives presence from the text.
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file_path).unwrap()).unwrap();
+        assert_eq!(written["blank"], "");
+        assert_eq!(written["untouched"], "World");
+
+        // After the checkpoint neither row is dirty: the comparison uses the
+        // same presence rule as the writer.
+        let summary = uncommitted_changes_inner(&db, &project.id.to_string()).unwrap();
+        assert_eq!(summary.segments_changed, 0, "{:?}", summary.changes);
+        // Staged flags are cleared by the commit.
+        assert!(segments.get_staged_segments(&project.id).unwrap().is_empty());
     }
 
     #[test]

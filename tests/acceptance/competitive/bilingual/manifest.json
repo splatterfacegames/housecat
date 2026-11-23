@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite": "L06 preserved bilingual SDLXLIFF first slice",
+  "suite": "L06 preserved bilingual SDLXLIFF first slice, plus the XLIFF 1.2 fidelity slice (L06-05)",
   "provenance": {
     "kind": "synthetic",
     "author": "HouseCat acceptance suite",
@@ -21,12 +21,21 @@
       "sha256": "1dd8a24900b7be64108cf590de39e38df47758025da2b907e8a569d38fe29b32",
       "purpose": "Exact expected artifact after editing only unlocked target (file original, trans-unit id, mrk mid, target language) = (client/source/readme.txt, tu-alpha, m2, ja-JP)",
       "expected": "Only the selected target marker's text changes from ログインを維持します。 to サインイン状態を保持します。. Its x inline code and every unrelated byte remain unchanged."
+    },
+    {
+      "path": "xliff12-inline-v1.xlf",
+      "sha256": "bb1529122facfd7b524e44cf681d79aa8db233a861d3c0672e32ca1179dc817f",
+      "purpose": "Imported original for the XLIFF 1.2 inline-code and language-pair round trip (L06-05)",
+      "expected": "The export declares source-language, target-language, datatype and original; every inline element (g, bpt/ept, ph, x, bx, ex, it, mrk, including the self-closing forms) comes back as markup and not as escaped text; an inline attribute value containing a quote and an ampersand is escaped, not re-emitted raw; resname, state and notes survive. The oracle compares semantic trees, so indentation is free."
     }
   ],
   "commands": [
     "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py fixture tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff",
     "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py noop tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff <HOUSECAT_NOOP_EXPORT>",
-    "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py single-edit tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff <HOUSECAT_EDIT_EXPORT> --expected tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.single-edit.sdlxliff"
+    "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py single-edit tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff <HOUSECAT_EDIT_EXPORT> --expected tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.single-edit.sdlxliff",
+    "python tests/acceptance/competitive/bilingual/xliff12_oracle.py schema <HOUSECAT_XLIFF_EXPORT>",
+    "python tests/acceptance/competitive/bilingual/xliff12_oracle.py noop tests/acceptance/competitive/bilingual/xliff12-inline-v1.xlf <HOUSECAT_XLIFF_EXPORT>"
   ],
-  "external_gate": "A licensed supported Trados Studio release must reopen the HouseCat output and generate the target document without repair. No such environment was available for this preparation slice."
+  "external_gate": "A licensed supported Trados Studio release must reopen the HouseCat output and generate the target document without repair. No such environment was available for this preparation slice. The XLIFF 1.2 fixture has no external gate either: no licensed CAT tool was available to reopen the output, and a PASS from this oracle is a structural claim, not a vendor one.",
+  "oracle_negative_control": "xliff12_oracle.py is exercised against mutations of the product's own output in parser::xliff::tests::python_oracle_accepts_the_export_and_rejects_mutations_of_it: a dropped source-language, a 2.0 root namespace, an inline code escaped into visible text, a changed inline attribute value, and an altered target. Each must exit 1. An oracle with no demonstrated rejection is not evidence."
 }

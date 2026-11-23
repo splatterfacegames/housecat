@@ -83,6 +83,7 @@ impl BilingualParser for MarkdownParser {
                     id: Some(segment_index.to_string()),
                     source: fm_lines.join("\n"),
                     target: String::new(),
+                    target_present: false,
                     state: None,
                     notes: Vec::new(),
                     context: Some("YAML front matter".to_string()),
@@ -137,6 +138,7 @@ impl BilingualParser for MarkdownParser {
                         id: Some(segment_index.to_string()),
                         source: code_lines.join("\n"),
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: Some(format!(
@@ -166,6 +168,7 @@ impl BilingualParser for MarkdownParser {
                         id: Some(segment_index.to_string()),
                         source: text.to_string(),
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: Some(format!("Heading {level}")),
@@ -196,6 +199,7 @@ impl BilingualParser for MarkdownParser {
                         id: Some(segment_index.to_string()),
                         source: text.to_string(),
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: Some("List item".to_string()),
@@ -234,6 +238,7 @@ impl BilingualParser for MarkdownParser {
                         id: Some(segment_index.to_string()),
                         source: text,
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: Some("Block quote".to_string()),
@@ -273,6 +278,7 @@ impl BilingualParser for MarkdownParser {
                             id: Some(segment_index.to_string()),
                             source: cell.to_string(),
                             target: String::new(),
+                            target_present: false,
                             state: None,
                             notes: Vec::new(),
                             context: Some(format!(
@@ -320,6 +326,7 @@ impl BilingualParser for MarkdownParser {
                         id: Some(segment_index.to_string()),
                         source: text,
                         target: String::new(),
+                        target_present: false,
                         state: None,
                         notes: Vec::new(),
                         context: Some("Paragraph".to_string()),
@@ -367,11 +374,7 @@ impl BilingualParser for MarkdownParser {
                 )
             });
             for segment in addressed {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
+                let value = segment.export_text();
                 if value == &segment.source {
                     continue;
                 }
@@ -429,11 +432,7 @@ impl BilingualParser for MarkdownParser {
         for seg in &file.segments {
             if seg.properties.get("type").map(|s| s.as_str()) == Some("frontmatter") {
                 writeln!(output, "---")?;
-                let text = if seg.target.is_empty() {
-                    &seg.source
-                } else {
-                    &seg.target
-                };
+                let text = seg.export_text();
                 writeln!(output, "{text}")?;
                 writeln!(output, "---")?;
                 writeln!(output)?;
@@ -443,11 +442,7 @@ impl BilingualParser for MarkdownParser {
         // Write other segments in order
         for seg in &file.segments {
             let seg_type = seg.properties.get("type").map(|s| s.as_str());
-            let text = if seg.target.is_empty() {
-                &seg.source
-            } else {
-                &seg.target
-            };
+            let text = seg.export_text();
 
             match seg_type {
                 Some("frontmatter") => continue, // Already handled
@@ -720,6 +715,7 @@ Final paragraph.
         let input = "---\ntitle: Keep me\n---\n\n# Heading\n\nA paragraph.\n\n- Item\n";
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         parsed.segments[0].target = "Translated heading".into();
+        parsed.segments[0].target_present = true;
         let path = std::env::temp_dir().join(format!("housecat-md-{}.md", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();
         let output = std::fs::read_to_string(&path).unwrap();
@@ -734,12 +730,13 @@ Final paragraph.
         let parser = MarkdownParser::extract_all();
         let input = "---\ntitle: Hello\n---\n\n# Hello\n";
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
-        parsed
+        let heading = parsed
             .segments
             .iter_mut()
             .find(|s| s.properties.get("type").map(String::as_str) == Some("h1"))
-            .unwrap()
-            .target = "Bonjour".into();
+            .unwrap();
+        heading.target = "Bonjour".into();
+        heading.target_present = true;
         let path =
             std::env::temp_dir().join(format!("housecat-md-address-{}.md", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();
@@ -788,6 +785,7 @@ World
         assert_eq!(parsed.segments[0].source, "first line second line");
         assert!(locate_markdown_segment(input, &parsed.segments[0]).is_some());
         parsed.segments[0].target = "Bonjour\nmonde".into();
+        parsed.segments[0].target_present = true;
         let path = std::env::temp_dir().join(format!(
             "housecat-markdown-multiline-{}.md",
             uuid::Uuid::new_v4()

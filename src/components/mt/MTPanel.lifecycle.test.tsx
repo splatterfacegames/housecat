@@ -51,6 +51,7 @@ const segmentOne: Segment = {
   segment_number: 0,
   source: 'Hello',
   target: 'first target',
+  target_present: true,
   status: 'draft',
   locked: false,
   staged: false,
@@ -75,6 +76,7 @@ const segmentTwo: Segment = {
   id: 'lifecycle-s2',
   source: 'World',
   target: 'second target',
+  target_present: true,
   metadata: {
     ...segmentOne.metadata,
     properties: { speaker: 'BOB' },
@@ -158,6 +160,12 @@ function ReplacementTree({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // API keys persist now (the credential store; localStorage in this
+  // browser-mode test). Start each test with none stored, or a key an earlier
+  // test typed would be loaded back and "typing" it again would change nothing.
+  for (const name of ["deepl_api_key", "openai_api_key"]) {
+    localStorage.removeItem(`housecat_secret_${name}`);
+  }
   resetMtApiConfiguration();
   useEditorStore.setState({
     currentSegment: segmentOne,

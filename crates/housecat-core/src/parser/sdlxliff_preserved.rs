@@ -191,6 +191,8 @@ pub(super) fn parse_document(content: &str) -> ParserResult<ParsedFile> {
                 .clone()
                 .or_else(|| Some(bound.binding.key.trans_unit_id.clone())),
             source: bound.binding.source.clone(),
+            // Import lift: an empty <mrk> target is absent; the binding stays metadata.
+            target_present: !bound.binding.target.is_empty(),
             target: bound.binding.target.clone(),
             state: bound.binding.state.clone(),
             notes: bound.binding.notes.clone(),

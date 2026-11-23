@@ -280,7 +280,10 @@ export const useTmStore = create<TmState>()(
             precedingSource,
             followingSource,
             fuzzyThreshold,
-            options
+            options,
+            // Voice-aware matching needs the segment; the owner already
+            // carries it, so the editor gets it for free.
+            owner.segmentId
           );
           const currentRequest = get().matchRequest;
           if (!currentRequest || currentRequest.token !== token) return;

@@ -138,6 +138,31 @@ fn parse_ids(ids: &[String]) -> Result<Vec<Uuid>, TmMatchError> {
         .collect()
 }
 
+/// The memories a lookup actually searches.
+///
+/// A caller that names memories gets exactly those. A caller that names none
+/// gets **the project's own**, resolved from `project_tm_links` in priority
+/// order — the authority, not `settings.tm_ids`. That is what lets an adapter
+/// say "search this project" without restating a list it would have had to
+/// read out of a settings blob to know.
+///
+/// An empty list used to mean "search nothing", which is never what anybody
+/// wants: `TmEngine::find_matches` returns immediately on it, so the lookup
+/// reported "no match" for text that was in the memory all along.
+fn resolve_tm_ids(
+    db: &Arc<Database>,
+    named: &[String],
+    project_id: &Uuid,
+) -> Result<Vec<Uuid>, TmMatchError> {
+    if !named.is_empty() {
+        return parse_ids(named);
+    }
+    let conn = db.get()?;
+    Ok(crate::services::project_resources::project_tm_ids(
+        &conn, project_id,
+    )?)
+}
+
 /// A memo in front of [`voice::scope_for_segment`].
 ///
 /// The rule for turning a segment's `speaker_id` / `phase_id` into the portable
@@ -266,8 +291,8 @@ pub fn find_matches(
 ) -> Result<Vec<TmMatch>, TmMatchError> {
     let source = LanguageCode::new(&query.source_lang)?;
     let target = LanguageCode::new(&query.target_lang)?;
-    let tm_uuids = parse_ids(&query.tm_ids)?;
     let project_uuid = Uuid::parse_str(&query.project_id)?;
+    let tm_uuids = resolve_tm_ids(db, &query.tm_ids, &project_uuid)?;
 
     let config = TmEngineConfig {
         fuzzy_threshold: query.effective_threshold(),
@@ -592,6 +617,71 @@ mod tests {
             VoiceScope::none(),
             "control: without the cache the lookup does hit the database"
         );
+    }
+
+    // ---------------------------------------------------------
+    // L04-06 item 3: a lookup that names no memory searches the
+    // project's own links, in priority order.
+    // ---------------------------------------------------------
+
+    /// The frontend, the CLI and the MCP tool can all say "search this
+    /// project" without restating a list. An empty `tm_ids` used to mean
+    /// "search nothing", which reported "no match" for text that was in the
+    /// memory all along.
+    #[test]
+    fn an_empty_tm_id_list_searches_the_projects_links() {
+        let (db, project, tm) = voice_fixture(VoiceSettings::default());
+        crate::services::project_resources::link_tm(&db, &project.id, &tm.id, None, false).unwrap();
+
+        let matches = find_matches(
+            &db,
+            &TmMatchQuery {
+                tm_ids: Vec::new(),
+                voice_scope: None,
+                ..scoped_query(&project, &tm)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(matches.len(), 1, "{matches:?}");
+        assert_eq!(matches[0].tu.tm_id, tm.id);
+    }
+
+    /// With nothing linked there is genuinely nothing to search, and the
+    /// lookup says so rather than inventing a memory.
+    #[test]
+    fn an_empty_tm_id_list_in_a_project_with_no_links_finds_nothing() {
+        let (db, project, tm) = voice_fixture(VoiceSettings::default());
+
+        let matches = find_matches(
+            &db,
+            &TmMatchQuery {
+                tm_ids: Vec::new(),
+                voice_scope: None,
+                ..scoped_query(&project, &tm)
+            },
+        )
+        .unwrap();
+
+        assert!(matches.is_empty(), "{matches:?}");
+    }
+
+    /// A named memory is still exactly what is searched: naming one that is
+    /// not linked to the project does not silently become the project's list.
+    #[test]
+    fn a_named_memory_is_searched_even_when_it_is_not_linked() {
+        let (db, project, tm) = voice_fixture(VoiceSettings::default());
+
+        let matches = find_matches(
+            &db,
+            &TmMatchQuery {
+                voice_scope: None,
+                ..scoped_query(&project, &tm)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(matches.len(), 1);
     }
 
     /// A segment with no speaker never reaches the database, cached or not —

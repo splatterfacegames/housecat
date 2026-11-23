@@ -67,6 +67,7 @@ fn properties_roundtrip_splices_only_edited_value() {
     let parser = PropertiesParser::new();
     let mut parsed = parser.parse_bytes(input).unwrap();
     parsed.segments[0].target = "transl\u{e9}ated".to_string();
+    parsed.segments[0].target_present = true;
     let out = write_to_tmp("props_edit.properties", &parsed, &parser);
     // UTF-8 source: non-ASCII stays literal.
     assert_eq!(out.as_slice(), b"# header\na = transl\xC3\xA9ated\nb = beta\n");
@@ -86,6 +87,7 @@ fn properties_roundtrip_latin1_bytes() {
     );
     // Edited value escapes to ASCII-safe \uXXXX.
     parsed.segments[0].target = "tradu\u{e9}e".to_string();
+    parsed.segments[0].target_present = true;
     let out = write_to_tmp("props_l1_edit.properties", &parsed, &parser);
     assert_eq!(
         out.as_slice(),
@@ -124,6 +126,7 @@ fn json_roundtrip_splices_only_the_edited_token() {
         .find(|s| s.id.as_deref() == Some("/b/c"))
         .unwrap();
     seg.target = "monde".to_string();
+    seg.target_present = true;
     let out = write_to_tmp("json_edit.json", &parsed, &parser);
     assert_eq!(out.as_slice(), b"{\"a\": \"hello\", \"b\": {\"c\": \"monde\"}}");
 }
@@ -158,6 +161,7 @@ fn android_xml_edit_escapes_apostrophes_and_quotes() {
     let parser = AndroidXmlParser::new();
     let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
     parsed.segments[0].target = "l'apostrophe \"guillemets\"".to_string();
+    parsed.segments[0].target_present = true;
     let out = write_to_tmp("android_edit.xml", &parsed, &parser);
     assert_eq!(
         String::from_utf8(out).unwrap(),

@@ -97,9 +97,36 @@ fn create_segment(
     source: &str,
     target: &str,
 ) {
+    // An empty target here means the absent pair `("", 0)`, which is what every
+    // pre-existing test in this file meant. `create_segment_with_pair` states
+    // the present-empty case, which cannot be derived from the text.
+    create_segment_with_pair(
+        db,
+        id,
+        file_id,
+        project_id,
+        index,
+        source,
+        target,
+        !target.is_empty(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_segment_with_pair(
+    db: &Database,
+    id: Uuid,
+    file_id: Uuid,
+    project_id: Uuid,
+    index: u32,
+    source: &str,
+    target: &str,
+    target_present: bool,
+) {
     let mut segment = Segment::new(file_id, project_id, index, source.to_owned());
     segment.id = id;
     segment.target = target.to_owned();
+    segment.target_present = target_present;
     SegmentRepository::new(db)
         .create_segment(&segment)
         .expect("create segment");
@@ -115,6 +142,25 @@ fn create_glossary(db: &Database, id: Uuid, source_locale: &str, target_locale: 
     GlossaryRepository::new(db)
         .create_glossary(&glossary)
         .expect("create glossary");
+}
+
+/// Turn the `settings.glossary_ids` these fixtures write into
+/// `project_glossary_links` rows, by running the real one-shot adoption step —
+/// the same one every database open runs.
+///
+/// `project_glossary_links` is the authority now. A fixture that writes only
+/// the settings mirror is exactly a project created before L05-04, so adopting
+/// it here is what a real database does on its next open, not a shortcut.
+fn adopt_glossary_links(db: &Database) {
+    let conn = db.get().expect("connection");
+    crate::db::migrations::adopt_settings_glossary_links(&conn).expect("adopt glossary links");
+}
+
+/// Link a glossary at an explicit priority, through the one service that
+/// writes links.
+fn link_glossary_at(db: &Database, project_id: Uuid, glossary_id: Uuid, priority: i32) {
+    crate::services::project_resources::link_glossary(db, &project_id, &glossary_id, Some(priority))
+        .expect("link glossary");
 }
 
 fn create_entry(
@@ -139,6 +185,7 @@ fn basic_fixture(qa_profile: QaProfile) -> Database {
     create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "chat");
     create_glossary(&db, GLOSSARY_ID, "en", "fr");
     create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+    adopt_glossary_links(&db);
     db
 }
 
@@ -156,6 +203,232 @@ fn assert_corrupt(error: QaServiceError) {
         matches!(error, QaServiceError::CorruptStoredData { .. }),
         "unexpected error: {error:?}"
     );
+}
+
+/// The presence invariant, through the service rather than the engine: the
+/// pair is what `row_to_segment` loads and what QA must decide on.
+#[test]
+fn absent_target_errors_and_present_empty_target_does_not_through_the_service() {
+    for (present, expect_error) in [(false, true), (true, false)] {
+        let db = Database::in_memory().expect("database");
+        create_project(
+            &db,
+            PROJECT_ID,
+            "en",
+            "fr",
+            profile(vec![rule("empty_target", QaSeverity::Error, true)]),
+            Vec::new(),
+        );
+        create_file(&db, FILE_ID, PROJECT_ID);
+        create_segment_with_pair(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "", present);
+
+        let result = run_segment_qa(&db, &SEGMENT_ID, None).expect("QA succeeds");
+        assert_eq!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "empty_target"),
+            expect_error,
+            "target_present={present}: {:?}",
+            result.issues
+        );
+
+        let batch = run_project_qa(&db, &PROJECT_ID, None).expect("project QA succeeds");
+        assert_eq!(batch.results.len(), 1);
+        assert_eq!(
+            batch.results[0]
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "empty_target"),
+            expect_error,
+        );
+    }
+}
+
+/// The lane's match gate says "no panic". Every rule in the default profile,
+/// including the terminology projection that used to carry three `expect`s,
+/// runs over adversarial stored glossary and segment content — astral planes,
+/// combining marks, bidi controls, lone punctuation, an RTL target — and must
+/// return, not unwind.
+#[test]
+fn adversarial_stored_content_never_panics_through_either_entry_point() {
+    let db = Database::in_memory().expect("database");
+    create_project(
+        &db,
+        PROJECT_ID,
+        "en",
+        "ar",
+        QaProfile::default(),
+        vec![GLOSSARY_ID],
+    );
+    create_file(&db, FILE_ID, PROJECT_ID);
+    create_glossary(&db, GLOSSARY_ID, "en", "ar");
+
+    // A glossary entry whose terms are themselves adversarial.
+    let mut entry = create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "\u{202E}قطة\u{202C}");
+    entry.source_synonyms = vec!["😀".to_owned(), "e\u{301}".to_owned()];
+    entry.target_synonyms = vec!["\u{200B}".to_owned()];
+    entry.forbidden_terms = vec!["هر".to_owned(), "\u{FFFD}".to_owned()];
+    entry.exact_match = false;
+    GlossaryRepository::new(&db)
+        .update_entry(&entry)
+        .expect("update adversarial entry");
+    adopt_glossary_links(&db);
+
+    let hostile = [
+        ("cat", "\u{202E}قطة\u{202C}"),
+        ("😀 cat <b>{0}</b> %1$s", "\u{FEFF}😀 هر <b>{0}</b> %1$s"),
+        ("Cafe\u{301} 1,000 on 2024-01-15", "\u{5D0}\u{5D1} 1.000"),
+        ("...", "\u{2028}\u{2029}\u{0}"),
+        ("   ", "\u{3000}\u{3000}"),
+        ("cat", "\u{200B}"),
+    ];
+    for (index, (source, target)) in hostile.iter().enumerate() {
+        create_segment(
+            &db,
+            Uuid::from_u128(0x300 + index as u128),
+            FILE_ID,
+            PROJECT_ID,
+            index as u32,
+            source,
+            target,
+        );
+    }
+
+    for index in 0..hostile.len() {
+        let id = Uuid::from_u128(0x300 + index as u128);
+        let result = run_segment_qa(&db, &id, None).expect("QA returns rather than panicking");
+        assert_spans_slice(&db, &id, &result);
+    }
+
+    let batch = run_project_qa(&db, &PROJECT_ID, None).expect("project QA returns");
+    assert_eq!(batch.results.len(), hostile.len());
+    for result in &batch.results {
+        assert_spans_slice(&db, &result.segment_id, result);
+    }
+}
+
+/// Generic over every fixture: an emitted span must slice its own string.
+/// A span that lands mid-scalar panics on the slice, so this is the assertion.
+fn assert_spans_slice(db: &Database, segment_id: &Uuid, result: &QaResult) {
+    let segment = SegmentRepository::new(db)
+        .get_segment(segment_id)
+        .expect("load segment")
+        .expect("segment exists");
+    for issue in &result.issues {
+        if let Some(span) = &issue.source_span {
+            let _ = &segment.source[span.start..span.end];
+        }
+        if let Some(span) = &issue.target_span {
+            let _ = &segment.target[span.start..span.end];
+        }
+    }
+}
+
+/// The locale the service resolves must actually reach the locale-sensitive
+/// rules; otherwise `number_mismatch` is still guessing.
+#[test]
+fn project_locales_reach_the_number_rule() {
+    let cases = [
+        ("en", "en", "1.5", "15", true),
+        ("en", "en", "1,000", "1000", false),
+        ("en", "de", "1.5", "1,5", false),
+        ("en", "de", "1,000", "1.000", false),
+        ("en", "de", "1.5", "15", true),
+    ];
+
+    for (source_locale, target_locale, source, target, expect_finding) in cases {
+        let db = Database::in_memory().expect("database");
+        create_project(
+            &db,
+            PROJECT_ID,
+            source_locale,
+            target_locale,
+            profile(vec![rule("number_mismatch", QaSeverity::Warning, true)]),
+            Vec::new(),
+        );
+        create_file(&db, FILE_ID, PROJECT_ID);
+        create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, source, target);
+
+        let result = run_segment_qa(&db, &SEGMENT_ID, None).expect("QA succeeds");
+        assert_eq!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "number_mismatch"),
+            expect_finding,
+            "{source_locale}->{target_locale}: {source:?} vs {target:?}: {:?}",
+            result.issues
+        );
+    }
+}
+
+/// Item 6 through the service, where the scope actually has to be resolved
+/// from `speaker_id`/`phase_id` against the cast.
+#[test]
+fn voice_splits_a_consistency_group_only_while_voice_is_enabled() {
+    for voice_enabled in [false, true] {
+        let db = Database::in_memory().expect("database");
+        let mut project = Project::new(
+            "Voice QA".to_owned(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            PathBuf::from("voice-qa"),
+        );
+        project.id = PROJECT_ID;
+        project.settings.qa_profile =
+            profile(vec![rule("inconsistent_translation", QaSeverity::Warning, true)]);
+        project.settings.glossary_ids = Vec::new();
+        project.settings.voice.enabled = voice_enabled;
+        ProjectRepository::new(&db)
+            .create_project(&project)
+            .expect("create project");
+        create_file(&db, FILE_ID, PROJECT_ID);
+
+        let repo = crate::db::CharacterRepository::new(&db);
+        let mut cast = Vec::new();
+        for (key, name) in [("miyako", "Miyako"), ("kaoru", "Kaoru")] {
+            let mut character = crate::models::Character::new(key.to_owned(), name.to_owned());
+            character.id = Uuid::new_v4();
+            repo.create_character(&character).expect("create character");
+            let phase = crate::models::CharacterPhase::new(
+                character.id,
+                format!("{key}-p1"),
+                "Act 1".to_owned(),
+                0,
+            );
+            repo.create_phase(&phase).expect("create phase");
+            cast.push((character.id, phase.id));
+        }
+
+        for (index, (target, (speaker_id, phase_id))) in
+            ["嫌い。", "だいっきらい！"].iter().zip(cast).enumerate()
+        {
+            let mut segment =
+                Segment::new(FILE_ID, PROJECT_ID, index as u32, "I hate it.".to_owned());
+            segment.id = Uuid::from_u128(0x300 + index as u128);
+            segment.target = (*target).to_owned();
+            segment.target_present = true;
+            segment.speaker_id = Some(speaker_id);
+            segment.phase_id = Some(phase_id);
+            SegmentRepository::new(&db)
+                .create_segment(&segment)
+                .expect("create segment");
+        }
+
+        let batch = run_project_qa(&db, &PROJECT_ID, None).expect("project QA succeeds");
+        let reported = batch.results.iter().any(|result| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "inconsistent_translation")
+        });
+        assert_eq!(
+            reported, !voice_enabled,
+            "voice_enabled={voice_enabled}: {:?}",
+            batch.results
+        );
+    }
 }
 
 #[test]
@@ -198,6 +471,7 @@ fn two_selected_glossaries_and_more_than_a_thousand_entries_are_loaded() {
     create_glossary(&db, GLOSSARY_ID, "en", "fr");
     create_glossary(&db, second_glossary, "en", "fr");
     create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+    adopt_glossary_links(&db);
 
     let mut conn = db.get().expect("connection");
     let tx = conn.transaction().expect("transaction");
@@ -258,7 +532,7 @@ fn source_synonym_and_all_target_form_outcomes_use_real_recognition() {
     for accepted in ["chat", "minou"] {
         let conn = db.get().expect("connection");
         conn.execute(
-            "UPDATE segments SET source = 'feline', target = ?1 WHERE id = ?2",
+            "UPDATE segments SET source = 'feline', target = ?1, target_present = 1 WHERE id = ?2",
             params![accepted, SEGMENT_ID.to_string()],
         )
         .expect("update segment");
@@ -269,7 +543,7 @@ fn source_synonym_and_all_target_form_outcomes_use_real_recognition() {
 
     let conn = db.get().expect("connection");
     conn.execute(
-        "UPDATE segments SET target = 'félin' WHERE id = ?1",
+        "UPDATE segments SET target = 'félin', target_present = 1 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("update segment");
@@ -344,7 +618,7 @@ fn valid_empty_legacy_settings_uses_explicit_defaults() {
     )
     .expect("write legacy settings");
     conn.execute(
-        "UPDATE segments SET target = '' WHERE id = ?1",
+        "UPDATE segments SET target = '', target_present = 0 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("empty target");
@@ -444,6 +718,23 @@ fn missing_and_incompatible_selected_glossaries_are_errors() {
         vec![missing_id],
     );
     create_file(&db, FILE_ID, PROJECT_ID);
+    // The links are the authority, and the foreign key means a link to a
+    // glossary that does not exist cannot normally be written. This one is
+    // seeded with the key off, because the error it triggers is exactly the
+    // defence against a database where the key was not enforced.
+    {
+        let conn = db.get().expect("connection");
+        conn.execute_batch("PRAGMA foreign_keys = OFF")
+            .expect("relax foreign keys");
+        conn.execute(
+            "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+             VALUES (?1, ?2, 0)",
+            params![PROJECT_ID.to_string(), missing_id.to_string()],
+        )
+        .expect("seed dangling link");
+        conn.execute_batch("PRAGMA foreign_keys = ON")
+            .expect("restore foreign keys");
+    }
     let error = run_project_qa(&db, &PROJECT_ID, None).expect_err("missing glossary must fail");
     assert!(matches!(
         error,
@@ -462,6 +753,7 @@ fn missing_and_incompatible_selected_glossaries_are_errors() {
         );
         create_file(&db, FILE_ID, PROJECT_ID);
         create_glossary(&db, GLOSSARY_ID, source, target);
+        adopt_glossary_links(&db);
         let error =
             run_project_qa(&db, &PROJECT_ID, None).expect_err("incompatible glossary must fail");
         assert!(matches!(
@@ -487,6 +779,7 @@ fn mixed_case_equivalent_full_locales_are_accepted() {
     create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "chat");
     create_glossary(&db, GLOSSARY_ID, "EN-us", "FR-fr");
     create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+    adopt_glossary_links(&db);
 
     let result = run_segment_qa(&db, &SEGMENT_ID, None).expect("canonical locales match");
     assert!(result.issues.is_empty());
@@ -567,7 +860,7 @@ fn stored_profile_is_effective_and_explicit_override_wins() {
     )]));
     let conn = db.get().expect("connection");
     conn.execute(
-        "UPDATE segments SET target = '' WHERE id = ?1",
+        "UPDATE segments SET target = '', target_present = 0 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("empty target");
@@ -596,7 +889,7 @@ fn disabled_terminology_skips_corrupt_selected_resource() {
     )
     .expect("corrupt unused resource");
     conn.execute(
-        "UPDATE segments SET target = '' WHERE id = ?1",
+        "UPDATE segments SET target = '', target_present = 0 WHERE id = ?1",
         [SEGMENT_ID.to_string()],
     )
     .expect("empty target");
@@ -683,6 +976,7 @@ fn identity_database(reverse_entries: bool) -> Database {
     for (id, source, target) in entries {
         create_entry(&db, id, GLOSSARY_ID, source, target);
     }
+    adopt_glossary_links(&db);
     db
 }
 
@@ -719,40 +1013,24 @@ fn snapshot_identity_is_deterministic_and_tracks_scope_and_recognition_content()
         prepare_project_qa(&first_db, &PROJECT_ID, None, || {}).expect("changed content");
     assert_ne!(snapshot_id(&first), snapshot_id(&changed_content));
 
+    // Scope is changed by linking, because the links are the authority.
     let second_glossary = Uuid::from_u128(0x401);
     create_glossary(&first_db, second_glossary, "en-US", "fr-FR");
-    let mut settings: serde_json::Value = first_db
-        .get()
-        .expect("connection")
-        .query_row(
-            "SELECT settings FROM projects WHERE id = ?1",
-            [PROJECT_ID.to_string()],
-            |row| row.get::<_, String>(0),
-        )
-        .map(|raw| serde_json::from_str(&raw).expect("settings JSON"))
-        .expect("settings");
-    settings["glossary_ids"] = serde_json::json!([GLOSSARY_ID, second_glossary]);
-    first_db
-        .get()
-        .expect("connection")
-        .execute(
-            "UPDATE projects SET settings = ?1 WHERE id = ?2",
-            params![settings.to_string(), PROJECT_ID.to_string()],
-        )
-        .expect("change selection");
+    link_glossary_at(&first_db, PROJECT_ID, second_glossary, 1);
     let changed_scope =
         prepare_project_qa(&first_db, &PROJECT_ID, None, || {}).expect("changed scope");
     assert_ne!(snapshot_id(&changed_content), snapshot_id(&changed_scope));
 
-    settings["glossary_ids"] = serde_json::json!([second_glossary, GLOSSARY_ID]);
-    first_db
-        .get()
-        .expect("connection")
-        .execute(
-            "UPDATE projects SET settings = ?1 WHERE id = ?2",
-            params![settings.to_string(), PROJECT_ID.to_string()],
-        )
-        .expect("permute selection");
+    // Reordering the links is not a change of scope. Priority decides which
+    // glossary is presented first when two define the same term; it does not
+    // change which terms QA checks, so it must not invalidate the snapshot.
+    crate::services::project_resources::set_glossary_link_priority(
+        &first_db,
+        &PROJECT_ID,
+        &second_glossary,
+        -1,
+    )
+    .expect("permute selection");
     let permuted_scope =
         prepare_project_qa(&first_db, &PROJECT_ID, None, || {}).expect("permuted scope");
     assert_eq!(snapshot_id(&changed_scope), snapshot_id(&permuted_scope));
@@ -819,6 +1097,7 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         "placeholder",
         "placeholder-target",
     );
+    adopt_glossary_links(&db);
 
     let (first_read_sender, first_read_receiver) = mpsc::channel();
     let (continue_sender, continue_receiver) = mpsc::channel();
@@ -839,19 +1118,18 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .expect("configure writer");
     let writer_tx = writer.transaction().expect("writer transaction");
-    let mut settings: serde_json::Value = writer_tx
-        .query_row(
-            "SELECT settings FROM projects WHERE id = ?1",
-            [PROJECT_ID.to_string()],
-            |row| row.get::<_, String>(0),
-        )
-        .map(|raw| serde_json::from_str(&raw).expect("settings JSON"))
-        .expect("settings");
-    settings["glossary_ids"] = serde_json::json!([second_glossary]);
+    // The selection is the links, so the concurrent writer changes those.
     writer_tx
         .execute(
-            "UPDATE projects SET settings = ?1 WHERE id = ?2",
-            params![settings.to_string(), PROJECT_ID.to_string()],
+            "DELETE FROM project_glossary_links WHERE project_id = ?1",
+            [PROJECT_ID.to_string()],
+        )
+        .expect("clear project selection");
+    writer_tx
+        .execute(
+            "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+             VALUES (?1, ?2, 0)",
+            params![PROJECT_ID.to_string(), second_glossary.to_string()],
         )
         .expect("update project selection");
     writer_tx
@@ -881,7 +1159,7 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         .expect("checkpoint after preparation");
     assert_eq!(checkpoint.0, 0, "read transaction remained open");
 
-    let old_result = run_prepared_project(old_prepared).expect("run old snapshot");
+    let old_result = run_prepared_project(old_prepared, None).expect("run old snapshot");
     assert_eq!(
         old_result.results[0].issues[0].suggestion.as_deref(),
         Some("ancien")
@@ -890,9 +1168,105 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
     let new_prepared = prepare_project_qa(&db, &PROJECT_ID, None, || {}).expect("new snapshot");
     assert_eq!(new_prepared.segments[0].source, "new");
     assert_ne!(old_identity, snapshot_id(&new_prepared));
-    let new_result = run_prepared_project(new_prepared).expect("run new snapshot");
+    let new_result = run_prepared_project(new_prepared, None).expect("run new snapshot");
     assert_eq!(
         new_result.results[0].issues[0].suggestion.as_deref(),
         Some("nouveau")
     );
+}
+
+// ====================================================================
+// L05-04 item 3: adoption is faithful
+// ====================================================================
+
+/// A pre-existing project — glossaries named only in `settings.glossary_ids`,
+/// no link rows — produces, once adopted, **exactly** the findings a project
+/// whose glossaries were linked outright produces. Asserted on the findings
+/// themselves, not on a count: a rule id, a severity, a span and a suggestion
+/// each have to survive the change of authority.
+#[test]
+fn qa_on_an_adopted_pre_existing_project_finds_exactly_what_a_linked_one_finds() {
+    /// Rule id, severity, source span, target span and suggestion — everything
+    /// a caller renders.
+    type Finding = (
+        String,
+        QaSeverity,
+        Option<(usize, usize)>,
+        Option<(usize, usize)>,
+        Option<String>,
+    );
+
+    fn findings(db: &Database) -> Vec<Finding> {
+        run_project_qa(db, &PROJECT_ID, None)
+            .expect("QA succeeds")
+            .results
+            .into_iter()
+            .flat_map(|result| result.issues)
+            .map(|issue| {
+                (
+                    issue.rule_id,
+                    issue.severity,
+                    issue.source_span.map(|span| (span.start, span.end)),
+                    issue.target_span.map(|span| (span.start, span.end)),
+                    issue.suggestion,
+                )
+            })
+            .collect()
+    }
+
+    /// The same corpus twice: `linked` is a project of the kind this slice
+    /// creates, `adopted` is one of the kind that already exists.
+    fn corpus(link_outright: bool) -> Database {
+        let db = Database::in_memory().expect("database");
+        let second_glossary = Uuid::from_u128(0x402);
+        create_project(
+            &db,
+            PROJECT_ID,
+            "en",
+            "fr",
+            terminology_profile(),
+            // The mirror is written either way; only the links differ.
+            vec![GLOSSARY_ID, second_glossary],
+        );
+        create_file(&db, FILE_ID, PROJECT_ID);
+        create_segment(&db, SEGMENT_ID, FILE_ID, PROJECT_ID, 0, "cat", "chien");
+        create_segment(
+            &db,
+            Uuid::from_u128(0x301),
+            FILE_ID,
+            PROJECT_ID,
+            1,
+            "the dog barks",
+            "le chien aboie",
+        );
+        create_glossary(&db, GLOSSARY_ID, "en", "fr");
+        create_glossary(&db, second_glossary, "en", "fr");
+        create_entry(&db, ENTRY_ID, GLOSSARY_ID, "cat", "chat");
+        let mut forbidden = create_entry(&db, Uuid::from_u128(0x502), second_glossary, "dog", "chien");
+        forbidden.forbidden_terms = vec!["clebs".to_owned()];
+        GlossaryRepository::new(&db)
+            .update_entry(&forbidden)
+            .expect("update entry");
+        if link_outright {
+            link_glossary_at(&db, PROJECT_ID, GLOSSARY_ID, 0);
+            link_glossary_at(&db, PROJECT_ID, second_glossary, 1);
+        } else {
+            adopt_glossary_links(&db);
+        }
+        db
+    }
+
+    let linked = corpus(true);
+    let adopted = corpus(false);
+
+    let expected = findings(&linked);
+    assert!(
+        expected.iter().any(|finding| finding.0 == "missing_terminology"),
+        "the fixture must actually produce a terminology finding: {expected:?}"
+    );
+    assert_eq!(findings(&adopted), expected);
+
+    // And the second open changes nothing about them.
+    adopt_glossary_links(&adopted);
+    assert_eq!(findings(&adopted), expected);
 }

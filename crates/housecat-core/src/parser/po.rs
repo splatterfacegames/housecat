@@ -200,6 +200,92 @@ impl PoParser {
         })
     }
 
+    /// The property-key prefix that carried a plural form before variants
+    /// existed. It is still the transport between this parser and the
+    /// orchestration layer in both directions; it is no longer an authority
+    /// for what a form says. See [`Self::variant_plan`] and
+    /// [`Self::write_variant_projection`].
+    pub const PLURAL_PROPERTY_PREFIX: &'static str = "msgstr_";
+
+    /// The typed external identity of a parsed entry: the gettext key, as
+    /// three components, never a concatenated string (any delimiter one might
+    /// pick can occur inside `msgctxt`, `msgid` or `msgid_plural`).
+    pub fn format_identity(
+        context: Option<&str>,
+        msgid: &str,
+        properties: &std::collections::HashMap<String, String>,
+    ) -> crate::models::DocumentUnitKey {
+        crate::models::DocumentUnitKey::PoGettext {
+            msgctxt: context
+                .map(str::to_string)
+                .or_else(|| properties.get("msgctxt").cloned()),
+            msgid: msgid.to_string(),
+            msgid_plural: properties.get("msgid_plural").cloned(),
+        }
+    }
+
+    /// Every editable form of a parsed entry, in file order.
+    ///
+    /// A plural entry yields one [`VariantSelector::PoPluralIndex`] per
+    /// `msgstr[N]` the file actually wrote — **including translated form
+    /// zero**, and *only* the indices present, so a sparse entry keeps its
+    /// gaps. Absence is not synthesized and index order is not identity. An
+    /// ordinary entry yields exactly one [`VariantSelector::Singular`].
+    ///
+    /// The second element is the form's text, or `None` for the form that
+    /// projects onto `Segment.target` (`Singular`, or plural index zero),
+    /// whose value lives in the segment row and nowhere else.
+    pub fn variant_plan(
+        properties: &std::collections::HashMap<String, String>,
+    ) -> ParserResult<Vec<(crate::models::VariantSelector, Option<String>)>> {
+        use crate::models::VariantSelector;
+        if !properties.contains_key("msgid_plural") {
+            return Ok(vec![(VariantSelector::Singular, None)]);
+        }
+        let mut plan = Vec::new();
+        for index in Self::plural_indices(properties)? {
+            let index_u32 = u32::try_from(index).map_err(|_| {
+                ParserError::InvalidFormat(format!("PO plural index {index} is out of range"))
+            })?;
+            let text = properties
+                .get(&format!("{}{index}", Self::PLURAL_PROPERTY_PREFIX))
+                .cloned()
+                .ok_or_else(|| {
+                    ParserError::InvalidFormat(format!(
+                        "PO plural index {index} came from properties but has no value"
+                    ))
+                })?;
+            let content = if index_u32 == 0 { None } else { Some(text) };
+            plan.push((VariantSelector::PoPluralIndex { index: index_u32 }, content));
+        }
+        Ok(plan)
+    }
+
+    /// Remove every `msgstr_N` key. Called once a form has been persisted as
+    /// a real variant, so nothing durable holds a hidden plural form.
+    pub fn strip_plural_properties(properties: &mut std::collections::HashMap<String, String>) {
+        properties.retain(|key, _| {
+            !key.strip_prefix(Self::PLURAL_PROPERTY_PREFIX)
+                .is_some_and(|rest| rest.parse::<usize>().is_ok())
+        });
+    }
+
+    /// Write the variant rows back into the properties the writer reads, so
+    /// the export's plural branch renders what the variants say and nothing
+    /// else. Indices absent from `forms` stay absent from the output.
+    pub fn write_variant_projection(
+        properties: &mut std::collections::HashMap<String, String>,
+        forms: &[(u32, String)],
+    ) {
+        Self::strip_plural_properties(properties);
+        for (index, text) in forms {
+            properties.insert(
+                format!("{}{index}", Self::PLURAL_PROPERTY_PREFIX),
+                text.clone(),
+            );
+        }
+    }
+
     fn header_plural_form_count(header: &str) -> Option<usize> {
         let plural_forms = header
             .lines()
@@ -293,14 +379,18 @@ impl BilingualParser for PoParser {
                 properties.insert("references".to_string(), references.join(" "));
             }
 
+            let target = if msgid_plural.is_some() {
+                msgstr_plural.get(&0).cloned().unwrap_or_default()
+            } else {
+                msgstr.to_string()
+            };
             segments.push(ParsedSegment {
                 id: msgctxt.clone(),
                 source: msgid.to_string(),
-                target: if msgid_plural.is_some() {
-                    msgstr_plural.get(&0).cloned().unwrap_or_default()
-                } else {
-                    msgstr.to_string()
-                },
+                // Import lift: `msgstr ""` is absent. The fuzzy flag and the
+                // per-form `msgstr_N` properties stay round-trip metadata.
+                target_present: !target.is_empty(),
+                target,
                 state: if flags.contains(&"fuzzy".to_string()) {
                     Some("needs-translation".to_string())
                 } else if msgid_plural.is_some()
@@ -819,6 +909,9 @@ fn parse_template_entry(block: &str) -> ParserResult<ParsedSegment> {
     Ok(ParsedSegment {
         id: context.clone(),
         source: msgid,
+        // The template entry is compared by text only; its lift is the same
+        // rule so the pair stays valid.
+        target_present: !target.is_empty(),
         target,
         state: None,
         notes: Vec::new(),
@@ -1365,6 +1458,7 @@ msgstr "old"
                 id: None,
                 source: "One".into(),
                 target: "One target".into(),
+                target_present: true,
                 state: None,
                 notes: vec![],
                 context: None,
