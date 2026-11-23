@@ -591,6 +591,130 @@ pub fn reimport_file(
     )?)
 }
 
+// ============================================================
+// Segments a reimport set aside
+// ============================================================
+
+/// What [`restore_set_aside`] did, or with `dry_run` what it would do.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RestoreOutcome {
+    pub file_id: Uuid,
+    pub dry_run: bool,
+    /// Whether anything was written. Always `false` for a dry run, and for a
+    /// call that found nothing left to restore.
+    pub changed: bool,
+    /// Segments put back (empty for a dry run).
+    pub restored: Vec<Uuid>,
+    /// Segments a dry run found it would put back.
+    pub would_restore: Vec<Uuid>,
+    /// Requested segments that are already in the file.
+    pub already_present: Vec<Uuid>,
+    /// The ledger operation, when something was written.
+    pub operation_id: Option<OperationId>,
+}
+
+/// The worked segments reimports have removed from a file and that can be
+/// restored, newest removal first.
+pub fn list_set_aside(
+    db: &Database,
+    file_id: Uuid,
+) -> Result<Vec<reconcile::SetAsideSegment>, FileIoError> {
+    // Name a missing file as that, rather than as an empty list.
+    ProjectRepository::new(db)
+        .get_file(&file_id)?
+        .ok_or(FileIoError::FileNotFound)?;
+    Ok(reconcile::set_aside_segments(db, file_id)?)
+}
+
+/// Restore segments a reimport set aside: all of them, or the ones named.
+///
+/// See [`reconcile::restore_removed_segments`]. With `dry_run` nothing is
+/// written and `would_restore` says what a real call would put back; the same
+/// refusals apply, so a dry run that succeeds predicts a real run that does.
+/// A real call made twice changes nothing the second time.
+pub fn restore_set_aside(
+    db: &Database,
+    file_id: Uuid,
+    segment_ids: Option<&[Uuid]>,
+    actor: &str,
+    dry_run: bool,
+) -> Result<RestoreOutcome, FileIoError> {
+    if !dry_run {
+        let receipt = reconcile::restore_removed_segments(
+            db,
+            file_id,
+            segment_ids,
+            &ActorId(actor.to_string()),
+        )?;
+        return Ok(RestoreOutcome {
+            file_id,
+            dry_run: false,
+            changed: receipt.changed,
+            operation_id: receipt.changed.then_some(receipt.operation_id),
+            restored: receipt.restored,
+            would_restore: Vec::new(),
+            already_present: receipt.already_present,
+        });
+    }
+
+    let available: Vec<Uuid> = list_set_aside(db, file_id)?
+        .into_iter()
+        .map(|entry| entry.segment.segment_id)
+        .collect();
+    let mut would_restore = Vec::new();
+    let mut already_present = Vec::new();
+    match segment_ids {
+        None => would_restore = available,
+        Some(ids) => {
+            let in_file: std::collections::HashSet<Uuid> = SegmentRepository::new(db)
+                .list_segments_by_file(&file_id)?
+                .into_iter()
+                .map(|segment| segment.id)
+                .collect();
+            for id in ids {
+                if available.contains(id) {
+                    if !would_restore.contains(id) {
+                        would_restore.push(*id);
+                    }
+                } else if in_file.contains(id) {
+                    already_present.push(*id);
+                } else {
+                    return Err(ReconcileError::NotSetAside { segment_id: *id, file_id }.into());
+                }
+            }
+        }
+    }
+    Ok(RestoreOutcome {
+        file_id,
+        dry_run: true,
+        changed: false,
+        restored: Vec::new(),
+        would_restore,
+        already_present,
+        operation_id: None,
+    })
+}
+
+/// What to tell the translator after a reimport that set worked segments
+/// aside, or `None` when it set none aside.
+pub fn set_aside_notice(receipt: &ReconcileReceipt) -> Option<String> {
+    let count = receipt.removed_retained;
+    if count == 0 {
+        return None;
+    }
+    let (noun, verb, pronoun) = if count == 1 {
+        ("segment", "is", "it")
+    } else {
+        ("segments", "are", "them")
+    };
+    Some(format!(
+        "{count} {noun} with work on {pronoun} {verb} no longer in {} and {verb} set aside, not deleted. \
+         Restore {pronoun} with `housecat-headless file restore-removed {}` (MCP: file_restore_removed), \
+         or list {pronoun} first with `file set-aside {}`.",
+        receipt.filename, receipt.file_id, receipt.file_id
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1029,6 +1153,47 @@ mod tests {
         assert_eq!(after.len(), 3);
         assert_eq!(after[0].1, "アルファ。");
         assert_eq!(after[2].1, "デルタ。");
+    }
+
+    #[test]
+    fn a_reimport_that_sets_work_aside_says_so_and_the_work_can_be_restored() {
+        let w = worked();
+        let before = rows(&w.f.db, w.file_id);
+        std::fs::write(&w.path, srt(&["Alpha.", "Gamma.", "Delta."])).unwrap();
+        let report = reimport_file(&w.f.db, w.file_id).unwrap();
+        let notice = set_aside_notice(&report).expect("one worked segment was set aside");
+        assert!(notice.starts_with("1 segment with work on it is no longer in subs.srt"), "{notice}");
+        assert!(notice.contains(&format!("file restore-removed {}", w.file_id)), "{notice}");
+
+        let listed = list_set_aside(&w.f.db, w.file_id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].segment.target, "ベータ。");
+
+        // A dry run reports and writes nothing.
+        let preview = restore_set_aside(&w.f.db, w.file_id, None, "test:restore", true).unwrap();
+        assert_eq!((preview.changed, preview.would_restore.clone()), (false, vec![w.ids[1]]));
+        assert_eq!(rows(&w.f.db, w.file_id).len(), 3);
+
+        let restored = restore_set_aside(&w.f.db, w.file_id, None, "test:restore", false).unwrap();
+        assert!(restored.changed);
+        assert_eq!(restored.restored, vec![w.ids[1]]);
+        let after = rows(&w.f.db, w.file_id);
+        let beta = after.iter().find(|row| row.5 == w.ids[1]).expect("Beta is back");
+        let beta_before = before.iter().find(|row| row.5 == w.ids[1]).unwrap();
+        assert_eq!(beta, beta_before, "source, translation, status, lock and notes are as they were");
+
+        // Again: nothing to do, nothing written.
+        let again = restore_set_aside(&w.f.db, w.file_id, None, "test:restore", false).unwrap();
+        assert!(!again.changed);
+        assert!(again.operation_id.is_none());
+
+        // A reimport that sets nothing aside has no notice.
+        std::fs::write(&w.path, srt(&["Alpha.", "Beta.", "Gamma.", "Delta."])).unwrap();
+        assert!(set_aside_notice(&reimport_file(&w.f.db, w.file_id).unwrap()).is_none());
+        assert!(matches!(
+            list_set_aside(&w.f.db, Uuid::new_v4()),
+            Err(FileIoError::FileNotFound)
+        ));
     }
 
     #[test]

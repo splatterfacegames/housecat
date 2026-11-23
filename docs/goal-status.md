@@ -379,6 +379,29 @@ Not verified: nothing was exercised in the running desktop app after the
 merge. The reconcile path, preserved DOCX import and the variant editor have
 only their automated tests behind them here.
 
+## After the integration merge
+
+- PR #46 merged `integration/attack-plan` into `master` as `8002c00`; the
+  tree is identical to the tested tree. Deleted: `merge/attack-plan-into-master`
+  (tip `7404a30dfd2ef2dd37c8e8d7d6ec22124d263636`) and, on the coordinator's
+  instruction, `integration/attack-plan` (tip
+  `0a408fb599485bde91e4cd337688b77fc8523781`, fully contained in `master`).
+- **Restoring what a reimport set aside (journey H-05).** The coordinator
+  accepted reconcile over the #44 refusal on the condition that a removed
+  worked segment is restorable by the translator. Added:
+  `services::reconcile::{set_aside_segments, restore_removed_segments}` and
+  `services::file_io::{list_set_aside, restore_set_aside, set_aside_notice}`;
+  CLI `file set-aside <file>` and `file restore-removed <file> [--segment id]
+  [--dry-run]`; MCP `file_set_aside` and `file_restore_removed` (`dry_run`,
+  `changed`); a desktop command `restore_removed_segments`. A restored segment
+  has the id, target bytes and presence, status, lock, notes, match, voice
+  data, edit revision and revision rows it had, and is appended to the end of
+  the file (its place in the source is gone). Restoring twice writes nothing
+  the second time. The reimport result on CLI and MCP carries a `notice` with
+  the count and the command; the desktop app shows the count after a reimport
+  and offers to put the segments back. There is no desktop screen that lists
+  set-aside segments individually.
+
 ## Open items
 
 - #39 (Slint slice 1) and #42 (desktop data isolation): open. Each needs
@@ -388,7 +411,9 @@ only their automated tests behind them here.
   started.
 - #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel
   does not show the new reply flags.
-- The project archive does not carry Byron kit data (see the merge section).
+- H-29 follow-up: the project archive refuses a project that holds a Byron
+  kit because it does not carry the Byron tables. Carry them in the archive;
+  scheduled after the MCP kit tools.
 - The MCP `file_export` tool is not on `services::file_io` yet.
 - Action registry, dry runs and the MCP kit tools: not started.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,

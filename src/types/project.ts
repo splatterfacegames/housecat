@@ -129,6 +129,8 @@ export interface ImportResult {
   filename: string;
   segment_count: number;
   source_lang?: string;
+  /** Worked segments this (re)import removed from the file and set aside. */
+  set_aside?: number;
 }
 
 /** Event emitted when new files are detected in project folder */

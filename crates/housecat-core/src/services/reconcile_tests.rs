@@ -643,3 +643,147 @@ fn a_format_without_a_stable_id_matches_on_source_text() {
     assert_eq!(moved.target, "こんにちは");
     assert_eq!(moved.index, 1, "the translation followed its source text");
 }
+
+// ---------------------------------------------------------------------------
+// Restoring what a reconciliation set aside
+// ---------------------------------------------------------------------------
+
+/// A segment as the translator knows it: everything except where it sits in
+/// the file and the row's own timestamps.
+fn translator_view(segment: &Segment) -> serde_json::Value {
+    let mut value = serde_json::to_value(segment).unwrap();
+    let object = value.as_object_mut().unwrap();
+    for key in ["index", "segment_number", "created_at", "modified_at"] {
+        object.remove(key);
+    }
+    value
+}
+
+fn revision_rows(fixture: &Fixture, segment_id: Uuid) -> Vec<String> {
+    let conn = fixture.db.get().unwrap();
+    let mut stmt = conn
+        .prepare("SELECT * FROM segment_revisions WHERE segment_id = ? ORDER BY version, id")
+        .unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([segment_id.to_string()], |row| {
+        let mut cells = Vec::new();
+        for index in 0..columns {
+            cells.push(format!("{:?}", row.get::<_, rusqlite::types::Value>(index)?));
+        }
+        Ok(cells.join("|"))
+    })
+    .unwrap()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap()
+}
+
+fn restorer() -> ActorId {
+    ActorId("test:restore".into())
+}
+
+#[test]
+fn a_worked_segment_removed_by_reimport_is_restored_byte_for_byte() {
+    let fixture = fixture();
+    let d = fixture.before["key.d"].clone();
+    let revisions_before = revision_rows(&fixture, d.id);
+    assert!(!revisions_before.is_empty());
+
+    fixture.publish(PO_V2);
+    let receipt = reconcile_file(&fixture.db, &fixture.request()).unwrap();
+    assert_eq!(receipt.removed_retained, 1);
+    assert!(fixture.by_key("key.d").is_none());
+    assert!(revision_rows(&fixture, d.id).is_empty(), "the cascade took the history");
+
+    // The translator can see what was set aside, and by which reimport.
+    let set_aside = set_aside_segments(&fixture.db, fixture.file_id).unwrap();
+    assert_eq!(set_aside.len(), 1);
+    assert_eq!(set_aside[0].segment.segment_id, d.id);
+    assert_eq!(set_aside[0].removed_by, receipt.operation_id);
+
+    let count_before = fixture.segments().len();
+    let restored =
+        restore_removed_segments(&fixture.db, fixture.file_id, None, &restorer()).unwrap();
+    assert!(restored.changed);
+    assert_eq!(restored.restored, vec![d.id]);
+
+    let back = fixture.by_key("key.d").expect("the segment is in the file again");
+    assert_eq!(back.id, d.id, "the same segment, not a copy");
+    assert_eq!(back.target.as_bytes(), d.target.as_bytes());
+    assert_eq!(translator_view(&back), translator_view(&d));
+    assert_eq!(revision_rows(&fixture, d.id), revisions_before);
+    // Appended: its place in the source no longer exists.
+    let segments = fixture.segments();
+    assert_eq!(segments.len(), count_before + 1);
+    assert_eq!(segments.last().unwrap().id, d.id);
+    // Nothing is left to restore, and the file's counts follow.
+    assert!(set_aside_segments(&fixture.db, fixture.file_id).unwrap().is_empty());
+    let file = ProjectRepository::new(&fixture.db).get_file(&fixture.file_id).unwrap().unwrap();
+    assert_eq!(file.stats.total_segments as usize, segments.len());
+    // One ledger operation records the restore.
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM operations WHERE kind = ?", RESTORE_OPERATION_KIND),
+        1
+    );
+}
+
+#[test]
+fn restoring_twice_changes_nothing_the_second_time() {
+    let fixture = fixture();
+    let d = fixture.before["key.d"].clone();
+    fixture.publish(PO_V2);
+    reconcile_file(&fixture.db, &fixture.request()).unwrap();
+    restore_removed_segments(&fixture.db, fixture.file_id, Some(&[d.id]), &restorer()).unwrap();
+
+    let before = fixture.dump();
+    let again =
+        restore_removed_segments(&fixture.db, fixture.file_id, Some(&[d.id]), &restorer()).unwrap();
+    assert!(!again.changed);
+    assert!(again.restored.is_empty());
+    assert_eq!(again.already_present, vec![d.id]);
+    assert_eq!(fixture.dump(), before, "a repeated restore writes nothing");
+
+    let everything =
+        restore_removed_segments(&fixture.db, fixture.file_id, None, &restorer()).unwrap();
+    assert!(!everything.changed);
+    assert_eq!(fixture.dump(), before);
+}
+
+#[test]
+fn restoring_a_segment_that_was_never_set_aside_is_refused_and_writes_nothing() {
+    let fixture = fixture();
+    fixture.publish(PO_V2);
+    reconcile_file(&fixture.db, &fixture.request()).unwrap();
+    let before = fixture.dump();
+
+    let stranger = Uuid::new_v4();
+    let error = restore_removed_segments(
+        &fixture.db,
+        fixture.file_id,
+        Some(&[fixture.before["key.d"].id, stranger]),
+        &restorer(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), "not_set_aside");
+    assert!(error.to_string().contains("file set-aside"), "{error}");
+    assert_eq!(fixture.dump(), before, "a refused restore is all or nothing");
+}
+
+#[test]
+fn a_restored_segment_set_aside_again_can_be_restored_again() {
+    let fixture = fixture();
+    let d = fixture.before["key.d"].clone();
+    fixture.publish(PO_V2);
+    reconcile_file(&fixture.db, &fixture.request()).unwrap();
+    restore_removed_segments(&fixture.db, fixture.file_id, None, &restorer()).unwrap();
+
+    // The source still lacks it, so the next reimport sets it aside again.
+    let second = reconcile_file(&fixture.db, &fixture.request()).unwrap();
+    assert_eq!(second.removed_retained, 1);
+    let set_aside = set_aside_segments(&fixture.db, fixture.file_id).unwrap();
+    assert_eq!(set_aside.len(), 1, "one entry, the newest record");
+    assert_eq!(set_aside[0].removed_by, second.operation_id);
+
+    restore_removed_segments(&fixture.db, fixture.file_id, None, &restorer()).unwrap();
+    let back = fixture.by_key("key.d").unwrap();
+    assert_eq!(translator_view(&back), translator_view(&d));
+}

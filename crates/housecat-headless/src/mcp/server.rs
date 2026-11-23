@@ -932,6 +932,36 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "file_set_aside",
+            "List the worked segments that reimports have removed from a project file and that \
+             can be restored: each with the reimport that removed it and its full record \
+             (source, translation, status, lock, notes, revision history). A reimport's result \
+             carries a `notice` when it set any aside.",
+            schema(
+                json!({
+                    "file_id": p_str("Project file UUID"),
+                }),
+                &["file_id"],
+            ),
+        ),
+        Tool::new(
+            "file_restore_removed",
+            "Restore segments a reimport set aside, with the id, translation, status, lock, \
+             notes and revision history they had; they are appended to the end of the file. \
+             Restores every set-aside segment unless `segment_ids` names some. Calling it again \
+             changes nothing (`changed: false`). `dry_run` writes nothing and returns \
+             `would_restore`. An id that was never set aside from this file is refused and \
+             nothing is written; list the candidates with file_set_aside.",
+            schema(
+                json!({
+                    "file_id": p_str("Project file UUID"),
+                    "segment_ids": p_str_array("Segment UUIDs to restore; omit to restore all"),
+                    "dry_run": p_bool("Report what would be restored without writing"),
+                }),
+                &["file_id"],
+            ),
+        ),
+        Tool::new(
             "segment_variants",
             "List every editable variant of a segment. A PO plural entry has one variant per              `msgstr[N]` — six of them in Arabic — each with a persistent `variant_id`, a typed              selector and its own revision. Returns the unit (with its `file_id` and              `source_epoch`), the file snapshot revision, and the variants in display order.              `projects_segment_target` marks the one form that legacy single-string callers see              as the segment's target.",
             schema(
@@ -1275,6 +1305,8 @@ impl HousecatMcp {
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
             "file_reimport" => self.file_reimport(params).await,
+            "file_set_aside" => self.file_set_aside(params).await,
+            "file_restore_removed" => self.file_restore_removed(params).await,
             "segment_variants" => self.segment_variants(params).await,
             "segment_variant_edit" => self.segment_variant_edit(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
@@ -2416,7 +2448,50 @@ impl HousecatMcp {
         // The same body the CLI subcommand runs; the service does the work.
         let receipt =
             crate::cli::file::reconcile(&self.rt.db, file_id, "mcp:reimport").map_err(internal)?;
-        Self::json_response(serde_json::to_value(receipt).map_err(internal)?)
+        Self::json_response(crate::cli::file::reimport_json(&receipt).map_err(internal)?)
+    }
+
+    /// H-05: the worked segments reimports removed from a file.
+    async fn file_set_aside(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
+        let set_aside = housecat_core::services::file_io::list_set_aside(&self.rt.db, file_id)
+            .map_err(internal)?;
+        Self::json_response(json!({
+            "file_id": file_id,
+            "count": set_aside.len(),
+            "set_aside": serde_json::to_value(set_aside).map_err(internal)?,
+        }))
+    }
+
+    /// H-05: put set-aside segments back. Idempotent; `dry_run` writes nothing.
+    async fn file_restore_removed(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
+        let ids = match params.get("segment_ids") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(items)) => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .ok_or_else(|| invalid("`segment_ids` must be an array of UUID strings"))
+                            .and_then(|text| Uuid::parse_str(text).map_err(invalid))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err(invalid("`segment_ids` must be an array of UUID strings")),
+        };
+        let outcome = housecat_core::services::file_io::restore_set_aside(
+            &self.rt.db,
+            file_id,
+            ids.as_deref(),
+            "mcp:restore",
+            opt_bool(params, "dry_run").unwrap_or(false),
+        )
+        .map_err(internal)?;
+        Self::json_response(serde_json::to_value(outcome).map_err(internal)?)
     }
 
     async fn file_export_preserved(
@@ -2927,6 +3002,9 @@ mod tests {
         "file_export",
         // L02-11: source reconciliation, reachable headlessly at last.
         "file_reimport",
+        // H-05: what a reimport set aside, and putting it back.
+        "file_set_aside",
+        "file_restore_removed",
         // L08-04: a plural form is an editable thing with an identity.
         "segment_variants",
         "segment_variant_edit",
@@ -2977,11 +3055,12 @@ mod tests {
     /// operations: 59; L02-11 added `file_reimport`: 60; L08-04 added
     /// `segment_variants` and `segment_variant_edit`: 62; L09-02 added
     /// `segmentation_preview`: 63; the merge with master brought
-    /// `glossary_import_tbx` and `glossary_export_tbx`: 65.
+    /// `glossary_import_tbx` and `glossary_export_tbx`: 65; `file_set_aside`
+    /// and `file_restore_removed`: 67.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 65);
-        assert_eq!(EXPECTED.len(), 65);
+        assert_eq!(tools().len(), 67);
+        assert_eq!(EXPECTED.len(), 67);
     }
 
     #[test]
