@@ -531,6 +531,35 @@ Gates on `5b140c0`, Windows: `cargo test --workspace --no-fail-fast`
 `npm run test:release` 15 passed. `typecheck`, `lint`, `npm test` and
 `tauri:build` were not run: no file under `src/` or `src-tauri/` changed.
 
+## The journey self-test of the Slint app
+
+Branch `slint/selftest-runner`. PR #49 (the H-40 work above) merged as
+`1a44bf5`; deleted branch `agent/h40-mcp-scenario`, tip
+`cbe25b9c2534dc81ae97f2fe723ea7864a94cd47`. After that merge the CI run for
+`37c8b73` finished with `backend`, the MSRV job, the macOS compile and the
+`slint` job green on the self-hosted runner: the first time the Slint job has
+been seen to pass there.
+
+`housecat-slint --selftest <dir> [journey ids]` (see `docs/slint-port.md`)
+drives the real window through journeys with injected keys, in Byron's
+report format, on scratch data it creates under `<dir>`. Journeys: H-08 and
+H-31. Run on Windows: 2 of 2 journeys passed (10 steps). The `slint` CI job
+now checks the runner has `xvfb-run`, fontconfig and xkbcommon, builds the
+app and runs the self-test on a virtual display; that step has not run yet,
+and if the runner lacks those packages it fails saying which.
+
+A mistake made and fixed while writing it: the first version created the
+folder before checking where it was, so a refused run against
+`%APPDATA%\housecat\selftest-x` left an empty folder there. The folder was
+removed by hand (it was empty and nothing else was touched), the check now
+runs before anything is created, and the refusal was rerun to confirm nothing
+is left behind.
+
+Two sub-agents work in their own worktrees (`B:\lab\worktrees\hc-registry`,
+`B:\lab\worktrees\hc-archive`) on the registry migration and on carrying
+the Byron tables in the project archive; their PRs are recorded here when
+they merge.
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted

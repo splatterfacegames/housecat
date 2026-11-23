@@ -121,6 +121,12 @@ impl Workspace {
         Ok(())
     }
 
+    /// The database behind the window, for a self-test to read back what the
+    /// window stored.
+    pub fn database(&self) -> Arc<Database> {
+        self.db.clone()
+    }
+
     pub fn current_project(&self) -> Option<&Project> {
         self.project.and_then(|index| self.projects.get(index))
     }

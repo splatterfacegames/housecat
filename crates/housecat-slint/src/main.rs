@@ -7,6 +7,7 @@
 //! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
 //! It decides nothing about translation data.
 
+mod selftest;
 mod workspace;
 
 use std::cell::{Cell, RefCell};
@@ -51,6 +52,11 @@ struct Options {
     /// With `--hold`: type this into the target editor's row and confirm it,
     /// through the same code the keyboard reaches.
     confirm_with: Option<String>,
+    /// `--selftest <dir> [journey ids]`: run the journey scenarios against
+    /// scratch data under `<dir>` and exit 0 or 1. See `selftest.rs`.
+    selftest: Option<PathBuf>,
+    /// The journeys to report on; empty means all of them.
+    journeys: Vec<String>,
 }
 
 fn options() -> Options {
@@ -61,6 +67,8 @@ fn options() -> Options {
         hold: None,
         snapshot: None,
         confirm_with: None,
+        selftest: None,
+        journeys: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -71,6 +79,9 @@ fn options() -> Options {
             "--hold" => options.hold = args.next().and_then(|v| v.parse().ok()),
             "--snapshot" => options.snapshot = args.next().map(PathBuf::from),
             "--confirm-with" => options.confirm_with = args.next(),
+            "--selftest" => options.selftest = args.next().map(PathBuf::from),
+            // After `--selftest <dir>`, bare words are journey ids.
+            id if options.selftest.is_some() && !id.starts_with('-') => options.journeys.push(id.to_string()),
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
@@ -542,7 +553,25 @@ fn write_snapshot(window: &AppWindow, path: &std::path::Path) -> Result<(), Box<
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let options = options();
+    let mut options = options();
+    if let Some(dir) = options.selftest.clone() {
+        let unknown = selftest::unknown_journeys(&options.journeys);
+        if !unknown.is_empty() {
+            eprintln!("housecat-slint: no self-test journey named {}", unknown.join(", "));
+            std::process::exit(2);
+        }
+        // A self-test only ever sees the scratch database it makes here.
+        match selftest::prepare(&dir) {
+            Ok(db) => options.db = Some(db),
+            Err(message) => {
+                eprintln!("housecat-slint: self-test refused: {message}");
+                std::process::exit(2);
+            }
+        }
+        options.open_project = None;
+        options.hold = None;
+        options.confirm_with = None;
+    }
     let db = housecat_core::init::initialize_database(options.db.clone())
         .map_err(|error| format!("opening the database: {error}"))?;
     let workspace = Rc::new(RefCell::new(Workspace::new(std::sync::Arc::new(db))?));
@@ -651,6 +680,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = slint::quit_event_loop();
         });
     }
+    let selftest_failed = Rc::new(Cell::new(false));
+    if let Some(dir) = options.selftest.clone() {
+        let dir = dir.canonicalize().unwrap_or(dir);
+        selftest::run(app.clone(), dir, options.journeys.clone(), selftest_failed.clone());
+    }
     slint::run_event_loop()?;
+    if selftest_failed.get() {
+        std::process::exit(1);
+    }
     Ok(())
 }
