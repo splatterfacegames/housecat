@@ -641,6 +641,81 @@ CREATE TABLE IF NOT EXISTS operation_dispatch_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     installed_schema INTEGER NOT NULL CHECK (installed_schema = 9)
 );
+
+-- ============================================================
+-- Byron kits (read-only import). HouseCat never writes into a `.byron`
+-- folder; these tables are HouseCat's own record of what it read.
+--
+-- New tables only, all `IF NOT EXISTS`, so `Database::new` replaying this
+-- script creates them on an existing database without a version bump.
+-- ============================================================
+
+-- One row per kit imported into a project. `tree_sha256` is the hash of the
+-- kit folder (relative paths and file bytes) taken before the import and
+-- checked again after it: the proof that the import wrote nothing there.
+CREATE TABLE IF NOT EXISTS byron_kits (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kit_path TEXT NOT NULL,
+    label TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    generator TEXT NOT NULL,
+    tree_sha256 TEXT NOT NULL,
+    glossary_id TEXT,
+    imported_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_byron_kits_project ON byron_kits(project_id, imported_at);
+
+-- The Byron chunk a segment was created from. The chunk id is Byron's and is
+-- only ever copied from `byron_formats::kit::read_kit`, never recomputed.
+CREATE TABLE IF NOT EXISTS byron_segment_chunks (
+    segment_id TEXT PRIMARY KEY,
+    kit_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    position TEXT NOT NULL,
+    scene_id TEXT NOT NULL,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (kit_id) REFERENCES byron_kits(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_byron_segment_chunks_chunk ON byron_segment_chunks(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_byron_segment_chunks_kit ON byron_segment_chunks(kit_id);
+
+-- The kit's facts and entities as delivered, for the reference panel and so
+-- a note on a fact can carry the fingerprint of the fact the translator saw.
+CREATE TABLE IF NOT EXISTS byron_kit_records (
+    kit_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('entity', 'alias', 'fact')),
+    record_id TEXT NOT NULL,
+    row_json TEXT NOT NULL,
+    fingerprint TEXT,
+    PRIMARY KEY (kit_id, kind, record_id),
+    FOREIGN KEY (kit_id) REFERENCES byron_kits(id) ON DELETE CASCADE
+);
+
+-- A translator's note for the author, keyed by Byron fact id or chunk id.
+-- Notes are immutable: changing one means deleting it and adding a new one
+-- with a new id, because Byron refuses a file that reuses an id with
+-- different content.
+CREATE TABLE IF NOT EXISTS byron_notes (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kit_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('fact', 'chunk')),
+    target_id TEXT NOT NULL,
+    note TEXT NOT NULL,
+    segment_id TEXT,
+    position TEXT,
+    excerpt TEXT,
+    fact_fingerprint TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (kit_id) REFERENCES byron_kits(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_byron_notes_project ON byron_notes(project_id, created_at, id);
 "#;
 
 /// Current schema version
