@@ -118,6 +118,7 @@ impl MtProvider for DeepLProvider {
                 detected_source_lang: translation.detected_source_language.clone(),
                 confidence: None,
                 alternatives: Vec::new(),
+                flags: Vec::new(),
             })
         } else {
             Err(MtError::Api("No translation returned".to_string()))
@@ -176,6 +177,7 @@ impl MtProvider for DeepLProvider {
             detected_source_lang: t.detected_source_language,
             confidence: None,
             alternatives: Vec::new(),
+                flags: Vec::new(),
         }).collect())
     }
 

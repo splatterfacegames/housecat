@@ -25,6 +25,10 @@ pub struct MtTranslation {
     pub alternatives: Vec<String>,
     pub confidence: Option<f32>,
     pub provider: String,
+    /// Why the reply does not look like a translation of the segment, if
+    /// anything was found. A flagged result is shown, never applied unasked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<housecat_core::mt::TranslationFlag>,
 }
 
 fn validate_language_pair(source_lang: &str, target_lang: &str) -> Result<(LanguageCode, LanguageCode), String> {
@@ -59,6 +63,7 @@ impl MtTranslation {
             alternatives: response.alternatives,
             confidence: response.confidence,
             provider: provider.to_string(),
+            flags: response.flags,
         }
     }
 }

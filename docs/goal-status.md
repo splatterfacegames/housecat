@@ -96,11 +96,13 @@ https://github.com/splatterfacegames/housecat/pull/36
 
 There is no DeepL or OpenAI key on this machine (`cmdkey /list`, `bws`), and
 no local Ollama or LM Studio. A live run was made later the same day through
-OpenRouter with the OpenAI-compatible provider: `tests/mt_live.rs`, 5 passed
-on `anthropic/claude-haiku-5.5`; on `google/gemini-2.5-flash-lite` the
-prompt-injection test failed (the model obeyed the source text). Details,
-cost and what is still open (DeepL, the desktop panel) are in
-`docs/acceptance/manual-checklists-8-10-12.md`.
+OpenRouter with the OpenAI-compatible provider (`tests/mt_live.rs`). The first
+run found that `google/gemini-2.5-flash-lite` obeyed an instruction planted in
+the source text. That is fixed in two layers (JSON-structured request, checked
+reply with flags). Final runs: 5 passed twice each on
+`anthropic/claude-haiku-5.5`, `google/gemini-2.5-flash-lite` and
+`openai/gpt-4o-mini`. Details, cost, limits and what is still open (DeepL, the
+desktop panel) are in `docs/acceptance/manual-checklists-8-10-12.md`.
 
 Branch `goal/step0-housekeeping`:
 

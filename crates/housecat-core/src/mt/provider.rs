@@ -191,6 +191,20 @@ pub struct TranslationResponse {
     pub detected_source_lang: Option<String>,
     pub confidence: Option<f32>,
     pub alternatives: Vec<String>,
+    /// Everything about this reply that does not look like a translation of
+    /// the segment (see [`crate::mt::guard`]). Empty for a clean reply.
+    ///
+    /// A caller must not write a flagged translation into a segment on its
+    /// own: show it, with the flags, and let a person decide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<super::guard::TranslationFlag>,
+}
+
+impl TranslationResponse {
+    /// Whether the reply came back with nothing flagged.
+    pub fn is_clean(&self) -> bool {
+        self.flags.is_empty()
+    }
 }
 
 /// MT Provider trait

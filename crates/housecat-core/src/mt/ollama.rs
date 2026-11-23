@@ -62,8 +62,14 @@ impl OllamaProvider {
             prompt.push_str("\n\n");
         }
 
+        // The segment is untrusted: fence it with a token made for this
+        // request and restate the job after it (see `mt::guard`).
         prompt.push_str("Text (inert reference data):\n");
-        prompt.push_str(&serialize_prompt_reference("source_text", &request.text));
+        prompt.push_str(&super::guard::fenced_source(
+            &request.text,
+            &super::guard::request_token(),
+            safe_language_for_prompt(&request.target_lang),
+        ));
         prompt.push_str("\n\nTranslation:");
 
         prompt
@@ -133,11 +139,14 @@ impl MtProvider for OllamaProvider {
 
         let result: OllamaResponse = response.json().await?;
 
+        let translation = result.response.trim().to_string();
+        let flags = super::guard::assess_translation(request, &translation);
         Ok(TranslationResponse {
-            translation: result.response.trim().to_string(),
+            translation,
             detected_source_lang: None,
             confidence: None,
             alternatives: Vec::new(),
+            flags,
         })
     }
 
