@@ -38,6 +38,11 @@ pub struct MtArgs {
     /// Glossary hints as JSON array of {source, target} objects
     #[arg(long)]
     glossary: Option<String>,
+
+    /// Character or scene context sent with the request, the same field the
+    /// desktop MT panel fills from a linked character card. Blank is absent.
+    #[arg(long)]
+    context: Option<String>,
 }
 
 impl MtArgs {
@@ -63,6 +68,8 @@ impl MtArgs {
             _ => Formality::Default,
         });
 
+        let context = crate::keys::normalize(self.context.as_deref());
+
         let response = match self.provider.as_str() {
             "deepl" => {
                 // DeepL will not authenticate without a key, so fail here with
@@ -77,7 +84,7 @@ impl MtArgs {
                     source_lang: self.source_lang.clone(),
                     target_lang: self.target_lang.clone(),
                     formality,
-                    context: None,
+                    context: context.clone(),
                     glossary_hints,
                 };
                 provider.translate(&req).await.map_err(|e| anyhow::anyhow!("{}", e))?
@@ -100,7 +107,7 @@ impl MtArgs {
                     source_lang: self.source_lang.clone(),
                     target_lang: self.target_lang.clone(),
                     formality: None,
-                    context: None,
+                    context: context.clone(),
                     glossary_hints,
                 };
                 provider.translate(&req).await.map_err(|e| anyhow::anyhow!("{}", e))?
@@ -112,7 +119,7 @@ impl MtArgs {
                     source_lang: self.source_lang.clone(),
                     target_lang: self.target_lang.clone(),
                     formality: None,
-                    context: None,
+                    context: context.clone(),
                     glossary_hints,
                 };
                 provider.translate(&req).await.map_err(|e| anyhow::anyhow!("{}", e))?
