@@ -74,6 +74,10 @@ const EXPECTED_TOOLS: &[&str] = &[
     "kit_note_list",
     "kit_note_delete",
     "returns_export",
+    "kit_segment_list",
+    "kit_record_list",
+    "tm_create",
+    "glossary_create",
     "segmentation_preview",
     "segment_variants",
     "segment_variant_edit",
@@ -536,4 +540,296 @@ async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
     assert!(snapshot.get("target_present").is_none(), "{v1}");
 
     server.shutdown().await;
+}
+
+// ============================================================
+// H-40: let an agent translate through MCP
+// ============================================================
+
+const H40_SCENE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="ja" target-language="en" datatype="plaintext" original="scene.txt">
+    <body>
+      <trans-unit id="a"><source>おはよう</source></trans-unit>
+      <trans-unit id="b"><source>猫が好きです</source></trans-unit>
+      <trans-unit id="c"><source>またね</source></trans-unit>
+    </body>
+  </file>
+</xliff>
+"#;
+
+const H40_TMX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4"><header creationtool="t" creationtoolversion="1" segtype="sentence" o-tmf="t" adminlang="en" srclang="ja" datatype="plaintext"/>
+<body><tu><tuv xml:lang="ja"><seg>おはよう</seg></tuv><tuv xml:lang="en"><seg>Good morning</seg></tuv></tu></body></tmx>
+"#;
+
+const H40_TBX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<martif type="TBX" xml:lang="ja"><martifHeader><fileDesc><sourceDesc><p>t</p></sourceDesc></fileDesc></martifHeader><text><body>
+<termEntry id="c1"><langSet xml:lang="ja"><tig><term>猫</term></tig></langSet><langSet xml:lang="en"><tig><term>cat</term></tig></langSet></termEntry>
+</body></text></martif>
+"#;
+
+/// Journey H-40. An agent with nothing but the MCP tools takes a file from
+/// import to delivery: it sets up a project, a project memory and a glossary,
+/// imports the file, reads the memory and the glossary for each line, writes
+/// and confirms translations, lets QA correct it, and exports.
+///
+/// "Same services as the desktop" is checked afterwards against the database
+/// itself: every write is a ledger operation by `mcp:local`, confirming taught
+/// the project memory, and the exported bytes equal what the core export
+/// service (the one the desktop command calls) writes for the same file.
+#[tokio::test]
+async fn h_40_an_agent_translates_a_file_through_mcp() {
+    let dir = TempDir::new();
+    let db_path = dir.join("housecat-h40.db");
+    let project_path = dir.join("project");
+    std::fs::create_dir_all(&project_path).expect("create project dir");
+    let scene = project_path.join("scene.xlf");
+    std::fs::write(&scene, H40_SCENE).expect("write scene");
+    let tmx = dir.join("career.tmx");
+    std::fs::write(&tmx, H40_TMX).expect("write tmx");
+    let tbx = dir.join("terms.tbx");
+    std::fs::write(&tbx, H40_TBX).expect("write tbx");
+    let delivered = dir.join("delivered.xlf");
+
+    let mut server = McpServer::spawn(&db_path).await;
+    server
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "housecat-h40", "version": "0.0.0" },
+            }),
+        )
+        .await;
+    server.notify("notifications/initialized").await;
+
+    // --- set up: project, memory, glossary ---------------------------------
+    let project = server
+        .call_tool(
+            "project_create",
+            json!({
+                "name": "H-40",
+                "source_lang": "ja",
+                "target_lang": "en",
+                "path": project_path.to_string_lossy(),
+            }),
+        )
+        .await;
+    let project_id = project["id"].as_str().expect("project id").to_string();
+    server.call_tool("project_open", json!({ "project_id": project_id })).await;
+
+    let tm_request = json!({ "name": "H-40 project memory", "source_lang": "ja", "target_lang": "en" });
+    let mut tm_dry = tm_request.clone();
+    tm_dry["dry_run"] = json!(true);
+    let (failed, preview) = server.call_tool_outcome("tm_create", tm_dry).await;
+    assert!(!failed, "{preview}");
+    assert_eq!(preview["changed"], false, "a dry run creates nothing: {preview}");
+    let memories = server.call_tool("tm_list", json!({})).await;
+    assert_eq!(memories.as_array().map(Vec::len), Some(0), "{memories}");
+    let (_, tm) = server.call_tool_outcome("tm_create", tm_request.clone()).await;
+    assert_eq!(tm["changed"], true, "{tm}");
+    let tm_id = tm["id"].as_str().expect("tm id").to_string();
+    let (_, tm_again) = server.call_tool_outcome("tm_create", tm_request).await;
+    assert_eq!(tm_again["changed"], false, "a retried create makes no second memory");
+    assert_eq!(tm_again["id"], tm_id.as_str());
+
+    let linked = server.call_tool("project_tm_link", json!({ "tm_id": tm_id })).await;
+    assert_eq!(linked["links"][0]["tm_id"], tm_id.as_str(), "{linked}");
+    let imported = server
+        .call_tool("tm_import_tmx", json!({ "tm_id": tm_id, "file_path": tmx.to_string_lossy() }))
+        .await;
+    assert_eq!(imported["imported"], 1, "{imported}");
+
+    let (_, glossary) = server
+        .call_tool_outcome(
+            "glossary_create",
+            json!({ "name": "H-40 terms", "source_lang": "ja", "target_lang": "en" }),
+        )
+        .await;
+    let glossary_id = glossary["id"].as_str().expect("glossary id").to_string();
+    let terms = server
+        .call_tool(
+            "glossary_import_tbx",
+            json!({ "glossary_id": glossary_id, "file_path": tbx.to_string_lossy() }),
+        )
+        .await;
+    assert_eq!(terms["imported"], 1, "{terms}");
+    server.call_tool("project_glossary_link", json!({ "glossary_id": glossary_id })).await;
+
+    // --- import the file ---------------------------------------------------
+    let file = server
+        .call_tool("file_import", json!({ "file_path": scene.to_string_lossy() }))
+        .await;
+    assert_eq!(file["segment_count"], 3, "{file}");
+    let file_id = file["file_id"].as_str().expect("file id").to_string();
+
+    let listed = server.call_tool("segment_list", json!({})).await;
+    let segments = listed["segments"].as_array().expect("segments").clone();
+    assert_eq!(segments.len(), 3);
+    let id = |index: usize| segments[index]["id"].as_str().unwrap().to_string();
+    assert!(segments.iter().all(|segment| segment["target_present"] == false));
+
+    // The first segment of a file has no previous segment (it used to be
+    // returned as its own predecessor).
+    let context = server.call_tool("segment_get", json!({ "id": id(0) })).await;
+    assert!(context["previous"].is_null(), "{context}");
+    assert_eq!(context["current"]["id"], id(0).as_str());
+    assert_eq!(context["next"]["id"], id(1).as_str());
+
+    // --- line 1: the memory already knows it -------------------------------
+    let matches = server
+        .call_tool(
+            "tm_find_matches",
+            json!({ "text": "おはよう", "source_lang": "ja", "target_lang": "en", "tm_ids": [tm_id] }),
+        )
+        .await;
+    assert_eq!(matches[0]["match_percentage"], 100, "{matches}");
+    let remembered = matches[0]["tu"]["target"].as_str().expect("match target").to_string();
+    assert_eq!(remembered, "Good morning");
+
+    let edit = |segment_id: String, revision: i64, text: &str| {
+        json!({
+            "segment_id": segment_id,
+            "operation_id": uuid::Uuid::new_v4().to_string(),
+            "expected_revision": revision,
+            "patch": { "target": { "set": text } },
+        })
+    };
+    let (failed, first) = server.call_tool_outcome("segment_edit_v2", edit(id(0), 0, &remembered)).await;
+    assert!(!failed, "{first}");
+    assert_eq!(first["outcome"]["applied"]["value"]["segment"]["revision"], 1);
+
+    // --- line 2: the glossary has a term, and QA catches ignoring it -------
+    let recognised = server.call_tool("glossary_match", json!({ "text": "猫が好きです" })).await;
+    assert_eq!(recognised["source_hits"][0]["matched_text"], "猫", "{recognised}");
+    assert_eq!(recognised["entries"][0]["target_term"], "cat");
+
+    let (failed, wrong) = server.call_tool_outcome("segment_edit_v2", edit(id(1), 0, "I love my dog")).await;
+    assert!(!failed, "{wrong}");
+    let finding = server.call_tool("qa_check", json!({ "segment_id": id(1) })).await;
+    let issue = finding["issues"]
+        .as_array()
+        .expect("issues")
+        .iter()
+        .find(|issue| issue["rule_id"] == "missing_terminology")
+        .unwrap_or_else(|| panic!("QA did not flag the missing glossary term: {finding}"));
+    assert_eq!(issue["suggestion"], "cat");
+
+    // A stale write is refused as a tool result that carries the conflict.
+    let (failed, stale) = server.call_tool_outcome("segment_edit_v2", edit(id(1), 0, "I love my cat")).await;
+    assert!(failed, "an edit against an old revision must not apply: {stale}");
+    let (failed, fixed) = server.call_tool_outcome("segment_edit_v2", edit(id(1), 1, "I love my cat")).await;
+    assert!(!failed, "{fixed}");
+    let finding = server.call_tool("qa_check", json!({ "segment_id": id(1) })).await;
+    assert!(
+        finding["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .all(|issue| issue["rule_id"] != "missing_terminology"),
+        "{finding}"
+    );
+
+    // --- line 3: nothing known; translate it -------------------------------
+    let unknown = server
+        .call_tool(
+            "tm_find_matches",
+            json!({ "text": "またね", "source_lang": "ja", "target_lang": "en", "tm_ids": [tm_id] }),
+        )
+        .await;
+    assert_eq!(unknown.as_array().map(Vec::len), Some(0), "{unknown}");
+    let (failed, third) = server.call_tool_outcome("segment_edit_v2", edit(id(2), 0, "See you")).await;
+    assert!(!failed, "{third}");
+
+    // --- confirm: each line becomes one unit of the project memory ---------
+    for (index, revision) in [(0usize, 1i64), (1, 2), (2, 1)] {
+        let confirm = json!({
+            "segment_id": id(index),
+            "expected_revision": revision,
+            "operation_id": uuid::Uuid::new_v4().to_string(),
+        });
+        let (failed, receipt) = server.call_tool_outcome("segment_confirm", confirm.clone()).await;
+        assert!(!failed, "{receipt}");
+        assert_eq!(receipt["status"], "reviewed", "{receipt}");
+        assert_eq!(receipt["learned"], true, "{receipt}");
+        assert_eq!(receipt["tm"]["tm_id"], tm_id.as_str());
+        // The same confirm retried replays its receipt and files nothing new.
+        let (failed, replay) = server.call_tool_outcome("segment_confirm", confirm).await;
+        assert!(!failed, "{replay}");
+        assert_eq!(replay, receipt, "a retried confirm must return the receipt it returned the first time");
+    }
+    let learned = server
+        .call_tool(
+            "tm_find_matches",
+            json!({ "text": "またね", "source_lang": "ja", "target_lang": "en", "tm_ids": [tm_id] }),
+        )
+        .await;
+    assert_eq!(learned[0]["tu"]["target"], "See you", "{learned}");
+    assert_eq!(learned[0]["tu"]["origin"], "confirm");
+
+    // --- how much is left, then deliver ------------------------------------
+    let stats = server.call_tool("project_stats", json!({})).await;
+    assert_eq!(stats["total_segments"], 3, "{stats}");
+    assert_eq!(stats["translated"], 3);
+    assert_eq!(stats["reviewed"], 3);
+
+    let export = json!({ "file_id": file_id, "output_path": delivered.to_string_lossy() });
+    let mut export_dry = export.clone();
+    export_dry["dry_run"] = json!(true);
+    let (failed, preview) = server.call_tool_outcome("file_export", export_dry).await;
+    assert!(!failed, "{preview}");
+    assert_eq!(preview["segment_count"], 3);
+    assert!(!delivered.exists(), "a dry run wrote the file");
+    let (failed, exported) = server.call_tool_outcome("file_export", export.clone()).await;
+    assert!(!failed, "{exported}");
+    assert_eq!(exported["changed"], true);
+    let (_, exported_again) = server.call_tool_outcome("file_export", export).await;
+    assert_eq!(exported_again["changed"], false, "{exported_again}");
+
+    server.shutdown().await;
+
+    // --- what is on disk ---------------------------------------------------
+    let bytes = std::fs::read(&delivered).expect("delivered file");
+    let text = String::from_utf8(bytes.clone()).expect("utf-8");
+    // Only translations were added: removing them gives back the source file.
+    let stripped = text
+        .replace("<target>Good morning</target>", "")
+        .replace("<target>I love my cat</target>", "")
+        .replace("<target>See you</target>", "");
+    assert_eq!(stripped, H40_SCENE, "the export changed something other than translations");
+
+    // --- the same services as the desktop ----------------------------------
+    let db = housecat_core::db::Database::new(db_path.clone()).expect("reopen the scratch database");
+    let file_uuid = uuid::Uuid::parse_str(&file_id).unwrap();
+    let by_core = dir.join("by-core.xlf");
+    housecat_core::services::file_io::export_file(&db, file_uuid, &by_core, "xliff")
+        .expect("core export");
+    assert_eq!(std::fs::read(&by_core).unwrap(), bytes, "MCP and the core export service disagree");
+
+    let conn = db.get().expect("connection");
+    let actors: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT DISTINCT actor_id FROM operations ORDER BY 1").unwrap();
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(actors, ["mcp:local"], "every write is a ledger operation by the MCP actor");
+    let operations: i64 =
+        conn.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0)).unwrap();
+    // Four applied edits, the stale edit (a refused write is journalled too,
+    // with its conflict as the outcome) and three confirms. The three
+    // replayed confirms add nothing.
+    assert_eq!(operations, 8);
+    let reviewed: i64 = conn
+        .query_row("SELECT COUNT(*) FROM segments WHERE status = 'reviewed' AND target_present = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(reviewed, 3);
+    let units: i64 = conn
+        .query_row("SELECT COUNT(*) FROM translation_units WHERE tm_id = ?1", [tm_id.as_str()], |row| row.get(0))
+        .unwrap();
+    // The imported unit for line 1 plus what confirming taught.
+    assert!((3..=4).contains(&units), "unexpected unit count {units}");
 }

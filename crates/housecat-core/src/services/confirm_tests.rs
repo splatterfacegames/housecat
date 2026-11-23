@@ -741,12 +741,20 @@ fn replaying_a_confirm_writes_nothing_new() {
         ..request(seg.id)
     };
 
-    confirm_segment(&fx.db, &req).unwrap();
+    let first = confirm_segment(&fx.db, &req).unwrap();
     let after_first = (journal_counts(&fx), units(&fx));
 
-    confirm_segment(&fx.db, &req).unwrap();
+    let replayed = confirm_segment(&fx.db, &req).unwrap();
 
     assert_eq!((journal_counts(&fx), units(&fx)), after_first);
+    // The replay hands back the receipt of the confirm that committed: the
+    // same unit, still reported as learned by this operation.
+    assert!(first.learned);
+    assert_eq!(
+        serde_json::to_value(&replayed).unwrap(),
+        serde_json::to_value(&first).unwrap(),
+        "a replayed confirm must return the receipt it returned the first time",
+    );
 }
 
 #[test]

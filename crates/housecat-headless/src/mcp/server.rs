@@ -403,7 +403,14 @@ impl HousecatMcp {
         .into())
     }
 
+    /// A successful result. A JSON object is returned as structured content
+    /// with the same JSON as text, so a client may read either; MCP allows
+    /// only an object as structured content, so an array (`project_list`,
+    /// `tm_list`, ...) is text alone.
     fn json_response(value: Value) -> Result<CallToolResponse, ErrorData> {
+        if value.is_object() {
+            return Ok(CallToolResult::structured(value).into());
+        }
         let text = serde_json::to_string_pretty(&value).map_err(internal)?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
     }
@@ -974,18 +981,6 @@ fn hand_written_tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
-            "file_export",
-            "Export a project file's segments back to disk",
-            schema(
-                json!({
-                    "file_id": p_str("Project file UUID"),
-                    "output_path": p_str("Path to write"),
-                    "format": p_str("Output format (defaults to the file's own format)"),
-                }),
-                &["file_id", "output_path"],
-            ),
-        ),
-        Tool::new(
             "file_reimport",
             "Reimport a project file from disk, reconciling it against the stored segments              instead of replacing them. Incoming units are matched by the parser-supplied              external id where the format gives a stable one, then by exact source text, then by              position; an unchanged unit keeps its identity, target presence pair, status, notes,              lock, speaker, phase and revision history; a unit whose source changed keeps its              translation and is flagged `rejected` for review; a unit that left the source and              carried work is retained in the operation ledger. One transaction, one ledger              operation. A preserved DOCX is refused: a second import is a new document epoch.",
             schema(
@@ -1340,7 +1335,6 @@ impl HousecatMcp {
             "pretranslate" => self.pretranslate(params).await,
             "mt_translate" => self.mt_translate(params).await,
             "file_import" => self.file_import(params).await,
-            "file_export" => self.file_export(params).await,
             "file_reimport" => self.file_reimport(params).await,
             "segment_variants" => self.segment_variants(params).await,
             "segment_variant_edit" => self.segment_variant_edit(params).await,
@@ -2357,71 +2351,6 @@ impl HousecatMcp {
         Self::json_response(crate::cli::file::import_outcome_json(&outcome).map_err(internal)?)
     }
 
-    async fn file_export(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::models::FileFormat;
-        use housecat_core::parser::{segments_to_parsed_file, write_file_by_format};
-
-        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
-        let output_path = PathBuf::from(req_str(params, "output_path")?);
-
-        let file_info = ProjectRepository::new(&self.rt.db)
-            .get_file(&file_id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("File not found"))?;
-
-        let format = match opt_str(params, "format") {
-            Some(raw) => match raw.as_str() {
-                // `from_extension` has no spelling for these two.
-                "android_xml" => FileFormat::AndroidXml,
-                "sdlxliff" => FileFormat::SdlXliff,
-                other => match FileFormat::from_extension(other) {
-                    FileFormat::Unknown => {
-                        return Err(invalid(format!("unsupported export format `{other}`")))
-                    }
-                    known => known,
-                },
-            },
-            None => file_info.format,
-        };
-
-        let segments = SegmentRepository::new(&self.rt.db)
-            .list_segments_by_file(&file_id)
-            .map_err(internal)?;
-
-        // The stored template describes the document this file came from, so it
-        // only applies when writing that same format back.
-        let template = if format == file_info.format {
-            file_info.metadata.clone()
-        } else {
-            Default::default()
-        };
-        let mut parsed = segments_to_parsed_file(&segments, format, &file_info.filename, &template)
-            .map_err(internal)?;
-        // A plural form is a variant row, not metadata.
-        housecat_core::services::variant::project_file_variants(&self.rt.db, &segments, &mut parsed)
-            .map_err(internal)?;
-        // The project's declared pair covers a file imported before languages
-        // were persisted, and a cross-format export, which drops the source
-        // format's properties along with its template.
-        if let Ok(Some(project)) =
-            ProjectRepository::new(&self.rt.db).get_project(&file_info.project_id)
-        {
-            housecat_core::parser::apply_project_language_fallback(
-                &mut parsed,
-                project.source_lang.as_str(),
-                project.target_lang.as_str(),
-            );
-        }
-        write_file_by_format(&output_path, &parsed).map_err(internal)?;
-
-        Self::json_response(json!({
-            "exported": output_path.to_string_lossy(),
-            "segment_count": segments.len(),
-            "format": format,
-        }))
-    }
-
     /// L08-04: the third adapter over `services::variant`. Before this, a
     /// plural form beyond zero could not be written by anything at all.
     async fn segment_variants(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
@@ -3004,6 +2933,10 @@ mod tests {
         "kit_note_list",
         "kit_note_delete",
         "returns_export",
+        "kit_segment_list",
+        "kit_record_list",
+        "tm_create",
+        "glossary_create",
         // L08-04: a plural form is an editable thing with an identity.
         "segment_variants",
         "segment_variant_edit",
@@ -3056,11 +2989,13 @@ mod tests {
     /// `segmentation_preview`: 63; the merge with master brought
     /// `glossary_import_tbx` and `glossary_export_tbx`: 65; `file_set_aside`
     /// and `file_restore_removed`: 67; the action registry's seven Byron kit
-    /// actions: 74.
+    /// actions: 74; `kit_segment_list`, `kit_record_list`, `tm_create` and
+    /// `glossary_create`: 78 (`file_export` moved into the registry, which
+    /// does not change the count).
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 74);
-        assert_eq!(EXPECTED.len(), 74);
+        assert_eq!(tools().len(), 78);
+        assert_eq!(EXPECTED.len(), 78);
     }
 
     #[test]
@@ -4587,8 +4522,12 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         assert!(error.message.contains("convert_legacy_docx_project"), "{}", error.message);
         assert!(!out.exists());
 
-        let error = mcp.dispatch("file_export", &params).await.unwrap_err();
-        assert!(error.message.contains("not supported"), "{}", error.message);
+        // `file_export` is a registry action: its refusal is a tool result
+        // with `error` and `next`, not a protocol error.
+        let (is_error, body) = structured_result(&mcp, "file_export", &params).await;
+        assert!(is_error, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("Unsupported export format"), "{body}");
+        assert!(body["next"].as_str().unwrap().contains("file_export_preserved"), "{body}");
         assert!(!out.exists());
         // A required argument missing is invalid params, before the service.
         let mut incomplete = JsonObject::new();
@@ -4636,8 +4575,8 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
     // L04-06 item 2: a project's memories, through the MCP adapter
     // ====================================================================
 
-    /// `Self::ok` returns text content only, so a link tool's body is read
-    /// out of the text block rather than through `structured_result`.
+    /// A link tool's body, read out of the text block. (An array result has
+    /// no structured content, so this works for every tool.)
     async fn text_body(mcp: &HousecatMcp, name: &str, params: &JsonObject) -> Value {
         let response = mcp
             .dispatch(name, params)

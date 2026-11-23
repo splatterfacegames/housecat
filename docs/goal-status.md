@@ -458,6 +458,79 @@ palette entry are generated. `docs/agents.md` has the rules and the table.
   running, `services::assets::tests::a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves`
   failed once; it passed in three runs alone and in the next full run.
 
+## Handover to a new Housecat lane session (2026-11-24)
+
+The session that wrote everything above ran out of context after PR #48. A
+new session took the lane over. What it found and recorded:
+
+- PR #48 (the action registry) merged as `37c8b73`. Deleted branch
+  `agent/action-registry`, tip `0dbe4b181aa2de8c811b80f8e1615be0eb2f5e5a`.
+- The full suite after that merge: `D:\build\housecat\logs\master-registry-test.log`
+  holds a `cargo test --workspace --no-fail-fast` run with 1553 passed, 0
+  failed. It was written by the previous session eight minutes after the
+  merge. The new session counted the results in the log; it did not rerun the
+  suite at `37c8b73`.
+- CI: 23 runs were waiting on the one self-hosted runner, all but one of them
+  for branches that had since merged or for `master` commits that had since
+  been superseded. They were cancelled, leaving the run for `37c8b73`.
+
+## H-40: an agent translates a file through MCP
+
+Branch `agent/h40-mcp-scenario`.
+
+- **The scenario.** `crates/housecat-headless/tests/mcp_stdio.rs`,
+  `h_40_an_agent_translates_a_file_through_mcp`, drives the built
+  `housecat-headless mcp` over stdio and nothing else: create a project, a
+  project memory and a glossary; import a TMX and a TBX; import an XLIFF file;
+  read the memory and the glossary for each line; write translations; let QA
+  catch a glossary term it ignored and correct it; have a stale write refused;
+  confirm each line; export. Afterwards it opens the scratch database and
+  checks that the seven writes are ledger operations by `mcp:local`, that the
+  three lines are reviewed, that confirming taught the project memory, that
+  the exported file differs from the source only by the three `<target>`
+  elements, and that the bytes equal what `services::file_io::export_file`
+  (the service the desktop command calls) writes for the same file.
+- **What the scenario needed that did not exist.** An agent could not create
+  a translation memory or a glossary through MCP at all, so it could never
+  reach confirm-to-TM on its own. Added `tm_create` and `glossary_create` to
+  the registry (dry run, `changed`, a repeat returns the existing one).
+- **`file_export` is now a registry action** on `services::file_io` (it had
+  its own body in the MCP server, the last of the three export copies). It
+  has a dry run, reports `changed` by comparing bytes, and refuses with
+  `{ error, next }`. Argument names are unchanged.
+- **A replayed confirm returned the wrong receipt.** Retrying
+  `segment_confirm` with the same `operation_id` wrote nothing (correct) but
+  answered `learned: false, tm: null`, so an agent retrying after a lost reply
+  would conclude nothing had been filed. `services::confirm` now looks the
+  unit up by the operation that created it and returns the original receipt.
+  Found by the scenario. One limit: a replay of a confirm that originally
+  learned nothing no longer says why (`not_learned` is null on the replay).
+- **From the Byron lane's notes on its two-server scenario:**
+  - tools that return a JSON object now return structured content as well as
+    text (tools that return a bare array stay text only; MCP allows only an
+    object there);
+  - `segment_get` on the first segment of a file returned that segment as its
+    own `previous` (`index.saturating_sub(1)`); it is `null` now;
+  - `kit_segment_list` and `kit_record_list` list a kit's chunk ids and fact
+    ids, and `kit_note_add`'s refusals point at them instead of at CLI
+    commands;
+  - not fixed here: `segment_update` still answers a malformed argument with
+    a protocol error. It is fixed when that tool moves onto the registry.
+- **The two-server scenario (A-05, X-01 to X-03)** is Byron's test
+  `crates/byron-cli/tests/cross_app_mcp.rs` (Byron `dc6cc07`). The Byron lane
+  ran it on Windows against this lane's binary. CI job `cross-app` in
+  `.github/workflows/ci.yml` builds `housecat-headless` and runs that test
+  from a checkout of Byron at the pinned commit. It has not run yet.
+- Observed and not changed: QA's `max_length` rule flags `おはよう` to
+  `Good morning` as three times too long (a character ratio applied to a
+  Japanese source); glossary recognition is by whole token, so a target of
+  `cats` does not satisfy the term `cat`.
+
+Gates on `5b140c0`, Windows: `cargo test --workspace --no-fail-fast`
+1557 passed, 0 failed (log `D:\build\housecat\logs\h40-test2.log`);
+`npm run test:release` 15 passed. `typecheck`, `lint`, `npm test` and
+`tauri:build` were not run: no file under `src/` or `src-tauri/` changed.
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted
@@ -470,7 +543,7 @@ palette entry are generated. `docs/agents.md` has the rules and the table.
 - H-29 follow-up: the project archive refuses a project that holds a Byron
   kit because it does not carry the Byron tables. Carry them in the archive;
   scheduled after the MCP kit tools.
-- The MCP `file_export` tool is not on `services::file_io` yet.
-- Action registry, dry runs and the MCP kit tools: not started.
+- The 64 MCP tools still written by hand (no dry runs, no `next`).
+- The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.

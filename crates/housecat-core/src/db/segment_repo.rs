@@ -142,14 +142,18 @@ impl<'a> SegmentRepository<'a> {
 
         let conn = self.db.get()?;
 
-        // Get preceding segment
-        let prev: Option<Segment> = conn
-            .query_row(
-                "SELECT * FROM segments WHERE file_id = ? AND idx = ?",
-                params![segment.file_id.to_string(), segment.index.saturating_sub(1)],
-                Self::row_to_segment,
-            )
-            .optional()?;
+        // Get preceding segment. The first segment of a file has none: index
+        // 0 minus one must not wrap back onto the segment itself.
+        let prev: Option<Segment> = match segment.index.checked_sub(1) {
+            Some(previous_index) => conn
+                .query_row(
+                    "SELECT * FROM segments WHERE file_id = ? AND idx = ?",
+                    params![segment.file_id.to_string(), previous_index],
+                    Self::row_to_segment,
+                )
+                .optional()?,
+            None => None,
+        };
 
         // Get following segment
         let next: Option<Segment> = conn
