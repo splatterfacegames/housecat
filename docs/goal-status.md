@@ -402,11 +402,25 @@ only their automated tests behind them here.
   and offers to put the segments back. There is no desktop screen that lists
   set-aside segments individually.
 
+- PR #47 (restore of set-aside segments) merged as `d9c3448`; deleted
+  `fix/restore-set-aside` (tip `d798cd6bf73592ad19f75807f029f6ac5131ad97`).
+- PR #42 (desktop data isolation) merged as `7bfc9cd` after `master` was
+  merged in: `cargo test --workspace` 1542 passed, 0 failed on `df2f6b9`; the
+  Tauri build and the frontend gates passed on the branch before #47 was
+  merged in; the isolated launch left the real data folders identical (8838
+  manifest entries). Deleted `desktop/isolated-data-dir` (tip
+  `df2f6b94a634ed1a0743090483d6dd355836f895`). The normal launch against the
+  real database was not repeated: a current build migrates it to schema 10.
+- PR #39 (Slint slice 1): `master` merged in, re-pinned to jethaForge
+  `085e26f` / Slint `53d838e`, rebuilt, and the three window checks rerun on
+  that binary: editor 11 + 7, IME 17 of 17, NVDA 25 of 25. See
+  `docs/slint-port.md`.
+
 ## Open items
 
-- #39 (Slint slice 1) and #42 (desktop data isolation): open. Each needs
-  `master` merged in and its gates rerun; #39 also needs its editor, IME and
-  NVDA checks rerun on a rebuilt binary.
+- The Slint CI job (`slint`) has not been seen to run on the self-hosted
+  runner. If it fails there for missing system libraries, the runner needs
+  them installed.
 - #8 and #12 through the real app (self-test scenarios H-03, H-04, H-19): not
   started.
 - #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel

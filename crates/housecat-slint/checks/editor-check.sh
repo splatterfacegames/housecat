@@ -28,7 +28,9 @@ project=$("$headless" --db "$(cygpath -w "$db")" project create "Editor check" j
 "$headless" --db "$(cygpath -w "$db")" file import "$project" "$(cygpath -w "$work/project/scene.txt")" >/dev/null 2>&1
 
 set +e
-UI_HARNESS_LANE=housecat PSModulePath= powershell -NoProfile -ExecutionPolicy Bypass \
+# A long autosave delay, so the "Unsaved" state can be read without racing
+# the timer; the script waits for the autosave where it checks it.
+HOUSECAT_AUTOSAVE_MS=4000 UI_HARNESS_LANE=housecat PSModulePath= powershell -NoProfile -ExecutionPolicy Bypass \
   -File "$(cygpath -w "$here/editor-check.ps1")" \
   -Exe "$(cygpath -w "$slint")" \
   -Database "$(cygpath -w "$db")" \

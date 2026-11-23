@@ -19,8 +19,8 @@ Rules:
 
 | What | Pin |
 |---|---|
-| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `57d2af0da8e7bddb3dd378222490a74568a6ad81` (jethaForge `main`, after PRs #66 to #68) |
-| `slint`, `slint-build` | `jethac/slint` rev `cf25089e686ad6b5c9a28241796d764959ff6ff2` (Slint 1.20 plus the fork's undoable `replace-selection` / `replace-range`), the same line and features as in `tools-frontend-slint/Cargo.toml` |
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `085e26ff8921faa4f72e530504d49e0612363b35` (jethaForge `main`: ProseEditor with find and replace, a context menu and `decorations`) |
+| `slint`, `slint-build` | `jethac/slint` rev `53d838e34f5a67270765d7342e7efc963e107b01` (Slint 1.20 plus the fork's undoable `replace-selection` / `replace-range`), the same line and features as in `tools-frontend-slint/Cargo.toml` |
 
 This pin has `ProseEditor.replace-selection` / `replace-range` (one undo step each), which the TM, MT, glossary and QA-fix slices need, and the `Announcement` pattern the grid now uses for screen readers.
 
@@ -213,6 +213,16 @@ no edit had been stored); the second passed 11 and 7. Three cargo builds were
 running on the machine during the failed run. The cause was not found, so
 treat one failure of this check as a reason to look, not as noise.
 
+The failure was a race in the check, not in the app: the script looked for
+"Unsaved" through UI Automation while the 800 ms autosave timer was running,
+and on a busy machine the save won. `HOUSECAT_AUTOSAVE_MS` now sets the delay
+(the check uses 4000 and waits for the autosave where it tests it).
+
+Run on 2026-11-24 after merging `master` (schema 10, the integration merge)
+and re-pinning to jethaForge `085e26f`, with a headless binary built from the
+same `master` and the harness at `085e26f`: **11 window checks and 7 database
+checks passed, 0 failed**, on the first run.
+
 This is the selftest pattern for later slices: a scenario script per slice,
 window state through UI Automation, stored state from the database.
 
@@ -231,16 +241,40 @@ composing" hint, Space converting to kanji, Enter committing once at the
 caret, the caret after the commit, Ctrl+Z removing the commit, Esc cancelling
 a second composition, and Latin typing with the IME closed.
 
+Run again on 2026-11-24 on the binary re-pinned to jethaForge `085e26f`
+(harness at `085e26f`): **17 passed, 0 failed.**
+
 Not covered by that check: the candidate window's position, reconversion of
 committed text, Chinese and Korean IMEs, and composing next to a tag.
 
+## NVDA check (automated)
+
+`crates/housecat-slint/checks/nvda-check.sh <housecat-slint.exe>
+<housecat-headless.exe> <ui-harness dir> <work dir>` runs jethaForge's
+`tools/ui-harness/Test-Nvda.ps1` with the steps in
+`checks/housecat-nvda.psd1`: a portable NVDA whose speech is read from its
+log (nothing is audible), real key presses, a scratch project.
+
+Run on 2026-11-24 (this crate and the harness at jethaForge `085e26f`): **25
+passed, 0 failed.** NVDA announces the target editor ("Target text", "edit"),
+the grid ("Segment grid"), each row arrived at with its number and status
+("Segment 2", "untranslated"; after a confirm, "reviewed"), typed characters,
+the command palette as a dialog with its highlighted command, and the menu
+bar buttons and first menu item.
+
+An earlier run (19 of 22, on the previous pin) had two steps in the wrong
+order in the step file and one unexplained silence on "Esc returns to the
+grid"; that step passes now. jethaForge notes that NVDA can speak many seconds
+late while builds are running, so a single failure should be rerun on a quiet
+machine before it is believed.
+
+Not covered: Narrator, JAWS, braille output, and what is read for a segment's
+source text or tags.
+
 ## Manual checklist (needs a person at the machine)
 
-Items 1 and 4 are being replaced by the automated IME check above and by
-jethaForge's NVDA check (`Test-Nvda.ps1`, not yet run on this crate: the grid
-needs the `Announcement` pattern from jethaForge PR #67 first, or NVDA is
-silent while arrowing through rows).
-
+Items 1 and 4 are covered by the automated IME and NVDA checks above, apart
+from the points those sections list as not covered.
 
 Run `housecat-slint --db <scratch.db>` on a database that has a project.
 

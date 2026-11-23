@@ -26,6 +26,18 @@ tools_frontend_slint::shell_window!(AppWindow);
 /// How long typing may sit unsaved before it is written.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
+/// The autosave delay in force. `HOUSECAT_AUTOSAVE_MS` overrides it so a
+/// self-test can look at the unsaved state without racing the timer: reading
+/// the window through UI Automation can take longer than 800 ms on a busy
+/// machine, and the editor check failed that way.
+fn autosave_delay() -> Duration {
+    std::env::var("HOUSECAT_AUTOSAVE_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(AUTOSAVE_DELAY)
+}
+
 struct Options {
     /// Database file. `None` is the desktop app's own database.
     db: Option<PathBuf>,
@@ -299,7 +311,7 @@ impl App {
         *self.pending.borrow_mut() = Some((row, text));
         let weak = Rc::downgrade(self);
         self.autosave
-            .start(slint::TimerMode::SingleShot, AUTOSAVE_DELAY, move || {
+            .start(slint::TimerMode::SingleShot, autosave_delay(), move || {
                 if let Some(app) = weak.upgrade() {
                     app.flush();
                 }

@@ -658,6 +658,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64fa3c856b712db6612c019f14756e64e4bcea13337a6b33b696333a9eaa2d06"
 
 [[package]]
+name = "byron-core"
+version = "0.1.0"
+source = "git+https://github.com/jethac/byron?rev=bec0123d07e492ef9ff61be9b1d65e01c0be5909#bec0123d07e492ef9ff61be9b1d65e01c0be5909"
+dependencies = [
+ "anyhow",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "tokio",
+ "ulid",
+]
+
+[[package]]
+name = "byron-formats"
+version = "0.1.0"
+source = "git+https://github.com/jethac/byron?rev=bec0123d07e492ef9ff61be9b1d65e01c0be5909#bec0123d07e492ef9ff61be9b1d65e01c0be5909"
+dependencies = [
+ "anyhow",
+ "byron-core",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "ulid",
+]
+
+[[package]]
 name = "bytecheck"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -837,7 +866,7 @@ checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
- "rand_core",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -978,7 +1007,7 @@ dependencies = [
 [[package]]
 name = "const-field-offset"
 version = "0.2.1"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "const-field-offset-macro",
  "field-offset",
@@ -987,7 +1016,7 @@ dependencies = [
 [[package]]
 name = "const-field-offset-macro"
 version = "0.2.1"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2039,7 +2068,7 @@ dependencies = [
  "js-sys",
  "libc",
  "r-efi 6.0.0",
- "rand_core",
+ "rand_core 0.10.1",
  "wasm-bindgen",
 ]
 
@@ -2307,6 +2336,8 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "blake3",
+ "byron-core",
+ "byron-formats",
  "chrono",
  "directories",
  "env_logger",
@@ -2467,7 +2498,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-android-activity"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "android-build",
  "i-slint-common",
@@ -2480,7 +2511,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-linuxkms"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "ash",
  "calloop 0.14.5",
@@ -2506,7 +2537,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-selector"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "cfg_aliases",
  "i-slint-backend-linuxkms",
@@ -2522,7 +2553,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-testing"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "cfg_aliases",
  "i-slint-common",
@@ -2534,7 +2565,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-winit"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2576,7 +2607,7 @@ dependencies = [
 [[package]]
 name = "i-slint-common"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "derive_more",
  "euclid",
@@ -2594,7 +2625,7 @@ dependencies = [
 [[package]]
 name = "i-slint-compiler"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "annotate-snippets",
  "by_address",
@@ -2635,7 +2666,7 @@ dependencies = [
 [[package]]
 name = "i-slint-core"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -2690,7 +2721,7 @@ dependencies = [
 [[package]]
 name = "i-slint-core-macros"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "quote",
  "serde_json",
@@ -2700,7 +2731,7 @@ dependencies = [
 [[package]]
 name = "i-slint-renderer-femtovg"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "const-field-offset",
  "femtovg",
@@ -2720,7 +2751,7 @@ dependencies = [
 [[package]]
 name = "i-slint-renderer-skia"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "bytemuck",
  "cfg_aliases",
@@ -2758,7 +2789,7 @@ dependencies = [
 [[package]]
 name = "i-slint-renderer-software"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "bytemuck",
  "clru",
@@ -3487,7 +3518,7 @@ dependencies = [
  "memchr",
  "memmap2",
  "once_cell",
- "rand",
+ "rand 0.10.2",
  "rayon",
  "rkyv",
  "serde",
@@ -3640,7 +3671,7 @@ dependencies = [
 [[package]]
 name = "material-color-utils"
 version = "0.1.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "libm",
 ]
@@ -4600,6 +4631,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
+name = "ppv-lite86"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4730,7 +4770,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand",
+ "rand 0.10.2",
  "rand_pcg",
  "ring",
  "rustc-hash 2.1.3",
@@ -4811,13 +4851,42 @@ dependencies = [
 
 [[package]]
 name = "rand"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
+dependencies = [
+ "rand_chacha",
+ "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
- "rand_core",
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rand_chacha"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
+dependencies = [
+ "getrandom 0.3.4",
 ]
 
 [[package]]
@@ -4832,7 +4901,7 @@ version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
- "rand_core",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -5085,7 +5154,7 @@ dependencies = [
 [[package]]
 name = "rounded-polygon"
 version = "0.1.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "libm",
  "num-traits",
@@ -5537,7 +5606,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "slint"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "const-field-offset",
  "i-slint-backend-android-activity",
@@ -5558,7 +5627,7 @@ dependencies = [
 [[package]]
 name = "slint-build"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "derive_more",
  "fontique",
@@ -5570,7 +5639,7 @@ dependencies = [
 [[package]]
 name = "slint-macros"
 version = "1.20.0"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "i-slint-compiler",
  "proc-macro2",
@@ -6167,11 +6236,12 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "tools-frontend-slint"
 version = "0.1.0"
-source = "git+https://github.com/splatterfacegames/jethaforge?rev=57d2af0da8e7bddb3dd378222490a74568a6ad81#57d2af0da8e7bddb3dd378222490a74568a6ad81"
+source = "git+https://github.com/splatterfacegames/jethaforge?rev=085e26ff8921faa4f72e530504d49e0612363b35#085e26ff8921faa4f72e530504d49e0612363b35"
 dependencies = [
  "bytemuck",
  "glam",
  "pollster",
+ "regex",
  "serde",
  "serde_json",
  "slint",
@@ -6329,6 +6399,16 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ulid"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "470dbf6591da1b39d43c14523b2b469c86879a53e8b758c8e090a470fe7b1fbe"
+dependencies = [
+ "rand 0.9.5",
+ "web-time",
 ]
 
 [[package]]
@@ -6515,7 +6595,7 @@ checksum = "bed99139f7dac9b5cfe5f17be4d66dc7079a34dee1d74bcc77217119240e267c"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
- "rand",
+ "rand 0.10.2",
  "serde_core",
  "wasm-bindgen",
 ]
@@ -6535,7 +6615,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vtable"
 version = "0.5.1"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "const-field-offset",
  "portable-atomic",
@@ -6546,7 +6626,7 @@ dependencies = [
 [[package]]
 name = "vtable-macro"
 version = "0.5.1"
-source = "git+https://github.com/jethac/slint.git?rev=cf25089e686ad6b5c9a28241796d764959ff6ff2#cf25089e686ad6b5c9a28241796d764959ff6ff2"
+source = "git+https://github.com/jethac/slint.git?rev=53d838e34f5a67270765d7342e7efc963e107b01#53d838e34f5a67270765d7342e7efc963e107b01"
 dependencies = [
  "proc-macro2",
  "quote",

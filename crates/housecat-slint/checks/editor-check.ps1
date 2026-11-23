@@ -36,7 +36,7 @@ try {
     # Row 2: type and leave it to autosave (800 ms after the last key).
     Set-HarnessFocus $app $edit
     Send-HarnessText $app 'The bridge was quiet.'
-    $saved = Wait-Harness -TimeoutMs 5000 -Until { -not (Find-HarnessElement -App $app -Name 'Unsaved' -TimeoutMs 100 -Optional) }
+    $saved = Wait-Harness -TimeoutMs 15000 -Until { -not (Find-HarnessElement -App $app -Name 'Unsaved' -TimeoutMs 100 -Optional) }
     Assert-Harness ([bool]$saved) 'autosave clears the Unsaved marker without a key press' | Out-Null
 
     # Esc to the grid, Down to row 3, Enter to edit, type, save with Ctrl+S.
