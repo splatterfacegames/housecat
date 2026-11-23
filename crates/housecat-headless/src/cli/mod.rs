@@ -16,6 +16,7 @@ pub mod context;
 pub mod prompt;
 pub mod db;
 pub mod byron;
+pub mod actions;
 
 use std::path::PathBuf;
 use std::sync::Arc;

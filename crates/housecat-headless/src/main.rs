@@ -34,6 +34,10 @@ enum Commands {
     Glossary(cli::glossary::GlossaryArgs),
     /// Byron kits: read-only import, kit diff, translator returns
     Byron(cli::byron::ByronArgs),
+    /// Run an action from the registry: `do --help` lists them. These are
+    /// the same actions the MCP server offers as tools
+    #[command(disable_help_flag = true)]
+    Do(cli::actions::DoArgs),
     Pretranslate(cli::pretranslate::PretranslateArgs),
     Mt(cli::mt::MtArgs),
     Qa(cli::qa::QaArgs),
@@ -63,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Tm(args) => args.run(&runtime).await?,
         Commands::Glossary(args) => args.run(&runtime).await?,
         Commands::Byron(args) => args.run(&runtime).await?,
+        Commands::Do(args) => args.run(&runtime).await?,
         Commands::Pretranslate(args) => args.run(&runtime).await?,
         Commands::Mt(args) => args.run(&runtime).await?,
         Commands::Qa(args) => args.run(&runtime).await?,

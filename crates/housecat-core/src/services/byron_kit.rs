@@ -1453,3 +1453,113 @@ mod tests {
         assert!(!production.contains("character_phase_boundaries"));
     }
 }
+
+// ============================================================
+// Previews and checks for dry runs (services::actions)
+// ============================================================
+
+/// What [`import_kit`] would do with a kit folder, without doing it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KitImportPreview {
+    pub label: String,
+    pub scope: serde_json::Value,
+    pub generator: String,
+    pub tree_sha256: String,
+    /// The kit id, when this exact kit is already imported into the project.
+    pub already_imported: Option<Uuid>,
+    pub scenes: usize,
+    pub segments: usize,
+    pub phases: usize,
+    pub has_glossary: bool,
+}
+
+/// Read a kit folder and report what importing it would bring in. Nothing is
+/// written, to the database or anywhere else.
+pub fn preview_import_kit(db: &Database, project_id: Uuid, kit_path: &Path) -> Result<KitImportPreview> {
+    ProjectRepository::new(db)
+        .get_project(&project_id)?
+        .ok_or(ByronKitError::ProjectNotFound(project_id))?;
+    let tree = tree_sha256(kit_path)?;
+    let kit = read_kit(kit_path).map_err(kit_err)?;
+    let kit_root = absolute_path(kit_path);
+    Ok(KitImportPreview {
+        label: kit_root
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "kit".to_string()),
+        scope: serde_json::to_value(&kit.scope)
+            .map_err(|error| ByronKitError::Stored(format!("kit scope: {error}")))?,
+        generator: kit.generator.clone(),
+        already_imported: find_kit_by_hash(db, project_id, &tree)?,
+        tree_sha256: tree,
+        scenes: kit.scenes.len(),
+        segments: kit.scenes.iter().map(|scene| scene.chunks.len()).sum(),
+        phases: kit.phases.len(),
+        has_glossary: kit_root.join("glossary.tbx").is_file(),
+    })
+}
+
+/// Resolve what a note would be about, as `(target_kind, target_id)`, with
+/// the same refusals [`add_note`] makes. Writes nothing.
+pub fn check_note_target(db: &Database, kit_id: Uuid, target: &NoteTarget) -> Result<(String, String)> {
+    get_kit(db, kit_id)?;
+    let conn = db.get()?;
+    match target {
+        NoteTarget::Fact(fact_id) => {
+            let known: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM byron_kit_records
+                 WHERE kit_id = ?1 AND kind = 'fact' AND record_id = ?2)",
+                params![kit_id.to_string(), fact_id],
+                |row| row.get(0),
+            )?;
+            if !known {
+                return Err(ByronKitError::UnknownTarget { kind: "fact", id: fact_id.clone() });
+            }
+            Ok(("fact".into(), fact_id.clone()))
+        }
+        NoteTarget::Chunk(chunk_id) => {
+            let known: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM byron_segment_chunks WHERE kit_id = ?1 AND chunk_id = ?2)",
+                params![kit_id.to_string(), chunk_id],
+                |row| row.get(0),
+            )?;
+            if !known {
+                return Err(ByronKitError::UnknownTarget { kind: "chunk", id: chunk_id.clone() });
+            }
+            Ok(("chunk".into(), chunk_id.clone()))
+        }
+        NoteTarget::Segment(segment_id) => {
+            let chunk: Option<String> = conn
+                .query_row(
+                    "SELECT chunk_id FROM byron_segment_chunks WHERE kit_id = ?1 AND segment_id = ?2",
+                    params![kit_id.to_string(), segment_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            chunk
+                .map(|chunk| ("chunk".to_string(), chunk))
+                .ok_or(ByronKitError::SegmentNotFromKit(*segment_id))
+        }
+    }
+}
+
+/// What [`export_translator_returns`] would write, with the same refusals.
+/// Writes nothing and creates no directory.
+pub fn preview_translator_returns(db: &Database, kit_id: Uuid, destination: &Path) -> Result<ReturnsReport> {
+    let kit = get_kit(db, kit_id)?;
+    let kit_roots: Vec<PathBuf> = list_kits(db, kit.project_id)?
+        .into_iter()
+        .map(|kit| PathBuf::from(kit.kit_path))
+        .collect();
+    refuse_byron_destination(destination, &kit_roots)?;
+    let notes: Vec<TranslatorNote> = list_notes(db, kit.project_id)?
+        .into_iter()
+        .filter(|note| note.kit_id == kit_id)
+        .collect();
+    Ok(ReturnsReport {
+        path: destination.display().to_string(),
+        notes: notes.len(),
+        fact_notes: notes.iter().filter(|note| note.target_kind == "fact").count(),
+        chunk_notes: notes.iter().filter(|note| note.target_kind == "chunk").count(),
+    })
+}

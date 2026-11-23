@@ -372,6 +372,37 @@ impl HousecatMcp {
         Ok(PathBuf::from(&project.path))
     }
 
+    /// Run an action from the registry. A session project (`project_open`)
+    /// stands in for a missing `project_id`, as it does for the older tools.
+    /// A refusal is a tool result with `isError` and structured content
+    /// `{ "error": ..., "next": ... }`, never a protocol error, so the caller
+    /// can read what to do next.
+    async fn run_action(
+        &self,
+        spec: &housecat_core::services::actions::Spec,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::actions::{self, Context};
+
+        let mut arguments = params.clone();
+        let wants_project = spec
+            .params
+            .iter()
+            .any(|param| param.name == "project_id" && param.context == Some(Context::Project));
+        if wants_project && arguments.get("project_id").is_none_or(Value::is_null) {
+            if let Some(project_id) = self.session.read().await.project_id {
+                arguments.insert("project_id".into(), Value::String(project_id.to_string()));
+            }
+        }
+        Ok(match actions::run(&self.rt.db, spec.id, &arguments, "mcp:local") {
+            Ok(value) => CallToolResult::structured(value),
+            Err(failure) => CallToolResult::structured_error(
+                serde_json::to_value(&failure).map_err(internal)?,
+            ),
+        }
+        .into())
+    }
+
     fn json_response(value: Value) -> Result<CallToolResponse, ErrorData> {
         let text = serde_json::to_string_pretty(&value).map_err(internal)?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
@@ -387,6 +418,39 @@ impl HousecatMcp {
 // ---------------------------------------------------------------------------
 
 fn tools() -> Vec<Tool> {
+    let mut tools = hand_written_tools();
+    // Everything in the action registry is a tool, described by the registry.
+    for action in housecat_core::services::actions::all() {
+        let spec = &action.spec;
+        tools.push(Tool::new(spec.id, spec.about, Arc::new(action_schema(spec))));
+    }
+    tools
+}
+
+/// The registry's schema for an action, with one MCP-specific difference: a
+/// `project_id` the session project can stand in for is not `required`,
+/// because after `project_open` a caller may leave it out.
+fn action_schema(spec: &housecat_core::services::actions::Spec) -> JsonObject {
+    use housecat_core::services::actions::{input_schema, Context};
+    let mut schema = match input_schema(spec) {
+        Value::Object(map) => map,
+        _ => JsonObject::new(),
+    };
+    let session_backed = spec
+        .params
+        .iter()
+        .any(|param| param.name == "project_id" && param.context == Some(Context::Project));
+    if session_backed {
+        if let Some(Value::Array(required)) = schema.get_mut("required") {
+            required.retain(|name| name != "project_id");
+        }
+    }
+    schema
+}
+
+/// The tools that predate the action registry and are still dispatched by
+/// hand below. They move into the registry one journey at a time.
+fn hand_written_tools() -> Vec<Tool> {
     vec![
         Tool::new(
             "project_open",
@@ -932,36 +996,6 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
-            "file_set_aside",
-            "List the worked segments that reimports have removed from a project file and that \
-             can be restored: each with the reimport that removed it and its full record \
-             (source, translation, status, lock, notes, revision history). A reimport's result \
-             carries a `notice` when it set any aside.",
-            schema(
-                json!({
-                    "file_id": p_str("Project file UUID"),
-                }),
-                &["file_id"],
-            ),
-        ),
-        Tool::new(
-            "file_restore_removed",
-            "Restore segments a reimport set aside, with the id, translation, status, lock, \
-             notes and revision history they had; they are appended to the end of the file. \
-             Restores every set-aside segment unless `segment_ids` names some. Calling it again \
-             changes nothing (`changed: false`). `dry_run` writes nothing and returns \
-             `would_restore`. An id that was never set aside from this file is refused and \
-             nothing is written; list the candidates with file_set_aside.",
-            schema(
-                json!({
-                    "file_id": p_str("Project file UUID"),
-                    "segment_ids": p_str_array("Segment UUIDs to restore; omit to restore all"),
-                    "dry_run": p_bool("Report what would be restored without writing"),
-                }),
-                &["file_id"],
-            ),
-        ),
-        Tool::new(
             "segment_variants",
             "List every editable variant of a segment. A PO plural entry has one variant per              `msgstr[N]` — six of them in Arabic — each with a persistent `variant_id`, a typed              selector and its own revision. Returns the unit (with its `file_id` and              `source_epoch`), the file snapshot revision, and the variants in display order.              `projects_segment_target` marks the one form that legacy single-string callers see              as the segment's target.",
             schema(
@@ -1258,6 +1292,9 @@ impl HousecatMcp {
         name: &str,
         params: &JsonObject,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(action) = housecat_core::services::actions::find(name) {
+            return self.run_action(&action.spec, params).await;
+        }
         match name {
             "project_open" => self.project_open(params).await,
             "project_list" => self.project_list().await,
@@ -1305,8 +1342,6 @@ impl HousecatMcp {
             "file_import" => self.file_import(params).await,
             "file_export" => self.file_export(params).await,
             "file_reimport" => self.file_reimport(params).await,
-            "file_set_aside" => self.file_set_aside(params).await,
-            "file_restore_removed" => self.file_restore_removed(params).await,
             "segment_variants" => self.segment_variants(params).await,
             "segment_variant_edit" => self.segment_variant_edit(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
@@ -2451,49 +2486,6 @@ impl HousecatMcp {
         Self::json_response(crate::cli::file::reimport_json(&receipt).map_err(internal)?)
     }
 
-    /// H-05: the worked segments reimports removed from a file.
-    async fn file_set_aside(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
-        let set_aside = housecat_core::services::file_io::list_set_aside(&self.rt.db, file_id)
-            .map_err(internal)?;
-        Self::json_response(json!({
-            "file_id": file_id,
-            "count": set_aside.len(),
-            "set_aside": serde_json::to_value(set_aside).map_err(internal)?,
-        }))
-    }
-
-    /// H-05: put set-aside segments back. Idempotent; `dry_run` writes nothing.
-    async fn file_restore_removed(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
-        let ids = match params.get("segment_ids") {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(items)) => Some(
-                items
-                    .iter()
-                    .map(|item| {
-                        item.as_str()
-                            .ok_or_else(|| invalid("`segment_ids` must be an array of UUID strings"))
-                            .and_then(|text| Uuid::parse_str(text).map_err(invalid))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            Some(_) => return Err(invalid("`segment_ids` must be an array of UUID strings")),
-        };
-        let outcome = housecat_core::services::file_io::restore_set_aside(
-            &self.rt.db,
-            file_id,
-            ids.as_deref(),
-            "mcp:restore",
-            opt_bool(params, "dry_run").unwrap_or(false),
-        )
-        .map_err(internal)?;
-        Self::json_response(serde_json::to_value(outcome).map_err(internal)?)
-    }
-
     async fn file_export_preserved(
         &self,
         params: &JsonObject,
@@ -3002,9 +2994,16 @@ mod tests {
         "file_export",
         // L02-11: source reconciliation, reachable headlessly at last.
         "file_reimport",
-        // H-05: what a reimport set aside, and putting it back.
+        // The action registry (housecat_core::services::actions).
         "file_set_aside",
         "file_restore_removed",
+        "kit_import",
+        "kit_list",
+        "kit_diff",
+        "kit_note_add",
+        "kit_note_list",
+        "kit_note_delete",
+        "returns_export",
         // L08-04: a plural form is an editable thing with an identity.
         "segment_variants",
         "segment_variant_edit",
@@ -3056,11 +3055,12 @@ mod tests {
     /// `segment_variants` and `segment_variant_edit`: 62; L09-02 added
     /// `segmentation_preview`: 63; the merge with master brought
     /// `glossary_import_tbx` and `glossary_export_tbx`: 65; `file_set_aside`
-    /// and `file_restore_removed`: 67.
+    /// and `file_restore_removed`: 67; the action registry's seven Byron kit
+    /// actions: 74.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 67);
-        assert_eq!(EXPECTED.len(), 67);
+        assert_eq!(tools().len(), 74);
+        assert_eq!(EXPECTED.len(), 74);
     }
 
     #[test]
@@ -5164,5 +5164,83 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let segments = imported_segments(&mcp, &project_id);
         assert!(segments[1].target_present);
         assert!(!segments[2].target_present);
+    }
+
+    // ---- the action registry, through the tool dispatch
+
+    fn structured(response: CallToolResponse) -> (bool, Value) {
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        (
+            result.is_error.unwrap_or(false),
+            result.structured_content.clone().expect("structured content"),
+        )
+    }
+
+    #[test]
+    fn every_registry_action_is_a_tool_with_the_registry_schema() {
+        use housecat_core::services::actions;
+        let catalogue = tools();
+        for action in actions::all() {
+            let tool = catalogue
+                .iter()
+                .find(|tool| tool.name == action.spec.id)
+                .unwrap_or_else(|| panic!("{} is not a tool", action.spec.id));
+            // Identical to the registry's schema, except that a project the
+            // session can supply is not required.
+            let mut expected = actions::input_schema(&action.spec);
+            if let Some(required) = expected["required"].as_array_mut() {
+                let session_backed = action.spec.params.iter().any(|param| {
+                    param.name == "project_id" && param.context == Some(actions::Context::Project)
+                });
+                if session_backed {
+                    required.retain(|name| name != "project_id");
+                }
+            }
+            assert_eq!(Value::Object((*tool.input_schema).clone()), expected, "{}", action.spec.id);
+            assert_eq!(tool.description.as_deref(), Some(action.spec.about));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_registry_action_reports_refusals_as_error_and_next_and_uses_the_session_project() {
+        let tmp = TempDir::new("mcp-actions");
+        let (mcp, project_id) = server_with_project(tmp.path());
+
+        // A refusal is a tool result, not a protocol error.
+        let mut params = JsonObject::new();
+        params.insert("project_id".into(), json!(project_id.to_string()));
+        let (is_error, body) =
+            structured(mcp.dispatch("kit_import", &params).await.expect("a tool result"));
+        assert!(is_error);
+        assert_eq!(body["error"], "`kit_import` needs `path`.");
+        assert!(body["next"].as_str().unwrap().starts_with("Add `path`"), "{body}");
+
+        let mut params = JsonObject::new();
+        params.insert("file_id".into(), json!(Uuid::new_v4().to_string()));
+        params.insert("dry_run".into(), json!(true));
+        let (is_error, body) = structured(
+            mcp.dispatch("file_restore_removed", &params).await.expect("a tool result"),
+        );
+        assert!(is_error);
+        assert!(body["next"].as_str().unwrap().contains("project_files"), "{body}");
+
+        // With no project_id and no session project, the registry says so...
+        let (is_error, body) = structured(
+            mcp.dispatch("kit_list", &JsonObject::new()).await.expect("a tool result"),
+        );
+        assert!(is_error);
+        assert_eq!(body["error"], "`kit_list` needs `project_id`.");
+
+        // ...and after project_open the session project stands in.
+        let mut open = JsonObject::new();
+        open.insert("project_id".into(), json!(project_id.to_string()));
+        mcp.dispatch("project_open", &open).await.expect("project_open");
+        let (is_error, body) = structured(
+            mcp.dispatch("kit_list", &JsonObject::new()).await.expect("a tool result"),
+        );
+        assert!(!is_error, "{body}");
+        assert_eq!(body["count"], 0);
     }
 }
