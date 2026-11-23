@@ -183,6 +183,11 @@ pub(crate) fn import_file_inner(
         .bulk_insert_segments(&segments)
         .map_err(|e| e.to_string())?;
 
+    // Make every plural form a real, editable variant. The rows carry a
+    // foreign key to segments(id), so this cannot run before the insert.
+    housecat_core::services::variant::index_po_file_variants(db, project_file.id)
+        .map_err(|e| e.to_string())?;
+
     // Stage the file in git so it's no longer shown as untracked
     stage_imported_file(db, project_uuid, &project_file.relative_path);
 
@@ -313,6 +318,9 @@ pub async fn export_file(
     // Convert to ParsedFile
     let mut parsed =
         parsed_file_from_database(&file_info, &segments).map_err(|error| error.to_string())?;
+    // A plural form is a variant row, not metadata: render what the rows say.
+    housecat_core::services::variant::project_file_variants(&state.db, &segments, &mut parsed)
+        .map_err(|error| error.to_string())?;
     // A file imported before languages were persisted, or exported to a
     // different format (which drops the source format's properties), still
     // has a language pair to declare: the project's. Non-fatal by design —

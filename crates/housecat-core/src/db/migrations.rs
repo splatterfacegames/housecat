@@ -145,6 +145,7 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
         || schema_divergence(conn)?.requires_mutation()
         || requires_tm_link_adoption(conn)?
         || requires_glossary_link_adoption(conn)?
+        || requires_document_variant_adoption(conn)?
         || requires_dispatch_ledger_repair)
 }
 
@@ -197,6 +198,18 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     // `services::qa` read `settings.glossary_ids`. Keyed by shape for the same
     // reason as the memories above, and idempotent for the same reason.
     adopt_settings_glossary_links(&tx)?;
+    // The same shape-keyed one-shot adoption for editable plural forms
+    // (L08-04). Until this slice, `msgstr[N]` for N>0 lived only in
+    // `SegmentMetadata.properties`, where it had no mutation identity,
+    // selection, receipt, conflict behaviour or history — so it was not
+    // editable at all. `document_variants` is now the authority; this adopts
+    // every PO segment that has no `document_units` row yet.
+    //
+    // Keyed by shape for the same reason as the two above: every database in
+    // the wild is already at the current version, so a version-keyed arm
+    // would never fire. Idempotent for the same reason: the second open finds
+    // every unit indexed.
+    adopt_document_variants(&tx)?;
     if dispatch_ledger_plan.is_some() {
         // Convergence has put back whatever additive ledger object the plan
         // found missing; the data must still agree with the ledger.
@@ -223,6 +236,51 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     tx.commit()?;
 
     Ok(())
+}
+
+// ============================================================================
+// One-shot data step: adopt hidden PO plural metadata into `document_variants`
+// ============================================================================
+
+/// Read-only: is there a PO segment whose plural forms are recorded only in
+/// its metadata? Folded into [`requires_compatibility_mutation`] so a
+/// file-backed database is snapshotted before adoption writes to it.
+pub fn requires_document_variant_adoption(conn: &Connection) -> MigrationResult<bool> {
+    if !table_exists(conn, "segments")?
+        || !table_exists(conn, "project_files")?
+        || !table_exists(conn, "document_units")?
+    {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM segments s
+             JOIN project_files f ON f.id = s.file_id
+             WHERE lower(f.format) IN ('po', 'pot')
+               AND NOT EXISTS (SELECT 1 FROM document_units u WHERE u.unit_id = s.id)
+         )",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Give every not-yet-indexed PO segment a real unit and real variants.
+///
+/// The work itself belongs to `services::variant`, which is the single
+/// authority for what a variant is; calling it here rather than copying it
+/// keeps one implementation, exactly as the front ends do.
+pub fn adopt_document_variants(conn: &Connection) -> MigrationResult<usize> {
+    if !requires_document_variant_adoption(conn)? {
+        return Ok(0);
+    }
+    let indexed = crate::services::variant::adopt_unindexed_po_units(conn)
+        .map_err(|error| MigrationError::Convergence(format!("document variant adoption: {error}")))?;
+    if indexed > 0 {
+        eprintln!(
+            "Document variant adoption: indexed {indexed} PO segment(s) whose plural forms were metadata only"
+        );
+    }
+    Ok(indexed)
 }
 
 // ============================================================================
