@@ -261,6 +261,7 @@ impl BilingualParser for PropertiesParser {
                     id: Some(key_decoded.clone()),
                     source: value,
                     target: String::new(),
+                    target_present: false,
                     state: None,
                     notes: comments.clone(),
                     context: Some(key_decoded),
@@ -313,12 +314,8 @@ impl BilingualParser for PropertiesParser {
                 == Some("latin1");
             let mut output = template.clone();
             for (segment, (start, end)) in file.segments.iter().zip(spans.iter()).rev() {
-                let value = if segment.target.is_empty() {
-                    &segment.source
-                } else {
-                    &segment.target
-                };
-                if value == &segment.source {
+                let value = segment.export_text();
+                if value == segment.source {
                     continue;
                 }
                 // Latin-1 sources cannot hold arbitrary code points, so
@@ -364,11 +361,7 @@ impl BilingualParser for PropertiesParser {
                 .map(|s| s.as_str())
                 .unwrap_or("unnamed");
             
-            let value = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let value = segment.export_text();
             
             // Encode and write
             let encoded_key = Self::encode_key(key);

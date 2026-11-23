@@ -3,6 +3,7 @@
 pub mod project;
 pub mod file;
 pub mod segment;
+pub mod segmentation;
 pub mod tm;
 pub mod glossary;
 pub mod pretranslate;

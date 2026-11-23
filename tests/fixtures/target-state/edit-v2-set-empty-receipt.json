@@ -1,0 +1,27 @@
+{
+  "applied": {
+    "operation_id": "10000000-0000-4000-8000-000000000020",
+    "value": {
+      "changed": true,
+      "segment": {
+        "segment_id": "10000000-0000-4000-8000-000000000001",
+        "revision": 1,
+        "target": "",
+        "target_present": true,
+        "status": "draft",
+        "notes": [],
+        "locked": false,
+        "staged": false,
+        "match_info": null,
+        "voice": {
+          "speaker_raw": null,
+          "speaker_id": null,
+          "speaker_source": null,
+          "phase_id": null,
+          "phase_source": null
+        },
+        "modified_by": "translator:local"
+      }
+    }
+  }
+}

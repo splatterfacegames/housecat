@@ -7,6 +7,13 @@ export interface Segment {
   segment_number: number;
   source: string;
   target: string;
+  /**
+   * Whether `target` is a value the translator set, as opposed to the
+   * empty string a never-translated segment carries. The Rust model
+   * always emits it (schema 10). Frontend reads and writes that preserve
+   * the pair are Wave B4; until then this is carried, not interpreted.
+   */
+  target_present: boolean;
   status: SegmentStatus;
   locked: boolean;
   staged: boolean;

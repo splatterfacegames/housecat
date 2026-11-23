@@ -163,28 +163,49 @@ impl<'a> ProjectRepository<'a> {
     /// Delete project
     pub fn delete_project(&self, id: &Uuid) -> DbResult<()> {
         let mut conn = self.db.get()?;
-        let tx = conn.transaction()?;
+        // IMMEDIATE: the shared-card transfers below append to the asset
+        // catalog, which is only mutated under its lease inside an
+        // IMMEDIATE transaction (archive contract, rule 1).
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Move shared cards' canonical owner before the project's cascading
         // delete, so cards linked to another project remain usable there.
-        tx.execute(
-            "UPDATE character_cards SET project_id = (
-               SELECT pcc.project_id FROM project_character_cards pcc
-               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ? LIMIT 1
-             ) WHERE project_id = ? AND EXISTS (
-               SELECT 1 FROM project_character_cards pcc
-               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ?
-             )",
-            rusqlite::params![id.to_string(), id.to_string(), id.to_string()],
-        )?;
+        // Each move is a `transfer` event in the new owner's chain (archive
+        // contract: "transfer ... is recorded by the deleting service before
+        // DELETE FROM projects"); the new owner is the lowest linked project
+        // id, so the choice is deterministic.
+        let shared: Vec<(Uuid, Uuid)> = {
+            let mut statement = tx.prepare(
+                "SELECT c.id, (
+                   SELECT pcc.project_id FROM project_character_cards pcc
+                   WHERE pcc.character_card_id = c.id AND pcc.project_id <> ?1
+                   ORDER BY pcc.project_id LIMIT 1
+                 ) AS new_owner
+                 FROM character_cards c
+                 WHERE c.project_id = ?1 AND new_owner IS NOT NULL
+                 ORDER BY c.id",
+            )?;
+            let rows = statement
+                .query_map([id.to_string()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(card, owner)| Ok((super::parse_db_uuid(&card)?, super::parse_db_uuid(&owner)?)))
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let store = super::archive_store::AssetStore::for_database(self.db);
+        for (card, new_owner) in shared {
+            crate::services::assets::transfer_card_in_tx(&tx, &store, card, new_owner)
+                .map_err(|e| super::DbError::Validation(e.to_string()))?;
+        }
         // Terminal operations are not children of projects, while their
-        // dispatch rows are. Remove the terminal side first so the project
-        // cascade cannot leave a post-v9 operation without provenance.
-        tx.execute(
-            "DELETE FROM operations WHERE id IN (
-               SELECT operation_id FROM operation_dispatches WHERE project_id = ?
-             )",
-            [id.to_string()],
-        )?;
+        // dispatch rows are. The operation and change rows are retained
+        // (archive contract, root decision M1); what keeps them admissible
+        // once the dispatch row cascades is a provenance decision recorded
+        // here, before DELETE FROM projects, for every terminal operation
+        // the project's dispatches reference.
+        crate::services::assets::record_project_deletion_provenance_in_tx(&tx, *id)
+            .map_err(|e| super::DbError::Validation(e.to_string()))?;
         tx.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
         tx.commit()?;
         Ok(())
@@ -463,7 +484,20 @@ impl<'a> ProjectRepository<'a> {
     // Project-TM Links
     // =========================================================
 
-    /// Link TM to project
+    /// Write a link row directly. **Fixtures only — this does not maintain the
+    /// mirror.**
+    ///
+    /// `project_tm_links` is the authority for a project's memories and
+    /// `ProjectSettings.tm_ids` is a mirror of it, kept in step by
+    /// `services::project_resources`. This function writes the row and not the
+    /// mirror, which is exactly the state adoption leaves a pre-existing
+    /// project in, so it is a legitimate fixture shortcut and an illegitimate
+    /// product path. Every caller today is a test.
+    ///
+    /// Product code links a memory through
+    /// `services::project_resources::link_tm`, which writes both in one
+    /// transaction. If you are reaching for this from a command, a CLI
+    /// subcommand or an MCP tool, reach for that instead.
     pub fn link_tm(&self, project_id: &Uuid, tm_id: &Uuid, priority: i32, read_only: bool) -> DbResult<()> {
         let conn = self.db.get()?;
         conn.execute(
@@ -481,76 +515,49 @@ impl<'a> ProjectRepository<'a> {
         Ok(())
     }
 
-    /// Unlink TM from project
-    pub fn unlink_tm(&self, project_id: &Uuid, tm_id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute(
-            "DELETE FROM project_tm_links WHERE project_id = ? AND tm_id = ?",
-            params![project_id.to_string(), tm_id.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// Get linked TM IDs for a project
+    /// Get linked TM IDs for a project, in priority order.
+    ///
+    /// This used to be its own `SELECT tm_id … ORDER BY priority`, which
+    /// discarded `read_only` entirely and — because it did not tie-break —
+    /// returned two links at the same priority in whatever order SQLite felt
+    /// like. Its query is **replaced** by a projection of
+    /// [`crate::db::tm_repo::list_project_tm_links`], which is now the one
+    /// definition of what a project's memories are and in what order: the
+    /// list here and the flag-carrying list a confirm resolves its
+    /// destination from cannot disagree, because they are the same read.
+    ///
+    /// Callers that need the flags want [`Self::get_project_tm_links`], or
+    /// `services::project_resources::project_tm_ids` for the ids on a
+    /// connection they already hold.
     pub fn get_linked_tm_ids(&self, project_id: &Uuid) -> DbResult<Vec<Uuid>> {
         let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT tm_id FROM project_tm_links WHERE project_id = ? ORDER BY priority",
-        )?;
-        let ids = stmt
-            .query_map([project_id.to_string()], |row| {
-                let id_str: String = row.get(0)?;
-                Ok(Uuid::parse_str(&id_str).unwrap())
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ids)
+        Ok(crate::db::tm_repo::list_project_tm_links(&conn, project_id)?
+            .into_iter()
+            .map(|link| link.tm_id)
+            .collect())
+    }
+
+    /// Every TM linked to a project, in priority order, **with** the
+    /// `read_only` flag and the memory's type.
+    ///
+    /// [`Self::get_linked_tm_ids`] projects the same rows down to ids, which
+    /// is right for "which memories do we search" and useless for "which
+    /// memory may a confirm teach": it discards the one column that answers
+    /// that. Rather than change `get_linked_tm_ids` — every caller of it
+    /// genuinely wants only the search list, and widening its return type
+    /// would churn them for nothing — this is an adjacent read that keeps the
+    /// columns. `services::confirm` decides eligibility from it.
+    pub fn get_project_tm_links(
+        &self,
+        project_id: &Uuid,
+    ) -> DbResult<Vec<crate::db::tm_repo::ProjectTmLink>> {
+        let conn = self.db.get()?;
+        crate::db::tm_repo::list_project_tm_links(&conn, project_id)
     }
 
     // =========================================================
     // Project-Glossary Links
     // =========================================================
-
-    /// Link glossary to project
-    pub fn link_glossary(&self, project_id: &Uuid, glossary_id: &Uuid, priority: i32) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute(
-            r#"
-            INSERT OR REPLACE INTO project_glossary_links (project_id, glossary_id, priority)
-            VALUES (?, ?, ?)
-            "#,
-            params![
-                project_id.to_string(),
-                glossary_id.to_string(),
-                priority,
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Unlink glossary from project
-    pub fn unlink_glossary(&self, project_id: &Uuid, glossary_id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute(
-            "DELETE FROM project_glossary_links WHERE project_id = ? AND glossary_id = ?",
-            params![project_id.to_string(), glossary_id.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// Get linked glossary IDs for a project
-    pub fn get_linked_glossary_ids(&self, project_id: &Uuid) -> DbResult<Vec<Uuid>> {
-        let conn = self.db.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT glossary_id FROM project_glossary_links WHERE project_id = ? ORDER BY priority",
-        )?;
-        let ids = stmt
-            .query_map([project_id.to_string()], |row| {
-                let id_str: String = row.get(0)?;
-                Ok(Uuid::parse_str(&id_str).unwrap())
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ids)
-    }
 
     // =========================================================
     // Helper functions

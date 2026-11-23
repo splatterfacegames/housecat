@@ -9,7 +9,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-use super::schema::SCHEMA_VERSION;
+use super::schema::{declared_schema, DeclaredObject, DeclaredSchema, SCHEMA_VERSION};
 
 #[derive(Error, Debug)]
 pub enum MigrationError {
@@ -18,6 +18,9 @@ pub enum MigrationError {
 
     #[error("Migration {0} failed: {1}")]
     MigrationFailed(i32, String),
+
+    #[error("Schema convergence failed: {0}")]
+    Convergence(String),
 
     #[error("Cannot downgrade from version {0} to {1}")]
     CannotDowngrade(i32, i32),
@@ -128,17 +131,21 @@ pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> Migra
 /// current-version database to the runtime compatibility shape.  Keep this in
 /// one place so startup and explicit migration both snapshot before any DDL.
 pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<bool> {
-    let requires_dispatch_ledger_repair = if get_version(conn)? == 9 {
-        classify_dispatch_ledger_compatibility(conn)?.requires_mutation()
-    } else {
-        false
+    let version = get_version(conn)?;
+    let requires_dispatch_ledger_repair = match version {
+        9 => classify_dispatch_ledger_compatibility(conn)?.requires_mutation(),
+        10 => {
+            require_complete_dispatch_ledger(conn)?;
+            validate_target_presence_shapes(conn)?;
+            false
+        }
+        _ => false,
     };
-    let missing_publish_columns = !table_exists(conn, "restore_journal")?
-        || !column_exists(conn, "restore_journal", "publish_path")?
-        || !column_exists(conn, "restore_journal", "publish_state")?;
     Ok(requires_legacy_character_card_repair(conn)?
-        || missing_publish_columns
-        || requires_parser_metadata_column(conn)?
+        || schema_divergence(conn)?.requires_mutation()
+        || requires_tm_link_adoption(conn)?
+        || requires_glossary_link_adoption(conn)?
+        || requires_document_variant_adoption(conn)?
         || requires_dispatch_ledger_repair)
 }
 
@@ -155,35 +162,62 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
 
     // Classify a current database before opening the mutation transaction.
     // In particular, a missing v9 installation marker is ambiguous and must
-    // fail before any compatibility DDL can make the database appear valid.
-    let dispatch_ledger_plan = if current == 9 {
-        Some(classify_dispatch_ledger_compatibility(conn)?)
-    } else {
-        None
+    // fail before convergence can recreate the ledger tables and make the
+    // database appear valid. Objects that are merely *missing* at v10 are
+    // convergence's job; only a wrong-shaped one is refused here.
+    let dispatch_ledger_plan = match current {
+        9 => Some(classify_dispatch_ledger_compatibility(conn)?),
+        10 => {
+            require_complete_dispatch_ledger(conn)?;
+            validate_target_presence_shapes(conn)?;
+            None
+        }
+        _ => None,
     };
 
-    // Keep compatibility repair and every pending migration in one transaction.
-    // This prevents a later failure from leaving DDL/data changes behind.
-    // IMMEDIATE also prevents operation writes from racing migration 9's
-    // legacy snapshot and installation/version publication.
+    // Convergence and every pending data step share one transaction, so a
+    // later failure cannot leave DDL or data changes behind. IMMEDIATE also
+    // prevents operation writes from racing migration 9's legacy snapshot and
+    // installation/version publication.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(plan) = dispatch_ledger_plan {
-        repair_current_dispatch_ledger(&tx, plan)?;
+    // SCHEMA_SQL's tables, then every declared column a live table lacks,
+    // then indexes and triggers. This runs on every open, whatever the
+    // recorded version says: a version stamp is not proof of shape.
+    let converged = converge_schema(&tx)?;
+    // One-shot data adoption: `project_tm_links` is the authority for which
+    // memories a project has, and until L04-06 nothing outside tests wrote it.
+    // Every project in the wild records its memories in `settings.tm_ids`
+    // instead. This runs on every open because it is keyed by *shape*, not by
+    // a version number — a v10 database written before this slice is at the
+    // current version and still needs adopting — and it is idempotent, so the
+    // second open finds nothing to do.
+    adopt_settings_tm_links(&tx)?;
+    // The same one-shot data adoption on the terminology side: with L05-04,
+    // `project_glossary_links` is the authority for which glossaries a project
+    // has, and until then nothing outside archive restore wrote it while
+    // `services::qa` read `settings.glossary_ids`. Keyed by shape for the same
+    // reason as the memories above, and idempotent for the same reason.
+    adopt_settings_glossary_links(&tx)?;
+    // The same shape-keyed one-shot adoption for editable plural forms
+    // (L08-04). Until this slice, `msgstr[N]` for N>0 lived only in
+    // `SegmentMetadata.properties`, where it had no mutation identity,
+    // selection, receipt, conflict behaviour or history — so it was not
+    // editable at all. `document_variants` is now the authority; this adopts
+    // every PO segment that has no `document_units` row yet.
+    //
+    // Keyed by shape for the same reason as the two above: every database in
+    // the wild is already at the current version, so a version-keyed arm
+    // would never fire. Idempotent for the same reason: the second open finds
+    // every unit indexed.
+    adopt_document_variants(&tx)?;
+    if dispatch_ledger_plan.is_some() {
+        // Convergence has put back whatever additive ledger object the plan
+        // found missing; the data must still agree with the ledger.
+        validate_dispatch_ledger_data(&tx, true, true)?;
     }
-    ensure_restore_publish_columns(&tx)?;
-    // A database stamped at the previous schema ceiling may still come from
-    // the historical repair build that skipped additive columns from older
-    // rungs. Preserve that compatibility repair before migration 9 snapshots
-    // operation provenance. The whole repair remains covered by this same
-    // transaction and by the pre-initialization backup.
-    ensure_ladder_columns(&tx, current)?;
     if current == SCHEMA_VERSION {
-        // Recording the current version is not proof that every migration ran
-        // — the legacy character-card repair writes a version directly, and a
-        // build whose repair stamped too high leaves databases in the wild
-        // that claim the top of the ladder without the columns from the rungs
-        // it skipped. Every ladder column is guarded, so putting back the
-        // missing ones is additive and repairs such a database in place.
+        require_complete_dispatch_ledger(&tx)?;
+        validate_target_presence_objects(&tx)?;
         tx.commit()?;
         eprintln!("Database is up to date, no migrations needed");
         return Ok(());
@@ -194,84 +228,520 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         SCHEMA_VERSION
     );
     for version in (current + 1)..=SCHEMA_VERSION {
-        run_migration(&tx, version)?;
+        run_migration_step(&tx, version, &converged)?;
+        if version >= 9 {
+            require_complete_dispatch_ledger(&tx)?;
+        }
     }
     tx.commit()?;
 
     Ok(())
 }
 
-fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
-    if !column_exists(conn, "restore_journal", "publish_path")? {
-        conn.execute(
-            "ALTER TABLE restore_journal ADD COLUMN publish_path TEXT",
-            [],
-        )?;
+// ============================================================================
+// One-shot data step: adopt hidden PO plural metadata into `document_variants`
+// ============================================================================
+
+/// Read-only: is there a PO segment whose plural forms are recorded only in
+/// its metadata? Folded into [`requires_compatibility_mutation`] so a
+/// file-backed database is snapshotted before adoption writes to it.
+pub fn requires_document_variant_adoption(conn: &Connection) -> MigrationResult<bool> {
+    if !table_exists(conn, "segments")?
+        || !table_exists(conn, "project_files")?
+        || !table_exists(conn, "document_units")?
+    {
+        return Ok(false);
     }
-    if !column_exists(conn, "restore_journal", "publish_state")? {
-        conn.execute("ALTER TABLE restore_journal ADD COLUMN publish_state TEXT NOT NULL DEFAULT 'not_started'", [])?;
-    }
-    ensure_parser_metadata_column(conn)?;
-    Ok(())
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM segments s
+             JOIN project_files f ON f.id = s.file_id
+             WHERE lower(f.format) IN ('po', 'pot')
+               AND NOT EXISTS (SELECT 1 FROM document_units u WHERE u.unit_id = s.id)
+         )",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
-/// Every column the ladder adds to a table that already exists, with the
-/// version that introduced it.
+/// Give every not-yet-indexed PO segment a real unit and real variants.
 ///
-/// `CREATE TABLE IF NOT EXISTS` in `SCHEMA_SQL` brings a stale database's
-/// *tables* up to date on its own; a column on a table that is already there
-/// it cannot touch. These are exactly the columns that therefore depend on
-/// their migration having run, which is why they can be missing from a
-/// database whose recorded version says otherwise.
-const LADDER_COLUMNS: &[(i32, &str, &str, &str)] = &[
-    (6, "segments", "speaker_raw",
-     "ALTER TABLE segments ADD COLUMN speaker_raw TEXT"),
-    (6, "segments", "speaker_id",
-     "ALTER TABLE segments ADD COLUMN speaker_id TEXT REFERENCES characters(id) ON DELETE SET NULL"),
-    (6, "segments", "speaker_source",
-     "ALTER TABLE segments ADD COLUMN speaker_source TEXT"),
-    (6, "segments", "phase_id",
-     "ALTER TABLE segments ADD COLUMN phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL"),
-    (6, "segments", "phase_source",
-     "ALTER TABLE segments ADD COLUMN phase_source TEXT"),
-    (6, "translation_units", "voice_character_key",
-     "ALTER TABLE translation_units ADD COLUMN voice_character_key TEXT"),
-    (6, "translation_units", "voice_phase_key",
-     "ALTER TABLE translation_units ADD COLUMN voice_phase_key TEXT"),
-    (8, "segments", "edit_revision",
-     "ALTER TABLE segments ADD COLUMN edit_revision INTEGER NOT NULL DEFAULT 0"),
-];
+/// The work itself belongs to `services::variant`, which is the single
+/// authority for what a variant is; calling it here rather than copying it
+/// keeps one implementation, exactly as the front ends do.
+pub fn adopt_document_variants(conn: &Connection) -> MigrationResult<usize> {
+    if !requires_document_variant_adoption(conn)? {
+        return Ok(0);
+    }
+    let indexed = crate::services::variant::adopt_unindexed_po_units(conn)
+        .map_err(|error| MigrationError::Convergence(format!("document variant adoption: {error}")))?;
+    if indexed > 0 {
+        eprintln!(
+            "Document variant adoption: indexed {indexed} PO segment(s) whose plural forms were metadata only"
+        );
+    }
+    Ok(indexed)
+}
 
-/// Add any ladder column introduced at or below `up_to` that is missing.
+// ============================================================================
+// One-shot data step: adopt `settings.tm_ids` into `project_tm_links`
+// ============================================================================
+
+/// What adoption would insert: for each project, the memories its settings
+/// name, in array order, deduplicated, restricted to memories that exist.
 ///
-/// Each one is guarded, so this is idempotent and safe to run against a
-/// database that is already correct.
-fn ensure_ladder_columns(conn: &Connection, up_to: i32) -> MigrationResult<()> {
-    for (introduced_in, table, column, ddl) in LADDER_COLUMNS {
-        if *introduced_in <= up_to
-            && table_exists(conn, table)?
-            && !column_exists(conn, table, column)?
-        {
-            conn.execute_batch(ddl)?;
+/// A project that already has **any** `project_tm_links` row is skipped
+/// entirely. The packet's rule is "must not disturb a project that already has
+/// links", and per-link topping-up would do exactly that: a translator who
+/// deliberately unlinked one of the memories their settings blob still names
+/// would have it silently put back on the next open. Adoption is for projects
+/// the links mechanism has never seen.
+///
+/// `read_only` is `false` for every adopted link, because a JSON array of ids
+/// cannot express otherwise; inventing a restriction nobody stated would be
+/// worse than recording none.
+fn plan_tm_link_adoption(conn: &Connection) -> MigrationResult<Vec<(String, Vec<String>)>> {
+    if !table_exists(conn, "projects")?
+        || !table_exists(conn, "project_tm_links")?
+        || !table_exists(conn, "translation_memories")?
+    {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT p.id, p.settings
+        FROM projects p
+        WHERE NOT EXISTS (
+            SELECT 1 FROM project_tm_links l WHERE l.project_id = p.id
+        )
+        ORDER BY p.id
+        "#,
+    )?;
+    let candidates = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut known = conn.prepare("SELECT EXISTS(SELECT 1 FROM translation_memories WHERE id = ?1)")?;
+    let mut plan = Vec::new();
+    for (project_id, settings) in candidates {
+        let Some(settings) = settings else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&settings) else {
+            // A settings blob that is not JSON is somebody else's problem; it
+            // is not this step's business to reject a database over it.
+            continue;
+        };
+        let Some(ids) = value.get("tm_ids").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut adopted: Vec<String> = Vec::new();
+        for id in ids {
+            let Some(id) = id.as_str() else { continue };
+            if adopted.iter().any(|seen| seen == id) {
+                continue;
+            }
+            let exists: bool = known.query_row([id], |row| row.get(0))?;
+            if !exists {
+                // A memory the settings name but the database does not have
+                // cannot be linked: the foreign key would refuse it, and a
+                // dangling id is not a relationship.
+                eprintln!(
+                    "TM link adoption: project {project_id} names memory {id}, which does not exist; skipping it"
+                );
+                continue;
+            }
+            adopted.push(id.to_string());
+        }
+        if !adopted.is_empty() {
+            plan.push((project_id, adopted));
         }
     }
-    Ok(())
+    Ok(plan)
 }
 
-/// Add the parser metadata column to databases created before structured
-/// export persistence. This is additive and preserves all existing rows.
-pub fn ensure_parser_metadata_column(conn: &Connection) -> MigrationResult<()> {
-    if table_exists(conn, "project_files")? && !column_exists(conn, "project_files", "metadata")? {
-        conn.execute(
-            "ALTER TABLE project_files ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'",
-            [],
-        )?;
+/// Read-only: is there a project whose memories are recorded only in its
+/// settings blob? Folded into [`requires_compatibility_mutation`] so a
+/// file-backed database is snapshotted before adoption writes to it.
+pub fn requires_tm_link_adoption(conn: &Connection) -> MigrationResult<bool> {
+    Ok(!plan_tm_link_adoption(conn)?.is_empty())
+}
+
+/// Adopt every project's `settings.tm_ids` into `project_tm_links`, in array
+/// order, `priority` ascending from 0 and `read_only = false`.
+///
+/// Returns the number of link rows written. Idempotent: a second call finds
+/// every project already linked and writes nothing.
+pub fn adopt_settings_tm_links(conn: &Connection) -> MigrationResult<usize> {
+    let plan = plan_tm_link_adoption(conn)?;
+    if plan.is_empty() {
+        return Ok(0);
     }
-    Ok(())
+    let mut insert = conn.prepare(
+        "INSERT OR IGNORE INTO project_tm_links (project_id, tm_id, priority, read_only)
+         VALUES (?1, ?2, ?3, 0)",
+    )?;
+    let mut written = 0usize;
+    for (project_id, tm_ids) in &plan {
+        for (priority, tm_id) in tm_ids.iter().enumerate() {
+            written += insert.execute(rusqlite::params![project_id, tm_id, priority as i64])?;
+        }
+    }
+    eprintln!(
+        "TM link adoption: adopted {written} memory link(s) across {} project(s) from settings.tm_ids",
+        plan.len()
+    );
+    Ok(written)
 }
 
+// ============================================================================
+// One-shot data step: adopt `settings.glossary_ids` into
+// `project_glossary_links`
+// ============================================================================
+
+/// What glossary adoption would insert: for each project, the glossaries its
+/// settings name, in array order, deduplicated, restricted to glossaries that
+/// exist.
+///
+/// The mirror image of [`plan_tm_link_adoption`], and it obeys the same rule: a
+/// project that already has **any** `project_glossary_links` row is skipped
+/// entirely, so a deliberate unlink is never undone by the next open.
+///
+/// There is no `read_only` to record here and none is invented.
+/// `project_glossary_links` has `priority` and nothing else, because a project
+/// has no write path into a glossary — there is nothing for such a flag to
+/// protect, and adding one to make the two tables look alike would be symmetry
+/// for its own sake.
+fn plan_glossary_link_adoption(conn: &Connection) -> MigrationResult<Vec<(String, Vec<String>)>> {
+    if !table_exists(conn, "projects")?
+        || !table_exists(conn, "project_glossary_links")?
+        || !table_exists(conn, "glossaries")?
+    {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT p.id, p.settings
+        FROM projects p
+        WHERE NOT EXISTS (
+            SELECT 1 FROM project_glossary_links l WHERE l.project_id = p.id
+        )
+        ORDER BY p.id
+        "#,
+    )?;
+    let candidates = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut known = conn.prepare("SELECT EXISTS(SELECT 1 FROM glossaries WHERE id = ?1)")?;
+    let mut plan = Vec::new();
+    for (project_id, settings) in candidates {
+        let Some(settings) = settings else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&settings) else {
+            // A settings blob that is not JSON is somebody else's problem; it
+            // is not this step's business to reject a database over it.
+            continue;
+        };
+        let Some(ids) = value.get("glossary_ids").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut adopted: Vec<String> = Vec::new();
+        for id in ids {
+            let Some(id) = id.as_str() else { continue };
+            if adopted.iter().any(|seen| seen == id) {
+                continue;
+            }
+            let exists: bool = known.query_row([id], |row| row.get(0))?;
+            if !exists {
+                // A glossary the settings name but the database does not have
+                // cannot be linked: the foreign key would refuse it, and a
+                // dangling id is not a relationship.
+                eprintln!(
+                    "Glossary link adoption: project {project_id} names glossary {id}, which does not exist; skipping it"
+                );
+                continue;
+            }
+            adopted.push(id.to_string());
+        }
+        if !adopted.is_empty() {
+            plan.push((project_id, adopted));
+        }
+    }
+    Ok(plan)
+}
+
+/// Read-only: is there a project whose glossaries are recorded only in its
+/// settings blob? Folded into [`requires_compatibility_mutation`] so a
+/// file-backed database is snapshotted before adoption writes to it.
+pub fn requires_glossary_link_adoption(conn: &Connection) -> MigrationResult<bool> {
+    Ok(!plan_glossary_link_adoption(conn)?.is_empty())
+}
+
+/// Adopt every project's `settings.glossary_ids` into
+/// `project_glossary_links`, in array order, `priority` ascending from 0.
+///
+/// Returns the number of link rows written. Idempotent: a second call finds
+/// every project already linked and writes nothing.
+pub fn adopt_settings_glossary_links(conn: &Connection) -> MigrationResult<usize> {
+    let plan = plan_glossary_link_adoption(conn)?;
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    let mut insert = conn.prepare(
+        "INSERT OR IGNORE INTO project_glossary_links (project_id, glossary_id, priority)
+         VALUES (?1, ?2, ?3)",
+    )?;
+    let mut written = 0usize;
+    for (project_id, glossary_ids) in &plan {
+        for (priority, glossary_id) in glossary_ids.iter().enumerate() {
+            written += insert.execute(rusqlite::params![project_id, glossary_id, priority as i64])?;
+        }
+    }
+    eprintln!(
+        "Glossary link adoption: adopted {written} glossary link(s) across {} project(s) from settings.glossary_ids",
+        plan.len()
+    );
+    Ok(written)
+}
+
+/// Read-only: does `project_files` still lack its parser metadata column?
 pub fn requires_parser_metadata_column(conn: &Connection) -> MigrationResult<bool> {
     Ok(table_exists(conn, "project_files")? && !column_exists(conn, "project_files", "metadata")?)
+}
+
+// ============================================================================
+// Schema convergence
+// ============================================================================
+
+/// A declared column that `ALTER TABLE … ADD COLUMN` cannot put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnconvergeableColumn {
+    pub table: String,
+    pub column: String,
+    pub reason: &'static str,
+}
+
+/// What convergence did (or, from `schema_divergence`, would do).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConvergenceReport {
+    pub created_tables: Vec<String>,
+    pub added_columns: Vec<(String, String)>,
+    pub created_indexes: Vec<String>,
+    pub created_triggers: Vec<String>,
+    /// Declared columns a live table lacks that SQLite cannot add. They are
+    /// reported by name on stderr and here, never silently skipped; putting
+    /// one back is a table rebuild, which is a one-off script, not startup.
+    pub unconvergeable_columns: Vec<UnconvergeableColumn>,
+}
+
+impl ConvergenceReport {
+    /// Whether applying the plan writes anything.
+    pub fn requires_mutation(&self) -> bool {
+        !self.created_tables.is_empty()
+            || !self.added_columns.is_empty()
+            || !self.created_indexes.is_empty()
+            || !self.created_triggers.is_empty()
+    }
+
+    /// Whether this open added `table.column`, as opposed to finding it.
+    pub fn added(&self, table: &str, column: &str) -> bool {
+        self.added_columns
+            .iter()
+            .any(|(t, c)| t.eq_ignore_ascii_case(table) && c.eq_ignore_ascii_case(column))
+    }
+}
+
+fn declared() -> MigrationResult<&'static DeclaredSchema> {
+    declared_schema().map_err(MigrationError::Convergence)
+}
+
+/// The `SCHEMA_SQL` text for a declared object, used both to create it and as
+/// the exact definition validation compares a live object against.
+fn declared_sql(kind: &str, name: &str) -> MigrationResult<&'static str> {
+    let schema = declared()?;
+    let statement = match kind {
+        "table" => schema.table(name),
+        "index" => schema.index(name),
+        "trigger" => schema.trigger(name),
+        _ => None,
+    };
+    statement.map(|s| s.sql.as_str()).ok_or_else(|| {
+        MigrationError::Convergence(format!("SCHEMA_SQL declares no {kind} named {name}"))
+    })
+}
+
+/// Bring the live database to `SCHEMA_SQL` inside the caller's transaction.
+///
+/// Order matters: tables (so `ADD COLUMN … REFERENCES` and index targets
+/// exist), then columns, then indexes and triggers, some of which name the
+/// columns just added. Every statement is `IF NOT EXISTS`, so a database that
+/// already matches is untouched.
+pub fn converge_schema(conn: &Connection) -> MigrationResult<ConvergenceReport> {
+    apply_convergence(conn, true)
+}
+
+/// Read-only: what `converge_schema` would do.
+pub fn schema_divergence(conn: &Connection) -> MigrationResult<ConvergenceReport> {
+    apply_convergence(conn, false)
+}
+
+/// Convenience for callers outside a migration: converge in one transaction.
+pub fn converge(conn: &mut Connection) -> MigrationResult<ConvergenceReport> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let report = converge_schema(&tx)?;
+    tx.commit()?;
+    Ok(report)
+}
+
+fn apply_convergence(conn: &Connection, execute: bool) -> MigrationResult<ConvergenceReport> {
+    let schema = declared()?;
+    let mut report = ConvergenceReport::default();
+
+    // Phase 1: tables and the seed row.
+    for statement in &schema.statements {
+        match &statement.object {
+            DeclaredObject::Table { name, .. } | DeclaredObject::VirtualTable { name } => {
+                if !table_exists(conn, name)? {
+                    if execute {
+                        conn.execute_batch(&statement.sql)?;
+                    }
+                    report.created_tables.push(name.clone());
+                }
+            }
+            DeclaredObject::Insert => {
+                if execute {
+                    conn.execute_batch(&statement.sql)?;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Phase 2: every declared column a pre-existing table lacks.
+    for (table, columns, _) in schema.tables() {
+        if report.created_tables.iter().any(|t| t == table) {
+            continue;
+        }
+        let live = live_columns(conn, table)?;
+        for column in columns {
+            if live.iter().any(|c| c.eq_ignore_ascii_case(&column.name)) {
+                continue;
+            }
+            match column.unaddable {
+                None => {
+                    if execute {
+                        conn.execute_batch(&format!(
+                            "ALTER TABLE {} ADD COLUMN {}",
+                            quote_identifier(table)?,
+                            column.definition
+                        ))
+                        .map_err(|e| {
+                            MigrationError::Convergence(format!(
+                                "adding {table}.{} as declared ({}): {e}",
+                                column.name, column.definition
+                            ))
+                        })?;
+                    }
+                    report
+                        .added_columns
+                        .push((table.to_string(), column.name.clone()));
+                }
+                Some(reason) => report.unconvergeable_columns.push(UnconvergeableColumn {
+                    table: table.to_string(),
+                    column: column.name.clone(),
+                    reason,
+                }),
+            }
+        }
+    }
+
+    // Phase 3: indexes and triggers, now that their columns exist.
+    //
+    // Two lineage rules. An abandoned development lineage shipped a table
+    // named `segment_revisions` that keys off a character card and carries a
+    // body column; `CREATE TABLE IF NOT EXISTS` rightly leaves it alone, so
+    // its indexes are created only once `segment_id` is present rather than
+    // failing on columns that are not there. And a trigger over a table that
+    // still lacks a declared column is deferred to the data step that owns
+    // it: a trigger resolves columns when it fires, and one created now would
+    // refuse every write to that table. Any other index over a missing column
+    // fails, and names it.
+    let abandoned_segment_revisions = !column_exists(conn, "segment_revisions", "segment_id")?;
+    for statement in &schema.statements {
+        let (kind, name, table, list) = match &statement.object {
+            DeclaredObject::Index { name, table } => ("index", name, table, &mut report.created_indexes),
+            DeclaredObject::Trigger { name, table } => ("trigger", name, table, &mut report.created_triggers),
+            _ => continue,
+        };
+        if kind == "index" && abandoned_segment_revisions && table.eq_ignore_ascii_case("segment_revisions") {
+            continue;
+        }
+        if kind == "trigger"
+            && report
+                .unconvergeable_columns
+                .iter()
+                .any(|c| c.table.eq_ignore_ascii_case(table))
+        {
+            continue;
+        }
+        if !schema_object_exists(conn, kind, name)? {
+            if execute {
+                conn.execute_batch(&statement.sql)?;
+            }
+            list.push(name.clone());
+        }
+    }
+
+    if execute {
+        if report.requires_mutation() {
+            eprintln!(
+                "Schema convergence: created tables {:?}, added columns {:?}, created indexes {:?}, created triggers {:?}",
+                report.created_tables,
+                report.added_columns,
+                report.created_indexes,
+                report.created_triggers
+            );
+        }
+        for column in &report.unconvergeable_columns {
+            eprintln!(
+                "Schema convergence: {}.{} is declared but missing and cannot be added ({}); it needs a one-off table rebuild",
+                column.table, column.column, column.reason
+            );
+        }
+    }
+    Ok(report)
+}
+
+fn live_columns(conn: &Connection, table: &str) -> MigrationResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
+    let columns = stmt
+        .query_map([table], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(columns)
+}
+
+/// Add one declared column to a live table, or explain why it cannot be.
+/// Used by a data step that runs outside the open path (a direct migration
+/// call) and needs its column before it can backfill.
+fn add_declared_column(conn: &Connection, table: &str, column: &str) -> MigrationResult<()> {
+    let declared = declared()?
+        .column(table, column)
+        .ok_or_else(|| MigrationError::Convergence(format!("SCHEMA_SQL declares no column {table}.{column}")))?;
+    if let Some(reason) = declared.unaddable {
+        return Err(MigrationError::Convergence(format!(
+            "{table}.{column} is missing and cannot be added ({reason})"
+        )));
+    }
+    conn.execute_batch(&format!(
+        "ALTER TABLE {} ADD COLUMN {}",
+        quote_identifier(table)?,
+        declared.definition
+    ))?;
+    Ok(())
 }
 
 /// Repair character-card tables from pre-project-card builds. This is kept
@@ -289,15 +759,11 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         // created relation and its copied rows as well.
         if plan.has_legacy_relation && !plan.has_current_relation {
             let tx = conn.transaction()?;
-            tx.execute_batch("CREATE TABLE project_character_cards (
-                project_id TEXT NOT NULL, character_card_id TEXT NOT NULL,
-                PRIMARY KEY (project_id, character_card_id),
-                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-                FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_project_character_cards_card
-                ON project_character_cards(character_card_id);
-            INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
+            tx.execute_batch(declared_sql("table", "project_character_cards")?)?;
+            tx.execute_batch(declared_sql("index", "idx_project_character_cards_card")?)?;
+            tx.execute_batch(
+                "INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;",
+            )?;
             if LEGACY_CARD_LINEAGE_VERSIONS.contains(&plan.version) {
                 normalize_schema_version(&tx)?;
             }
@@ -360,7 +826,19 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     tx.execute_batch(
         "ALTER TABLE project_character_cards RENAME TO project_character_cards_legacy;",
     )?;
-    tx.execute_batch(CHARACTER_CARD_TABLES)?;
+    // The current card tables, straight from SCHEMA_SQL. The relation table is
+    // created below once the cards it references exist.
+    for table in [
+        "character_cards",
+        "character_card_revisions",
+        "speaker_card_links",
+        "rework_requests",
+    ] {
+        tx.execute_batch(declared_sql("table", table)?)?;
+    }
+    for index in ["idx_cards_project", "idx_rework_project", "idx_rework_open"] {
+        tx.execute_batch(declared_sql("index", index)?)?;
+    }
     let project_expr = if has_unassigned_cards {
         "COALESCE((SELECT pcc.project_id FROM project_character_cards_legacy pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1), '00000000-0000-0000-0000-000000000001')"
     } else {
@@ -384,15 +862,10 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
                 {created_expr}, {modified_expr}
          FROM character_cards_legacy c;"
     ))?;
+    tx.execute_batch(declared_sql("table", "project_character_cards")?)?;
+    tx.execute_batch(declared_sql("index", "idx_project_character_cards_card")?)?;
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS project_character_cards (
-        project_id TEXT NOT NULL,
-        character_card_id TEXT NOT NULL,
-        PRIMARY KEY (project_id, character_card_id),
-        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-        FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-    );
-    INSERT INTO project_character_cards (project_id, character_card_id)
+        "INSERT INTO project_character_cards (project_id, character_card_id)
       SELECT project_id, character_card_id FROM project_character_cards_legacy;
     INSERT OR IGNORE INTO project_character_cards (project_id, character_card_id)
       SELECT '00000000-0000-0000-0000-000000000001', c.id
@@ -518,44 +991,14 @@ fn normalize_schema_version(conn: &Connection) -> MigrationResult<()> {
     Ok(())
 }
 
-const OPERATION_DISPATCHES_TABLE: &str = r#"
-CREATE TABLE operation_dispatches (
-    operation_id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    actor_id TEXT NOT NULL,
-    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
-    request_sha256 TEXT NOT NULL,
-    request_json TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'completed')),
-    created_at TEXT NOT NULL,
-    completed_at TEXT,
-    acknowledged_at TEXT,
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    CHECK ((state = 'pending' AND completed_at IS NULL) OR
-           (state = 'completed' AND completed_at IS NOT NULL)),
-    CHECK (acknowledged_at IS NULL OR state = 'completed')
-);
-"#;
-
-const OPERATION_DISPATCH_LEGACY_TABLE: &str = r#"
-CREATE TABLE operation_dispatch_legacy (
-    operation_id TEXT PRIMARY KEY,
-    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
-);
-"#;
-
-const OPERATION_DISPATCH_META_TABLE: &str = r#"
-CREATE TABLE operation_dispatch_meta (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    installed_schema INTEGER NOT NULL CHECK (installed_schema = 9)
-);
-"#;
-
-const OPERATION_DISPATCH_RECOVERY_INDEX: &str = r#"
-CREATE INDEX idx_operation_dispatches_recovery
-    ON operation_dispatches(project_id, actor_id, acknowledged_at, created_at, operation_id);
-"#;
+/// The dispatch ledger objects migration 9 publishes and every later open
+/// validates against their `SCHEMA_SQL` declarations, `(kind, name)`.
+const DISPATCH_LEDGER_OBJECTS: [(&str, &str); 4] = [
+    ("table", "operation_dispatches"),
+    ("table", "operation_dispatch_legacy"),
+    ("table", "operation_dispatch_meta"),
+    ("index", "idx_operation_dispatches_recovery"),
+];
 
 const KNOWN_BATCH_OPERATION_KINDS: [&str; 3] = [
     "edit_segment_batch",
@@ -622,12 +1065,14 @@ fn exact_schema_object_definition(
     }))
 }
 
+/// Whether the declared dispatch-ledger object exists; an object that exists
+/// with any other definition is refused.
 fn validate_existing_dispatch_object(
     conn: &Connection,
     object_type: &str,
     name: &str,
-    expected: &str,
 ) -> MigrationResult<bool> {
+    let expected = declared_sql(object_type, name)?;
     let exists = schema_object_exists(conn, object_type, name)?;
     if exists && !exact_schema_object_definition(conn, object_type, name, expected)? {
         return Err(dispatch_migration_error(format!(
@@ -657,12 +1102,30 @@ fn validate_dispatch_ledger_data(
     }
 
     if has_dispatches {
+        // The supported pairs are exactly the three batch kinds at schema 1
+        // or 2. A known kind at any other schema was written by a build this
+        // one does not know; refuse to open rather than guess at it. Unknown
+        // kinds keep the existing opaque, non-auto-replay admission.
+        let unsupported_known_schema: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM operation_dispatches d
+                WHERE d.kind IN ('edit_segment_batch', 'edit_segment_grid_batch', 'undo_segment_batch')
+                  AND d.request_schema NOT IN (1, 2)
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if unsupported_known_schema {
+            return Err(dispatch_migration_error(
+                "known batch dispatch uses an unsupported request schema; only schema 1 and 2 are admitted",
+            ));
+        }
         let invalid_known_json: bool = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM operation_dispatches d
-                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1))
+                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2)))
                   AND (json_valid(d.request_json) = 0
                        OR json_type(d.request_json, '$') IS NOT 'object')
             )",
@@ -677,9 +1140,9 @@ fn validate_dispatch_ledger_data(
         let invalid_known_identity: bool = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM operation_dispatches d
-                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                    OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1))
+                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                    OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2)))
                   AND (json_type(d.request_json, '$.project_id') IS NOT 'text'
                        OR json_extract(d.request_json, '$.project_id') <> d.project_id
                        OR json_type(d.request_json, '$.actor_id') IS NOT 'text'
@@ -699,9 +1162,9 @@ fn validate_dispatch_ledger_data(
         }
         let mut statement = conn.prepare(
             "SELECT request_json, request_sha256 FROM operation_dispatches d
-             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
-                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
-                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)",
+             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema IN (1, 2))
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema IN (1, 2))",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -777,6 +1240,11 @@ fn validate_dispatch_ledger_data(
         }
     }
 
+    // A known batch operation is provenanced by its dispatch row, by pre-v9
+    // legacy membership, or by an operation_project_provenance decision.
+    // The third is what lets `delete_project` retain operation bytes after
+    // the dispatch row cascades (archive contract, root decision M1).
+    let has_provenance = table_exists(conn, "operation_project_provenance")?;
     let mut sql =
         String::from("SELECT EXISTS(SELECT 1 FROM operations o WHERE o.kind IN (?1, ?2, ?3)");
     if has_dispatches {
@@ -789,12 +1257,17 @@ fn validate_dispatch_ledger_data(
             " AND NOT EXISTS (SELECT 1 FROM operation_dispatch_legacy l WHERE l.operation_id = o.id)",
         );
     }
+    if has_provenance {
+        sql.push_str(
+            " AND NOT EXISTS (SELECT 1 FROM operation_project_provenance p WHERE p.operation_id = o.id)",
+        );
+    }
     sql.push_str(")");
     let unmarked_known_batch: bool =
         conn.query_row(&sql, KNOWN_BATCH_OPERATION_KINDS, |row| row.get(0))?;
     if unmarked_known_batch {
         return Err(dispatch_migration_error(
-            "a known batch operation has neither a dispatch row nor pre-v9 provenance",
+            "a known batch operation has neither a dispatch row nor pre-v9 provenance nor a project provenance decision",
         ));
     }
 
@@ -804,12 +1277,7 @@ fn validate_dispatch_ledger_data(
 fn classify_dispatch_ledger_compatibility(
     conn: &Connection,
 ) -> MigrationResult<DispatchLedgerCompatibilityPlan> {
-    let meta_exists = validate_existing_dispatch_object(
-        conn,
-        "table",
-        "operation_dispatch_meta",
-        OPERATION_DISPATCH_META_TABLE,
-    )?;
+    let meta_exists = validate_existing_dispatch_object(conn, "table", "operation_dispatch_meta")?;
     if !meta_exists {
         return Err(dispatch_migration_error(
             "schema 9 is missing operation dispatch installation provenance; automatic repair is unsafe",
@@ -825,24 +1293,12 @@ fn classify_dispatch_ledger_compatibility(
         ));
     }
 
-    let dispatches_exist = validate_existing_dispatch_object(
-        conn,
-        "table",
-        "operation_dispatches",
-        OPERATION_DISPATCHES_TABLE,
-    )?;
-    let legacy_exists = validate_existing_dispatch_object(
-        conn,
-        "table",
-        "operation_dispatch_legacy",
-        OPERATION_DISPATCH_LEGACY_TABLE,
-    )?;
-    let recovery_index_exists = validate_existing_dispatch_object(
-        conn,
-        "index",
-        "idx_operation_dispatches_recovery",
-        OPERATION_DISPATCH_RECOVERY_INDEX,
-    )?;
+    let dispatches_exist =
+        validate_existing_dispatch_object(conn, "table", "operation_dispatches")?;
+    let legacy_exists =
+        validate_existing_dispatch_object(conn, "table", "operation_dispatch_legacy")?;
+    let recovery_index_exists =
+        validate_existing_dispatch_object(conn, "index", "idx_operation_dispatches_recovery")?;
     if recovery_index_exists && !dispatches_exist {
         return Err(dispatch_migration_error(
             "operation dispatch recovery index exists without its table",
@@ -871,71 +1327,38 @@ fn classify_dispatch_ledger_compatibility(
     })
 }
 
-fn repair_current_dispatch_ledger(
-    conn: &Connection,
-    plan: DispatchLedgerCompatibilityPlan,
-) -> MigrationResult<()> {
-    if plan.create_dispatches {
-        conn.execute_batch(OPERATION_DISPATCHES_TABLE)?;
+fn require_complete_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
+    let plan = classify_dispatch_ledger_compatibility(conn)?;
+    if plan.requires_mutation() {
+        return Err(dispatch_migration_error(
+            "current database is missing required operation dispatch objects",
+        ));
     }
-    if plan.create_legacy {
-        conn.execute_batch(OPERATION_DISPATCH_LEGACY_TABLE)?;
-    }
-    if plan.create_recovery_index {
-        conn.execute_batch(OPERATION_DISPATCH_RECOVERY_INDEX)?;
-    }
-    validate_dispatch_ledger_data(conn, true, true)
+    Ok(())
 }
 
+/// Migration 9's data step: publish the installation singleton and classify
+/// every pre-v9 operation as legacy provenance. The ledger objects themselves
+/// come from `SCHEMA_SQL` via convergence, which has already run; here they
+/// must exist, match their declarations exactly, and be empty.
 fn install_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
-    let dispatches_exist = validate_existing_dispatch_object(
-        conn,
-        "table",
+    for (kind, name) in DISPATCH_LEDGER_OBJECTS {
+        if !validate_existing_dispatch_object(conn, kind, name)? {
+            return Err(dispatch_migration_error(format!(
+                "schema 9 requires {name}, which convergence did not create"
+            )));
+        }
+    }
+    for table in [
         "operation_dispatches",
-        OPERATION_DISPATCHES_TABLE,
-    )?;
-    let legacy_exists = validate_existing_dispatch_object(
-        conn,
-        "table",
         "operation_dispatch_legacy",
-        OPERATION_DISPATCH_LEGACY_TABLE,
-    )?;
-    let meta_exists = validate_existing_dispatch_object(
-        conn,
-        "table",
         "operation_dispatch_meta",
-        OPERATION_DISPATCH_META_TABLE,
-    )?;
-    let recovery_index_exists = validate_existing_dispatch_object(
-        conn,
-        "index",
-        "idx_operation_dispatches_recovery",
-        OPERATION_DISPATCH_RECOVERY_INDEX,
-    )?;
-
-    for (exists, table) in [
-        (dispatches_exist, "operation_dispatches"),
-        (legacy_exists, "operation_dispatch_legacy"),
-        (meta_exists, "operation_dispatch_meta"),
     ] {
-        if exists && row_count(conn, table)? != 0 {
+        if row_count(conn, table)? != 0 {
             return Err(dispatch_migration_error(format!(
                 "pre-v9 database contains unexpected {table} data"
             )));
         }
-    }
-
-    if !dispatches_exist {
-        conn.execute_batch(OPERATION_DISPATCHES_TABLE)?;
-    }
-    if !legacy_exists {
-        conn.execute_batch(OPERATION_DISPATCH_LEGACY_TABLE)?;
-    }
-    if !meta_exists {
-        conn.execute_batch(OPERATION_DISPATCH_META_TABLE)?;
-    }
-    if !recovery_index_exists {
-        conn.execute_batch(OPERATION_DISPATCH_RECOVERY_INDEX)?;
     }
 
     conn.execute(
@@ -949,46 +1372,243 @@ fn install_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
     validate_dispatch_ledger_data(conn, true, true)
 }
 
-/// Run a specific migration
+const TARGET_PRESENCE_COLUMNS: [(&str, &str, &str); 3] = [
+    ("segments", "target", "target_present"),
+    ("segment_revisions", "target_text", "target_present"),
+    ("edit_drafts", "latest_target", "latest_target_present"),
+];
+
+/// The presence triggers, declared in `SCHEMA_SQL`; migration 10 and every
+/// later open check the live ones against those declarations exactly.
+const TARGET_PRESENCE_TRIGGERS: [&str; 6] = [
+    "validate_segments_target_presence_insert",
+    "validate_segments_target_presence_update",
+    "validate_segment_revisions_target_presence_insert",
+    "validate_segment_revisions_target_presence_update",
+    "validate_edit_drafts_target_presence_insert",
+    "validate_edit_drafts_target_presence_update",
+];
+
+fn presence_migration_error(message: impl Into<String>) -> MigrationError {
+    MigrationError::MigrationFailed(10, message.into())
+}
+
+fn validate_presence_column_shape(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> MigrationResult<bool> {
+    if !table_exists(conn, table)? {
+        return Err(presence_migration_error(format!(
+            "target presence table {table} is missing"
+        )));
+    }
+    let actual: Option<(String, bool, Option<String>, i32, i32)> = conn
+        .query_row(
+            "SELECT type, \"notnull\", dflt_value, pk, hidden
+             FROM pragma_table_xinfo(?1) WHERE name = ?2",
+            [table, column],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, i32>(1)? != 0,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((data_type, not_null, default, primary_key, hidden)) = actual else {
+        return Ok(false);
+    };
+    let expected_fragment = format!("{column}integernotnulldefault0check({column}in(0,1))");
+    let table_sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+        [table],
+        |row| row.get(0),
+    )?;
+    let normalized_table_sql = normalize_schema_token(&table_sql);
+    let exact_declaration = [
+        format!("({expected_fragment},"),
+        format!(",{expected_fragment},"),
+        format!(",{expected_fragment})"),
+        format!("({expected_fragment})"),
+    ]
+    .iter()
+    .any(|candidate| normalized_table_sql.contains(candidate));
+    if normalize_schema_token(&data_type) != "integer"
+        || !not_null
+        || normalize_optional_schema_token(default.as_deref()) != Some("0".into())
+        || primary_key != 0
+        || hidden != 0
+        || !exact_declaration
+    {
+        return Err(presence_migration_error(format!(
+            "{table}.{column} has an incompatible schema"
+        )));
+    }
+    Ok(true)
+}
+
+fn validate_presence_rows(
+    conn: &Connection,
+    table: &str,
+    text_column: &str,
+    presence_column: &str,
+) -> MigrationResult<()> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM {} WHERE typeof({}) <> 'text'
+           OR typeof({}) <> 'integer' OR {} NOT IN (0,1)
+           OR ({} = 0 AND {} <> ''))",
+        quote_identifier(table)?,
+        quote_identifier(text_column)?,
+        quote_identifier(presence_column)?,
+        quote_identifier(presence_column)?,
+        quote_identifier(presence_column)?,
+        quote_identifier(text_column)?,
+    );
+    let invalid: bool = conn.query_row(&sql, [], |row| row.get(0))?;
+    if invalid {
+        return Err(presence_migration_error(format!(
+            "{table} contains invalid target presence data"
+        )));
+    }
+    Ok(())
+}
+
+/// Every presence object that is present must have its declared shape; a
+/// missing one is left for convergence to put back. Read-only.
+fn validate_target_presence_shapes(conn: &Connection) -> MigrationResult<()> {
+    for (table, _, presence_column) in TARGET_PRESENCE_COLUMNS {
+        if table_exists(conn, table)? {
+            validate_presence_column_shape(conn, table, presence_column)?;
+        }
+    }
+    for name in TARGET_PRESENCE_TRIGGERS {
+        if schema_object_exists(conn, "trigger", name)?
+            && !exact_schema_object_definition(conn, "trigger", name, declared_sql("trigger", name)?)?
+        {
+            return Err(presence_migration_error(format!(
+                "current database is missing or has an incompatible {name} trigger"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_target_presence_objects(conn: &Connection) -> MigrationResult<()> {
+    for (table, text_column, presence_column) in TARGET_PRESENCE_COLUMNS {
+        if !validate_presence_column_shape(conn, table, presence_column)? {
+            return Err(presence_migration_error(format!(
+                "current database is missing {table}.{presence_column}"
+            )));
+        }
+        validate_presence_rows(conn, table, text_column, presence_column)?;
+    }
+    for name in TARGET_PRESENCE_TRIGGERS {
+        if !exact_schema_object_definition(conn, "trigger", name, declared_sql("trigger", name)?)? {
+            return Err(presence_migration_error(format!(
+                "current database is missing or has an incompatible {name} trigger"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Rows whose text column is not text cannot be given a presence value; they
+/// are refused before any backfill touches the table (the presence triggers
+/// would otherwise refuse the same rows with a less specific message).
+fn validate_presence_text_type(
+    conn: &Connection,
+    table: &str,
+    text_column: &str,
+) -> MigrationResult<()> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM {} WHERE typeof({}) <> 'text')",
+        quote_identifier(table)?,
+        quote_identifier(text_column)?,
+    );
+    let invalid: bool = conn.query_row(&sql, [], |row| row.get(0))?;
+    if invalid {
+        return Err(presence_migration_error(format!(
+            "{table} contains invalid target presence data"
+        )));
+    }
+    Ok(())
+}
+
+/// Migration 10's data step. The columns and triggers are declared in
+/// `SCHEMA_SQL`; convergence has normally put them in place before this runs
+/// and `converged` says which columns it added. A column that convergence
+/// added (or that is still missing, when this is called directly) is
+/// backfilled from its text column; a column that was already there must
+/// have the declared shape and valid rows, and is not rewritten. A trigger
+/// that exists with any other definition is refused.
+fn install_target_presence(conn: &Connection, converged: &ConvergenceReport) -> MigrationResult<()> {
+    let mut newly_added = Vec::new();
+    for (table, text_column, presence_column) in TARGET_PRESENCE_COLUMNS {
+        let has_column = validate_presence_column_shape(conn, table, presence_column)?;
+        if converged.added(table, presence_column) {
+            newly_added.push((table, text_column, presence_column));
+        } else if has_column {
+            validate_presence_rows(conn, table, text_column, presence_column)?;
+        } else {
+            add_declared_column(conn, table, presence_column)?;
+            newly_added.push((table, text_column, presence_column));
+        }
+    }
+
+    for (table, text_column, presence_column) in newly_added {
+        validate_presence_text_type(conn, table, text_column)?;
+        conn.execute(
+            &format!(
+                "UPDATE {} SET {} = CASE WHEN {} <> '' THEN 1 ELSE 0 END",
+                quote_identifier(table)?,
+                quote_identifier(presence_column)?,
+                quote_identifier(text_column)?,
+            ),
+            [],
+        )?;
+    }
+
+    for name in TARGET_PRESENCE_TRIGGERS {
+        let sql = declared_sql("trigger", name)?;
+        let exists = schema_object_exists(conn, "trigger", name)?;
+        if exists && !exact_schema_object_definition(conn, "trigger", name, sql)? {
+            return Err(presence_migration_error(format!(
+                "{name} has an incompatible schema"
+            )));
+        }
+        if !exists {
+            conn.execute_batch(sql)?;
+        }
+    }
+    validate_target_presence_objects(conn)
+}
+
+/// Run a specific migration step on its own, as the tests do; the
+/// open path goes through `run_migration_step` with the convergence report.
+#[cfg(test)]
 fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
+    run_migration_step(conn, version, &ConvergenceReport::default())
+}
+
+/// Run one ordered data step. Every rung's DDL now lives in `SCHEMA_SQL` and
+/// arrives through convergence before this is called, so arms 1-8 have
+/// nothing left to do; they remain because the loop walks every version and
+/// records each as applied.
+fn run_migration_step(
+    conn: &Connection,
+    version: i32,
+    converged: &ConvergenceReport,
+) -> MigrationResult<()> {
     match version {
-        // Version 1 is the initial schema, handled by schema.rs
-        1 => {}
-
-        // Version 2: Add staged column to segments for commit flow
-        2 => {
-            // A database created from the current schema already has the column;
-            // only databases created before it need the ALTER.
-            if !column_exists(conn, "segments", "staged")? {
-                conn.execute_batch(
-                    r#"
-                    ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
-                "#,
-                )?;
-            }
-        }
-
-        // Version 3: Character cards, card revisions, speaker links, rework queue
-        3 => {
-            // Repair early development databases whose existing card table
-            // predates project ownership before creating the project index.
-            // Database startup performs the full lineage repair; this fallback
-            // keeps direct migration callers safe for the additive case.
-            if table_exists(conn, "character_cards")?
-                && !column_exists(conn, "character_cards", "project_id")?
-            {
-                if !column_exists(conn, "character_cards", "name")? {
-                    // An object with the character-card name but none of its
-                    // required columns is a malformed legacy schema. Preserve
-                    // the transactional failure contract with a SQLite error.
-                    conn.execute_batch("ALTER TABLE character_cards ADD COLUMN id TEXT")?;
-                }
-                conn.execute_batch(
-                    "ALTER TABLE character_cards ADD COLUMN project_id TEXT NOT NULL DEFAULT '';",
-                )?;
-            }
-            conn.execute_batch(CHARACTER_CARD_TABLES)?;
-        }
+        // Version 1: the initial schema. Version 2: segments.staged. Version
+        // 3: character cards, card revisions, speaker links and the rework
+        // queue - a legacy card table is rebuilt by the startup repair, not
+        // here. All declared in SCHEMA_SQL; no-ops.
+        1 | 2 | 3 => {}
 
         // Versions 4 and 5 are burned. Databases in the wild recorded them
         // from abandoned character-card development lineages, and
@@ -999,57 +1619,18 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
         // walks every version in order.
         4 | 5 => {}
 
-        // Version 6: the voice model - characters, ordered narrative phases,
-        // speaker aliases, per-project links and phase boundaries, plus the
-        // speaker/phase columns on segments and the voice keys on translation
-        // units that let TM matching scope by voice.
-        6 => {
-            conn.execute_batch(VOICE_MODEL_TABLES)?;
-
-            // The speaker/phase columns on segments and the voice keys on
-            // translation units. Declared in LADDER_COLUMNS so the startup
-            // repair can put back any that a version stamp skipped past.
-            ensure_ladder_columns(conn, 6)?;
-
-            // Indexes over those columns, necessarily after the ALTERs and
-            // deliberately not alongside the table DDL above.
-            conn.execute_batch(
-                r#"
-                CREATE INDEX IF NOT EXISTS idx_seg_speaker ON segments(speaker_id);
-                CREATE INDEX IF NOT EXISTS idx_seg_phase ON segments(phase_id);
-                CREATE INDEX IF NOT EXISTS idx_seg_unattributed ON segments(project_id, speaker_raw);
-                CREATE INDEX IF NOT EXISTS idx_tu_voice ON translation_units(voice_character_key, voice_phase_key);
-                CREATE INDEX IF NOT EXISTS idx_tu_hash_voice
-                    ON translation_units(source_hash, voice_character_key, voice_phase_key);
-            "#,
-            )?;
-        }
-
-        // Version 7: versioned translation prompts.
-        7 => {
-            conn.execute_batch(TRANSLATION_PROMPT_TABLES)?;
-        }
-
-        // Version 8: segment revisions and the operation log.
-        8 => {
-            conn.execute_batch(OPERATION_TABLES)?;
-            // An abandoned development lineage shipped a table that shares the
-            // name `segment_revisions` and nothing else - it keys off a
-            // character card and carries a body column. CREATE TABLE IF NOT
-            // EXISTS leaves such a table alone, which is right, but then its
-            // indexes must be skipped too rather than failing on columns that
-            // are not there. Repairing that lineage belongs to the
-            // character-card repair path, which owns the data.
-            if column_exists(conn, "segment_revisions", "segment_id")? {
-                conn.execute_batch(SEGMENT_REVISION_INDEXES)?;
-            }
-            // The revision token every optimistic write compares against.
-            ensure_ladder_columns(conn, 8)?;
-        }
+        // Version 6: the voice model. Version 7: versioned translation
+        // prompts. Version 8: segment revisions, the operation log and
+        // segments.edit_revision. All declared in SCHEMA_SQL; no-ops.
+        6 | 7 | 8 => {}
 
         // Version 9: durable dispatch recovery and explicit provenance for
         // terminal operations that predate the ledger.
         9 => install_dispatch_ledger(conn)?,
+
+        // Version 10: exact target-presence state for current rows, revision
+        // history and durable drafts. Operation JSON remains version-owned.
+        10 => install_target_presence(conn, converged)?,
 
         _ => {
             return Err(MigrationError::MigrationFailed(
@@ -2333,316 +2914,9 @@ fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
     Ok(count > 0)
 }
 
-/// Tables introduced in version 3. Written with IF NOT EXISTS so a database
-/// created from the current schema and one created before it converge.
-/// Schema v4: the voice model.
-///
-/// Deliberately separate from `character_cards` above, which stays exactly as
-/// it is. A card is an imported payload; a character here is an identity with
-/// ordered narrative phases that TM matching scopes against.
-///
-/// Like `CHARACTER_CARD_TABLES`, this lives here rather than in `SCHEMA_SQL`:
-/// startup replays `SCHEMA_SQL` against existing databases before migrations
-/// run, so anything referencing a column a migration has yet to add would fail
-/// outright there.
-const VOICE_MODEL_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS characters (
-    id TEXT PRIMARY KEY,
-    key TEXT NOT NULL UNIQUE,          -- portable slug, e.g. "tokimeki-4/miyako"
-    name TEXT NOT NULL,
-    series TEXT,
-    description TEXT,
-    is_placeholder INTEGER NOT NULL DEFAULT 0,   -- "???", "Voice", "Crowd"
-    default_phase_id TEXT,             -- no FK: avoids a circular FK with character_phases
-    notes TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_char_name ON characters(name);
-CREATE INDEX IF NOT EXISTS idx_char_series ON characters(series);
-
-CREATE TABLE IF NOT EXISTS character_phases (
-    id TEXT PRIMARY KEY,
-    character_id TEXT NOT NULL,
-    key TEXT NOT NULL,                 -- unique per character, e.g. "p3-yandere"
-    phase_index INTEGER NOT NULL,      -- narrative order, 0-based
-    name TEXT NOT NULL,
-    description TEXT,
-    card_format TEXT,                  -- 'sillytavern_v2' | 'sillytavern_v3' | 'housecat'
-    card_json TEXT,                    -- raw imported card, verbatim, never rewritten
-    voice_spec TEXT,                   -- JSON distilled spec used for prompting
-    example_segment_ids TEXT NOT NULL DEFAULT '[]',
-    legacy_file_id TEXT,               -- short id from .housecat/characters, for remapping
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (character_id, key),
-    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_cp_character ON character_phases(character_id, phase_index);
-CREATE INDEX IF NOT EXISTS idx_cp_legacy ON character_phases(legacy_file_id);
-
-CREATE TABLE IF NOT EXISTS character_aliases (
-    id TEXT PRIMARY KEY,
-    character_id TEXT NOT NULL,
-    project_id TEXT,                   -- NULL = applies in every project
-    alias TEXT NOT NULL,               -- raw as authored
-    alias_normalized TEXT NOT NULL,    -- NFC + lowercase + whitespace-collapsed
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-);
-
--- One tag resolves to at most one character. Structural, not checked in code.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_ca_unique
-    ON character_aliases(IFNULL(project_id, ''), alias_normalized);
-CREATE INDEX IF NOT EXISTS idx_ca_character ON character_aliases(character_id);
-
-CREATE TABLE IF NOT EXISTS project_characters (
-    project_id TEXT NOT NULL,
-    character_id TEXT NOT NULL,
-    default_phase_id TEXT,
-    PRIMARY KEY (project_id, character_id),
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
-    FOREIGN KEY (default_phase_id) REFERENCES character_phases(id) ON DELETE SET NULL
-);
-
--- The ONLY authoritative record of where a narrative phase begins. Written
--- exclusively by services::voice::mark_phase_boundary; never inferred, never
--- derived from segment text. A boundary applies from from_idx onward until the
--- next boundary for the same character in the same file.
-CREATE TABLE IF NOT EXISTS character_phase_boundaries (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    file_id TEXT NOT NULL,
-    character_id TEXT NOT NULL,
-    phase_id TEXT NOT NULL,
-    from_idx INTEGER NOT NULL,         -- segment ordinal within file
-    from_segment_id TEXT,              -- anchor at authoring time; may dangle after reimport
-    note TEXT,                         -- why; the audit trail
-    decided_by TEXT NOT NULL DEFAULT 'human' CHECK (decided_by IN ('human','agent')),
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (file_id, character_id, from_idx),
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
-    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
-    FOREIGN KEY (phase_id) REFERENCES character_phases(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, character_id, from_idx);
-CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
-"#;
-
-/// Schema v7: versioned translation prompts.
-///
-/// Self-contained, so unlike the voice model it needs no ALTERs and no
-/// second-pass indexes. Defined here and in SCHEMA_SQL, per this module's
-/// existing idiom.
-const TRANSLATION_PROMPT_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS translation_prompts (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    version INTEGER NOT NULL DEFAULT 1,
-    model_target TEXT, -- optional: target model/provider (e.g., "gpt-4", "ollama:llama3")
-    system_prompt TEXT NOT NULL,
-    user_template TEXT NOT NULL, -- placeholders: {source}, {target}, {character}, {context_before}, {context_after}
-    character_card_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of character card UUIDs
-    parent_id TEXT, -- links to previous version
-    is_deleted INTEGER NOT NULL DEFAULT 0, -- soft delete flag
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (parent_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_tp_name ON translation_prompts(name);
-CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_target);
-CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
-CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
-CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
-"#;
-
-/// Schema v8: segment revision history and the operation log.
-///
-/// Behind every revision-checked edit: `segments.edit_revision` is the token a
-/// caller must present, `operations` records what was asked and answered so a
-/// retry can be recognised rather than reapplied, and `edit_drafts` keeps a
-/// client's unsaved text across a failure.
-/// Indexes over `segment_revisions`, applied only once the table is known to be
-/// this schema's rather than a same-named table from an abandoned lineage.
-const SEGMENT_REVISION_INDEXES: &str = r#"
-CREATE INDEX IF NOT EXISTS idx_sr_segment ON segment_revisions(segment_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_sr_segment_version_unique
-    ON segment_revisions(segment_id, version);
-CREATE INDEX IF NOT EXISTS idx_sr_character_card ON segment_revisions(character_card_id);
-CREATE INDEX IF NOT EXISTS idx_sr_prompt ON segment_revisions(prompt_id);
-CREATE INDEX IF NOT EXISTS idx_sr_source_type ON segment_revisions(source_type);
-CREATE INDEX IF NOT EXISTS idx_sr_operation ON segment_revisions(operation_id);
-"#;
-
-const OPERATION_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS segment_revisions (
-    id TEXT PRIMARY KEY,
-    segment_id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    target_text TEXT NOT NULL,
-    source_type TEXT NOT NULL CHECK (source_type IN ('human', 'mt', 'refinement', 'import')),
-    character_card_id TEXT,
-    prompt_id TEXT,
-    notes TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    created_by TEXT,
-    operation_id TEXT,
-    edit_revision INTEGER,
-    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
-    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL,
-    FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
-);
-
-
--- The durable audit trail behind every revision-checked edit: what was asked
--- for, what it changed, and what the caller was told.
-CREATE TABLE IF NOT EXISTS operations (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    actor_id TEXT NOT NULL,
-    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
-    request_sha256 TEXT NOT NULL,
-    request_json TEXT NOT NULL,
-    outcome_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    committed_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS operation_changes (
-    operation_id TEXT NOT NULL,
-    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-    entity_kind TEXT NOT NULL,
-    entity_id TEXT NOT NULL,
-    before_revision INTEGER CHECK (before_revision IS NULL OR before_revision >= 0),
-    after_revision INTEGER CHECK (after_revision IS NULL OR after_revision >= 0),
-    before_json TEXT,
-    after_json TEXT,
-    PRIMARY KEY (operation_id, ordinal),
-    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_operation_changes_entity
-    ON operation_changes(entity_kind, entity_id);
-
-CREATE TABLE IF NOT EXISTS edit_drafts (
-    client_id TEXT NOT NULL,
-    project_id TEXT NOT NULL,
-    segment_id TEXT NOT NULL,
-    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
-    generation INTEGER NOT NULL CHECK (generation >= 0),
-    latest_target TEXT NOT NULL,
-    pending_operation_id TEXT,
-    pending_generation INTEGER CHECK (
-        pending_generation IS NULL OR pending_generation >= 0
-    ),
-    pending_request_json TEXT,
-    state TEXT NOT NULL CHECK (
-        state IN ('dirty', 'pending', 'failed', 'conflict')
-    ),
-    error_code TEXT,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (client_id, segment_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_edit_drafts_project ON edit_drafts(project_id);
-"#;
-
-const CHARACTER_CARD_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS character_cards (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    data TEXT NOT NULL,
-    avatar_path TEXT,
-    revision INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
-
-CREATE TABLE IF NOT EXISTS project_character_cards (
-    project_id TEXT NOT NULL,
-    character_card_id TEXT NOT NULL,
-    PRIMARY KEY (project_id, character_card_id),
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS character_card_revisions (
-    card_id TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    data TEXT NOT NULL,
-    note TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    PRIMARY KEY (card_id, revision),
-    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS speaker_card_links (
-    project_id TEXT NOT NULL,
-    speaker TEXT NOT NULL,
-    card_id TEXT NOT NULL,
-    PRIMARY KEY (project_id, speaker),
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS rework_requests (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    segment_id TEXT NOT NULL,
-    card_id TEXT NOT NULL,
-    card_revision INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'done', 'dismissed')),
-    assignee TEXT NOT NULL DEFAULT 'unassigned' CHECK (assignee IN ('unassigned', 'human', 'ai')),
-    note TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    resolved_at TEXT,
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
-    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_rework_project ON rework_requests(project_id, status);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_rework_open
-    ON rework_requests(segment_id, card_id) WHERE status IN ('pending', 'in_progress');
-"#;
-
-/// Migration definition for future use
-#[derive(Debug)]
-pub struct Migration {
-    pub version: i32,
-    pub description: &'static str,
-    pub sql: &'static str,
-}
-
-/// List of all migrations
-pub const MIGRATIONS: &[Migration] = &[
-    Migration {
-        version: 1,
-        description: "Initial schema",
-        sql: "", // Handled by schema.rs
-    },
-    Migration {
-        version: 2,
-        description: "Add staged column for commit flow",
-        sql: "ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;",
-    },
-    Migration {
-        version: 3,
-        description: "Character cards, revisions, speaker links and rework queue",
-        sql: CHARACTER_CARD_TABLES,
-    },
-];
+#[cfg(test)]
+#[path = "migrations_convergence_tests.rs"]
+mod convergence_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2662,6 +2936,22 @@ mod tests {
         }
         assert_eq!(get_version(&conn).unwrap(), 8);
         assert_eq!(row_count(&conn, "operation_dispatch_meta").unwrap(), 0);
+        conn
+    }
+
+    fn schema9_connection() -> Connection {
+        let conn = schema8_connection();
+        run_migration(&conn, 9).unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(
+            conn.query_row(
+                "SELECT singleton,installed_schema FROM operation_dispatch_meta",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (1, 9)
+        );
         conn
     }
 
@@ -2692,6 +2982,22 @@ mod tests {
             (operation_id, kind, request_json),
         )
         .unwrap();
+    }
+
+    fn target_presence_predecessor() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (9);
+             CREATE TABLE segments(id TEXT PRIMARY KEY, target TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft');
+             CREATE TABLE segment_revisions(id TEXT PRIMARY KEY, target_text TEXT NOT NULL);
+             CREATE TABLE edit_drafts(client_id TEXT PRIMARY KEY, latest_target TEXT NOT NULL);
+             INSERT INTO segments VALUES ('empty-translated','','translated'),('text-draft','translated text','draft');
+             INSERT INTO segment_revisions VALUES ('empty-revision',''),('text-revision','historical text');
+             INSERT INTO edit_drafts VALUES ('empty-draft',''),('text-draft','unsaved text');",
+        )
+        .unwrap();
+        conn
     }
 
     #[test]
@@ -2728,30 +3034,330 @@ mod tests {
             &conn,
             "table",
             "operation_dispatches",
-            OPERATION_DISPATCHES_TABLE
+            declared_sql("table", "operation_dispatches").unwrap()
         )
         .unwrap());
         assert!(exact_schema_object_definition(
             &conn,
             "index",
             "idx_operation_dispatches_recovery",
-            OPERATION_DISPATCH_RECOVERY_INDEX
+            declared_sql("index", "idx_operation_dispatches_recovery").unwrap()
         )
         .unwrap());
         assert!(exact_schema_object_definition(
             &conn,
             "table",
             "operation_dispatch_legacy",
-            OPERATION_DISPATCH_LEGACY_TABLE
+            declared_sql("table", "operation_dispatch_legacy").unwrap()
         )
         .unwrap());
         assert!(exact_schema_object_definition(
             &conn,
             "table",
             "operation_dispatch_meta",
-            OPERATION_DISPATCH_META_TABLE
+            declared_sql("table", "operation_dispatch_meta").unwrap()
         )
         .unwrap());
+        validate_target_presence_objects(&conn).unwrap();
+    }
+
+    #[test]
+    fn migration_10_backfills_text_only_presence_independent_of_status_and_guards_writes() {
+        let conn = target_presence_predecessor();
+        run_migration(&conn, 10).unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 10);
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segments WHERE id='empty-translated'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segment_revisions WHERE id='text-revision'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT latest_target_present FROM edit_drafts WHERE client_id='empty-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        validate_target_presence_objects(&conn).unwrap();
+
+        assert!(conn
+            .execute(
+                "INSERT INTO segments(id,target) VALUES ('legacy-writer','nonempty')",
+                []
+            )
+            .is_err());
+        assert!(conn
+            .execute("UPDATE segments SET target='' WHERE id='text-draft'", [])
+            .is_ok());
+        assert!(conn
+            .execute(
+                "UPDATE segments SET target='nonempty' WHERE id='empty-translated'",
+                []
+            )
+            .is_err());
+        assert!(conn.execute("INSERT INTO segment_revisions(id,target_text,target_present) VALUES ('blob',CAST(X'' AS BLOB),1)", []).is_err());
+        assert!(conn.execute("INSERT INTO edit_drafts(client_id,latest_target,latest_target_present) VALUES ('intentional-empty','',1)", []).is_ok());
+    }
+
+    #[test]
+    fn migration_10_rolls_back_all_columns_and_version_for_an_incompatible_named_trigger() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "CREATE TABLE operations(id TEXT PRIMARY KEY,request_json TEXT,outcome_json TEXT);
+             CREATE TABLE operation_changes(operation_id TEXT,before_json TEXT,after_json TEXT);
+             CREATE TABLE operation_dispatches(operation_id TEXT PRIMARY KEY,request_json TEXT);
+             INSERT INTO operations VALUES ('op','request-v1-bytes','outcome-v1-bytes');
+             INSERT INTO operation_changes VALUES ('op','before-v1-bytes','after-v1-bytes');
+             INSERT INTO operation_dispatches VALUES ('op','dispatch-v1-bytes');
+             CREATE TRIGGER validate_edit_drafts_target_presence_update
+             BEFORE UPDATE ON edit_drafts BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err();
+        assert!(error.to_string().contains("incompatible schema"));
+        tx.rollback().unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        for (table, _, presence_column) in TARGET_PRESENCE_COLUMNS {
+            assert!(!column_exists(&conn, table, presence_column).unwrap());
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT target FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "translated text"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT o.request_json,o.outcome_json,c.before_json,c.after_json,d.request_json
+                 FROM operations o JOIN operation_changes c ON c.operation_id=o.id
+                 JOIN operation_dispatches d ON d.operation_id=o.id",
+                [],
+                |row| Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                )),
+            )
+            .unwrap(),
+            (
+                "request-v1-bytes".to_owned(),
+                "outcome-v1-bytes".to_owned(),
+                "before-v1-bytes".to_owned(),
+                "after-v1-bytes".to_owned(),
+                "dispatch-v1-bytes".to_owned(),
+            )
+        );
+    }
+
+    #[test]
+    fn current_schema_10_missing_presence_trigger_fails_closed() {
+        // A trigger that is merely missing is regained by convergence (see
+        // convergence_tests); one that exists with the wrong shape is still
+        // refused, and that is what fails closed here.
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        migrate(&mut conn).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER validate_segments_target_presence_update;
+             CREATE TRIGGER validate_segments_target_presence_update
+             BEFORE UPDATE ON segments BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        let error = migrate(&mut conn).unwrap_err();
+        assert!(error.to_string().contains("missing or has an incompatible"));
+        assert_eq!(get_version(&conn).unwrap(), 10);
+    }
+
+    #[test]
+    fn migration_10_rejects_non_text_legacy_rows_and_rolls_back_every_column() {
+        for corrupt in [
+            "UPDATE segments SET target=CAST(X'' AS BLOB) WHERE id='empty-translated'",
+            "UPDATE segment_revisions SET target_text=CAST(X'61' AS BLOB) WHERE id='text-revision'",
+            "UPDATE edit_drafts SET latest_target=CAST(X'' AS BLOB) WHERE client_id='empty-draft'",
+        ] {
+            let mut conn = target_presence_predecessor();
+            conn.execute(corrupt, []).unwrap();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            let error = run_migration(&tx, 10).unwrap_err().to_string();
+            assert!(error.contains("invalid target presence data"), "{error}");
+            tx.rollback().unwrap();
+
+            assert_eq!(get_version(&conn).unwrap(), 9);
+            for (table, _, presence_column) in TARGET_PRESENCE_COLUMNS {
+                assert!(!column_exists(&conn, table, presence_column).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn migration_10_rejects_an_incompatible_preexisting_column_before_mutation() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err().to_string();
+        assert!(error.contains("incompatible schema"), "{error}");
+        tx.rollback().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert!(!column_exists(&conn, "segment_revisions", "target_present").unwrap());
+        assert!(!column_exists(&conn, "edit_drafts", "latest_target_present").unwrap());
+    }
+
+    #[test]
+    fn migration_10_rejects_a_presence_column_with_extra_constraints() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0
+             CHECK (target_present IN (0, 1)) CHECK (target_present = 0);",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err().to_string();
+        assert!(error.contains("incompatible schema"), "{error}");
+        tx.rollback().unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert!(!column_exists(&conn, "segment_revisions", "target_present").unwrap());
+        assert!(!column_exists(&conn, "edit_drafts", "latest_target_present").unwrap());
+    }
+
+    #[test]
+    fn migration_10_preserves_exact_preexisting_presence_and_backfills_only_new_columns() {
+        let conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0
+             CHECK (target_present IN (0, 1));
+             UPDATE segments SET target_present=1 WHERE id IN ('empty-translated','text-draft');",
+        )
+        .unwrap();
+
+        run_migration(&conn, 10).unwrap();
+
+        assert_eq!(
+            conn.query_row(
+                "SELECT target || ':' || target_present FROM segments
+                 WHERE id='empty-translated'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            ":1"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target || ':' || target_present FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "translated text:1"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segment_revisions WHERE id='text-revision'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT latest_target_present FROM edit_drafts WHERE client_id='empty-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        validate_target_presence_objects(&conn).unwrap();
+    }
+
+    #[test]
+    fn schema_10_keeps_schema_9_terminal_dispatch_admission_active() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        migrate(&mut conn).unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 10);
+
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let operation_id = "77777777-7777-4777-8777-777777777777";
+        insert_dispatch_project(&conn, project_id);
+        let request_json = format!(
+            r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{project_id}"}}"#
+        );
+        let request_sha256 = hex::encode(Sha256::digest(request_json.as_bytes()));
+        conn.execute(
+            "INSERT INTO operations(
+                id,kind,actor_id,request_schema,request_sha256,request_json,
+                outcome_json,created_at,committed_at
+             ) VALUES (?1,'edit_segment_batch','desktop:local',1,?2,?3,
+                       '{\"rejected\":{\"code\":\"fixture\",\"message\":\"preserved\"}}',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z')",
+            (operation_id, &request_sha256, &request_json),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO operation_dispatches(
+                operation_id,project_id,kind,actor_id,request_schema,
+                request_sha256,request_json,state,created_at,completed_at,acknowledged_at
+             ) VALUES (?1,?2,'edit_segment_batch','desktop:local',1,
+                       ?3,?4,'completed',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z','2026-09-08T00:00:02Z')",
+            (operation_id, project_id, request_sha256, request_json),
+        )
+        .unwrap();
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
+
+        conn.execute("DELETE FROM operations WHERE id=?", [operation_id])
+            .unwrap();
+        let error = requires_compatibility_mutation(&conn)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("terminal operation"), "{error}");
+        assert_eq!(get_version(&conn).unwrap(), 10);
     }
 
     #[test]
@@ -2770,7 +3376,7 @@ mod tests {
         )
         .unwrap();
 
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
 
         let operation: (String, String, String, String) = conn
             .query_row(
@@ -2826,7 +3432,7 @@ mod tests {
         let mut conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         insert_terminal_operation(
             &conn,
             "22222222-2222-4222-8222-222222222222",
@@ -2845,8 +3451,7 @@ mod tests {
 
     #[test]
     fn schema9_missing_meta_table_is_ambiguous_even_when_ledger_tables_are_empty() {
-        let mut conn = schema8_connection();
-        migrate(&mut conn).unwrap();
+        let conn = schema9_connection();
         conn.execute("DROP TABLE operation_dispatch_meta", [])
             .unwrap();
 
@@ -2871,7 +3476,7 @@ mod tests {
                 run_migration(&conn, version).unwrap();
             }
             insert_dispatch_project(&conn, project_id);
-            migrate(&mut conn).unwrap();
+            run_migration(&conn, 9).unwrap();
             insert_terminal_operation(
                 &conn,
                 "missing-marker-operation",
@@ -2903,10 +3508,10 @@ mod tests {
 
     #[test]
     fn schema9_unmarked_known_batch_terminal_is_corruption() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         insert_terminal_operation(
             &conn,
             "33333333-3333-4333-8333-333333333333",
@@ -2924,10 +3529,61 @@ mod tests {
         assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
     }
 
+    /// Contract M1: a known batch operation whose dispatch row cascaded away
+    /// with its project stays admissible when an operation_project_provenance
+    /// decision names it; without the decision it is still refused.
+    #[test]
+    fn a_dispatchless_batch_operation_opens_only_with_a_provenance_decision() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("provenance-open.db");
+        let operation_id = "44444444-4444-4444-8444-444444444444";
+        {
+            let db = Database::new(path.clone()).unwrap();
+            let conn = db.get().unwrap();
+            let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            insert_dispatch_project(&conn, project_id);
+            insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
+            // The dispatch row is gone (as after a project deletion); no
+            // legacy marker, no decision.
+        }
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("an unprovenanced batch operation was admitted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("neither a dispatch row nor pre-v9 provenance"),
+            "{error}"
+        );
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute(
+                "INSERT INTO operation_project_provenance (
+                    decision_id, operation_id, decision_sequence, supersedes_decision_id,
+                    classification, kind, request_schema, actor_id, request_sha256,
+                    document_context, evidence_origin, evidence_references, decided_by, decided_at
+                 ) VALUES (?1, ?2, 0, NULL, ?3, 'edit_segment_batch', 1, 'desktop:local', ?4,
+                           '{\"kind\":\"legacy_unbound\",\"references\":[]}', 'service', '[]',
+                           'service:delete_project', '2026-09-09T00:00:00Z')",
+                (
+                    Uuid::new_v4().to_string(),
+                    operation_id,
+                    r#"{"kind":"project_deleted","project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                    "a".repeat(64),
+                ),
+            )
+            .unwrap();
+        }
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(row_count(&conn, "operations").unwrap(), 1);
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
+    }
+
     #[test]
     fn schema9_recreates_only_missing_additive_ledger_objects() {
-        let mut conn = schema8_connection();
-        migrate(&mut conn).unwrap();
+        let mut conn = schema9_connection();
         conn.execute_batch(
             "DROP INDEX idx_operation_dispatches_recovery;
              DROP TABLE operation_dispatches;
@@ -2947,11 +3603,11 @@ mod tests {
 
     #[test]
     fn schema9_refuses_to_invent_a_missing_legacy_table_beside_operations() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
         insert_terminal_operation(&conn, "legacy-op", "future_operation", project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         conn.execute("DROP TABLE operation_dispatch_legacy", [])
             .unwrap();
 
@@ -2963,10 +3619,10 @@ mod tests {
 
     #[test]
     fn schema9_dispatch_constraints_and_project_delete_policy_are_enforced() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
 
         let insert = |state: &str, completed_at: Option<&str>, acknowledged_at: Option<&str>| {
             conn.execute(
@@ -2993,11 +3649,11 @@ mod tests {
 
     #[test]
     fn schema9_accepts_a_valid_completed_acknowledgement() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let operation_id = "77777777-7777-4777-8777-777777777777";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         let request_json = format!(
             r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{project_id}"}}"#
         );
@@ -3069,9 +3725,7 @@ mod tests {
             ),
         ];
         for (label, request_json, dispatch_project, forced_hash) in cases {
-            let db = Database::in_memory().unwrap();
-            let mut conn = db.get().unwrap();
-            migrate(&mut conn).unwrap();
+            let conn = schema9_connection();
             insert_dispatch_project(&conn, project_id);
             insert_dispatch_project(&conn, other_project_id);
             let request_hash = forced_hash
@@ -3100,9 +3754,7 @@ mod tests {
 
     #[test]
     fn schema9_does_not_structurally_decode_unknown_future_dispatch_requests() {
-        let db = Database::in_memory().unwrap();
-        let mut conn = db.get().unwrap();
-        migrate(&mut conn).unwrap();
+        let conn = schema9_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
         conn.execute(
@@ -3195,7 +3847,7 @@ mod tests {
     }
 
     #[test]
-    fn migration9_file_backup_contains_original_operation_and_history() {
+    fn full_8_to_10_file_backup_contains_original_operation_and_history() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("schema8-operation.db");
         let mut conn = Connection::open(&path).unwrap();
@@ -3217,7 +3869,7 @@ mod tests {
         .unwrap();
 
         migrate_with_backup(&mut conn, &path).unwrap();
-        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
         assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 1);
         drop(conn);
 
@@ -3277,7 +3929,7 @@ mod tests {
             for version in 2..=8 {
                 run_migration(&conn, version).unwrap();
             }
-            migrate(&mut conn).unwrap();
+            run_migration(&conn, 9).unwrap();
             conn.execute("DROP INDEX idx_operation_dispatches_recovery", [])
                 .unwrap();
         }
@@ -3320,9 +3972,7 @@ mod tests {
     #[test]
     fn schema9_rejects_wrong_index_table_checks_foreign_key_and_meta_rows() {
         fn valid_schema9() -> Connection {
-            let mut conn = schema8_connection();
-            migrate(&mut conn).unwrap();
-            conn
+            schema9_connection()
         }
 
         let wrong_index = valid_schema9();
@@ -3411,14 +4061,22 @@ mod tests {
 
     #[test]
     fn malformed_historical_schema_rolls_back_without_advancing_version() {
+        // A missing table is recreated by convergence now, so the malformed
+        // shape is a segments table that exists without its required columns:
+        // the ones convergence can add it adds, the index over file_id then
+        // fails, and everything rolls back.
         let db = Database::in_memory().unwrap();
         let mut conn = db.get().unwrap();
-        conn.execute_batch("DROP TABLE segments; DELETE FROM schema_version WHERE version >= 2;")
-            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE segments;
+             CREATE TABLE segments (id TEXT PRIMARY KEY);
+             DELETE FROM schema_version WHERE version >= 2;",
+        )
+        .unwrap();
         let error = migrate(&mut conn).unwrap_err();
         assert!(matches!(error, MigrationError::Sqlite(_)));
         assert_eq!(get_version(&conn).unwrap(), 1);
-        assert!(!table_exists(&conn, "segments").unwrap());
+        assert!(!column_exists(&conn, "segments", "staged").unwrap());
     }
 
     #[test]
@@ -4163,8 +4821,22 @@ mod tests {
         .unwrap();
     }
 
+    /// The columns the numbered ladder used to add to pre-existing tables
+    /// (v6 speaker/phase and voice keys, v8 edit_revision); convergence now
+    /// derives them from SCHEMA_SQL, and this keeps asserting they arrive.
+    const HISTORICAL_LADDER_COLUMNS: &[(&str, &str)] = &[
+        ("segments", "speaker_raw"),
+        ("segments", "speaker_id"),
+        ("segments", "speaker_source"),
+        ("segments", "phase_id"),
+        ("segments", "phase_source"),
+        ("translation_units", "voice_character_key"),
+        ("translation_units", "voice_phase_key"),
+        ("segments", "edit_revision"),
+    ];
+
     fn assert_ladder_columns_present(conn: &Connection) {
-        for (_, table, column, _) in LADDER_COLUMNS {
+        for (table, column) in HISTORICAL_LADDER_COLUMNS {
             assert!(
                 column_exists(conn, table, column).unwrap(),
                 "{table}.{column} missing after opening the database"
@@ -5366,5 +6038,331 @@ mod tests {
             .unwrap()
             .contains("DEFAULT '{ }'"));
         assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+    }
+
+    // ====================================================================
+    // L04-06 item 1: adopting `settings.tm_ids` into `project_tm_links`
+    // ====================================================================
+
+    /// A project as it exists in the wild before this slice: memories named
+    /// only in the settings blob, no link rows at all.
+    fn seed_unadopted_project(conn: &Connection, tm_ids: &[Uuid]) -> Uuid {
+        let project = Uuid::new_v4();
+        for tm in tm_ids {
+            conn.execute(
+                "INSERT INTO translation_memories (id, name, tm_type, source_lang, target_lang)
+                 VALUES (?1, ?2, 'project', 'ja-JP', 'en-US')",
+                rusqlite::params![tm.to_string(), format!("TM {tm}")],
+            )
+            .unwrap();
+        }
+        let settings = serde_json::json!({
+            "tm_ids": tm_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+            "glossary_ids": [],
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO projects (id, name, source_lang, target_lang, path, settings, stats,
+                                   created_at, modified_at)
+             VALUES (?1, 'Legacy', 'ja-JP', 'en-US', '.', ?2, '{}',
+                     '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z')",
+            rusqlite::params![project.to_string(), settings],
+        )
+        .unwrap();
+        project
+    }
+
+    fn link_rows(conn: &Connection, project: &Uuid) -> Vec<(String, i64, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT tm_id, priority, read_only FROM project_tm_links
+                 WHERE project_id = ? ORDER BY priority, tm_id",
+            )
+            .unwrap();
+        stmt.query_map([project.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn adoption_writes_settings_tm_ids_as_links_in_array_order() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[first, second]);
+
+        assert!(link_rows(&conn, &project).is_empty(), "before");
+        assert!(requires_tm_link_adoption(&conn).unwrap());
+
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(
+            link_rows(&conn, &project),
+            vec![(first.to_string(), 0, 0), (second.to_string(), 1, 0)],
+            "after"
+        );
+    }
+
+    #[test]
+    fn adoption_runs_once_and_a_second_open_changes_nothing() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let tm = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[tm]);
+
+        migrate(&mut conn).unwrap();
+        let after_first = link_rows(&conn, &project);
+        assert!(!requires_tm_link_adoption(&conn).unwrap());
+
+        // A translator then unlinks it deliberately and clears the mirror.
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
+        assert_eq!(link_rows(&conn, &project), after_first);
+
+        migrate(&mut conn).unwrap();
+        assert_eq!(link_rows(&conn, &project), after_first);
+    }
+
+    /// The one rule that protects a deliberate unlink: a project that already
+    /// has links is left exactly as it is, even when its settings blob names
+    /// a memory the links do not.
+    #[test]
+    fn adoption_does_not_disturb_a_project_that_already_has_links() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let kept = Uuid::new_v4();
+        let dropped = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[kept, dropped]);
+        conn.execute(
+            "INSERT INTO project_tm_links (project_id, tm_id, priority, read_only)
+             VALUES (?1, ?2, 4, 1)",
+            rusqlite::params![project.to_string(), kept.to_string()],
+        )
+        .unwrap();
+
+        assert!(!requires_tm_link_adoption(&conn).unwrap());
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
+        assert_eq!(
+            link_rows(&conn, &project),
+            vec![(kept.to_string(), 4, 1)],
+            "the read-only flag and the deliberate omission both survive"
+        );
+    }
+
+    #[test]
+    fn adoption_skips_a_memory_the_database_does_not_have() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let real = Uuid::new_v4();
+        let project = seed_unadopted_project(&conn, &[real]);
+        let ghost = Uuid::new_v4();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                project.to_string(),
+                serde_json::json!({ "tm_ids": [ghost.to_string(), real.to_string()] }).to_string()
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 1);
+        assert_eq!(link_rows(&conn, &project), vec![(real.to_string(), 0, 0)]);
+    }
+
+    #[test]
+    fn adoption_ignores_a_project_with_no_memories_and_unreadable_settings() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let empty = seed_unadopted_project(&conn, &[]);
+        let broken = seed_unadopted_project(&conn, &[]);
+        conn.execute(
+            "UPDATE projects SET settings = 'not json' WHERE id = ?1",
+            [broken.to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_tm_links(&conn).unwrap(), 0);
+        assert!(link_rows(&conn, &empty).is_empty());
+        assert!(link_rows(&conn, &broken).is_empty());
+    }
+
+    // ====================================================================
+    // L05-04 item 1: adopting `settings.glossary_ids` into
+    // `project_glossary_links`
+    // ====================================================================
+
+    /// A project as it exists in the wild before L05-04: glossaries named only
+    /// in the settings blob, no link rows at all.
+    fn seed_unadopted_glossary_project(conn: &Connection, glossary_ids: &[Uuid]) -> Uuid {
+        let project = Uuid::new_v4();
+        for glossary in glossary_ids {
+            conn.execute(
+                "INSERT INTO glossaries (id, name, source_lang, target_lang)
+                 VALUES (?1, ?2, 'ja-JP', 'en-US')",
+                rusqlite::params![glossary.to_string(), format!("Glossary {glossary}")],
+            )
+            .unwrap();
+        }
+        let settings = serde_json::json!({
+            "tm_ids": [],
+            "glossary_ids": glossary_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO projects (id, name, source_lang, target_lang, path, settings, stats,
+                                   created_at, modified_at)
+             VALUES (?1, 'Legacy', 'ja-JP', 'en-US', '.', ?2, '{}',
+                     '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z')",
+            rusqlite::params![project.to_string(), settings],
+        )
+        .unwrap();
+        project
+    }
+
+    fn glossary_link_rows(conn: &Connection, project: &Uuid) -> Vec<(String, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT glossary_id, priority FROM project_glossary_links
+                 WHERE project_id = ? ORDER BY priority, glossary_id",
+            )
+            .unwrap();
+        stmt.query_map([project.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn glossary_adoption_writes_settings_glossary_ids_as_links_in_array_order() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[first, second]);
+
+        assert!(glossary_link_rows(&conn, &project).is_empty(), "before");
+        assert!(requires_glossary_link_adoption(&conn).unwrap());
+
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(first.to_string(), 0), (second.to_string(), 1)],
+            "after"
+        );
+    }
+
+    #[test]
+    fn glossary_adoption_runs_once_and_a_second_open_changes_nothing() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let glossary = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[glossary]);
+
+        migrate(&mut conn).unwrap();
+        let after_first = glossary_link_rows(&conn, &project);
+        assert!(!requires_glossary_link_adoption(&conn).unwrap());
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 0);
+        assert_eq!(glossary_link_rows(&conn, &project), after_first);
+
+        migrate(&mut conn).unwrap();
+        assert_eq!(glossary_link_rows(&conn, &project), after_first);
+    }
+
+    /// The one rule that protects a deliberate unlink: a project that already
+    /// has links is left exactly as it is, even when its settings blob names a
+    /// glossary the links do not.
+    #[test]
+    fn glossary_adoption_does_not_disturb_a_project_that_already_has_links() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let kept = Uuid::new_v4();
+        let dropped = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[kept, dropped]);
+        conn.execute(
+            "INSERT INTO project_glossary_links (project_id, glossary_id, priority)
+             VALUES (?1, ?2, 4)",
+            rusqlite::params![project.to_string(), kept.to_string()],
+        )
+        .unwrap();
+
+        assert!(!requires_glossary_link_adoption(&conn).unwrap());
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 0);
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(kept.to_string(), 4)],
+            "the priority and the deliberate omission both survive"
+        );
+    }
+
+    #[test]
+    fn glossary_adoption_skips_a_glossary_the_database_does_not_have() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let real = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[real]);
+        let ghost = Uuid::new_v4();
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                project.to_string(),
+                serde_json::json!({ "glossary_ids": [ghost.to_string(), real.to_string()] })
+                    .to_string()
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 1);
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(real.to_string(), 0)]
+        );
+    }
+
+    #[test]
+    fn glossary_adoption_ignores_a_project_with_no_glossaries_and_unreadable_settings() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let empty = seed_unadopted_glossary_project(&conn, &[]);
+        let broken = seed_unadopted_glossary_project(&conn, &[]);
+        conn.execute(
+            "UPDATE projects SET settings = 'not json' WHERE id = ?1",
+            [broken.to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 0);
+        assert!(glossary_link_rows(&conn, &empty).is_empty());
+        assert!(glossary_link_rows(&conn, &broken).is_empty());
+    }
+
+    /// A duplicated id in the mirror is adopted once, at its first position.
+    #[test]
+    fn glossary_adoption_deduplicates_the_settings_array() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let glossary = Uuid::new_v4();
+        let project = seed_unadopted_glossary_project(&conn, &[glossary]);
+        conn.execute(
+            "UPDATE projects SET settings = ?2 WHERE id = ?1",
+            rusqlite::params![
+                project.to_string(),
+                serde_json::json!({
+                    "glossary_ids": [glossary.to_string(), glossary.to_string()]
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(adopt_settings_glossary_links(&conn).unwrap(), 1);
+        assert_eq!(
+            glossary_link_rows(&conn, &project),
+            vec![(glossary.to_string(), 0)]
+        );
     }
 }

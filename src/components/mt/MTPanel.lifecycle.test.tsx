@@ -51,6 +51,7 @@ const segmentOne: Segment = {
   segment_number: 0,
   source: 'Hello',
   target: 'first target',
+  target_present: true,
   status: 'draft',
   locked: false,
   staged: false,
@@ -75,6 +76,7 @@ const segmentTwo: Segment = {
   id: 'lifecycle-s2',
   source: 'World',
   target: 'second target',
+  target_present: true,
   metadata: {
     ...segmentOne.metadata,
     properties: { speaker: 'BOB' },

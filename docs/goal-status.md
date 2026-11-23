@@ -8,7 +8,7 @@ Environment: Windows 11, rustc 1.98.1, cargo 1.98.1, node v24.15.0. Cargo
 output went to `D:\build\housecat\target*` because `B:` had 21 GB free. Logs
 are in `D:\build\housecat\logs\` (local, not committed).
 
-Last updated: 2026-11-23.
+Last updated: 2026-11-24.
 
 ## Summary
 
@@ -22,7 +22,9 @@ Last updated: 2026-11-23.
 | 4. Byron integration | Kit import, kit diff and translator-returns export with CLI coverage; both halves of the round trip pass locally. PR #37, not merged (CI, re-pin). |
 | 3. Port to the Slint shell | Slice 1 started: `housecat-slint` opens a project, shows the grid, edits and confirms; real-IME check 17 of 17. PR #39, not merged. Import moved into core: PR #40, not merged. No React deleted. |
 
-Nothing has been merged into `master`.
+The table above is the state on 2026-11-23 before the rule change. What has
+merged into `master` since is listed under "Merged into `master` after the
+rule change" and "`integration/attack-plan` merged into `master`" below.
 
 ## Step 0: gates on `master` (`5158c36`)
 
@@ -301,18 +303,93 @@ runs were queued behind each other on the single runner.
   progress on `desktop/isolated-data-dir`; no automated run of the Tauri app
   happens before it.
 
+## Merged into `master` after the rule change
+
+Jetha's rule change (2026-11-23): this lane merges its own PRs into `master`
+when their local gates pass. Each line is a merge commit on `master`; the head
+branch was deleted afterwards and its tip is recorded here.
+
+| PR | What | Merge | Deleted branch tip |
+|---|---|---|---|
+| #38 | Step 0 housekeeping, MT prompt-injection guard, CI on the self-hosted runner | `7d6e6c1` | `goal/step0-housekeeping` `3779cafd191e721220934b346f4d88b9d2254a8b` |
+| #40 | Import moved into `services::file_io` | `b95062b` | `core/file-services` `9a9b62bde9cd62e72c0ac4062ee725f575b7773f` |
+| #41 | Export moved into `services::file_io` | `5276a86` | `core/export-services` `4a014e735c369704670a9717aecbdee1f439ed38` |
+| #37 | Byron kit import, kit diff, translator-returns export | `2bccb5a` | `byron/kit-integration` `8a70abfe8db63603ee5c32efa60bb590030077cf` |
+| #44 | Reimport no longer deletes the translator's work (stopgap) | `f464bae` | `fix/reimport-keeps-work` `c6a8c0e07c03a36dbbd538b36891238ca214ce37` |
+| #43 | Folder watcher is started and listened to; MT keys persist in the credential store | `4d47bc1` | `fix/watcher-and-mt-keys` `24cd96e3a84da933229fe95d85ca94cfdb36e2e8` |
+| #45 | The 23 voice commands the frontend invokes are registered | `33e3fd5` | `fix/register-voice-commands` `43185d7c5f2440158104770eecd73f8b4a5c0e10` |
+
+## `integration/attack-plan` merged into `master`
+
+Branch `merge/attack-plan-into-master`. `git merge` reported 24 conflicted
+files; they were resolved by hand. The two sides had each rewritten file
+import/export and several parsers, so a textual resolution was not enough.
+What was decided:
+
+- **One file service.** `services::file_io` (from `master`) is the single
+  import, export and reimport for the desktop command, the CLI and the MCP
+  `file_import` tool, and it now carries the integration branch's behaviour:
+  a `.docx` goes to the preserved DOCX service, a file is segmented by the
+  project's rules, PO plural forms are indexed and projected as variants, and
+  the project's language pair is the fallback on export. The MCP `file_export`
+  tool still has its own body (as it did on both sides).
+- **Reimport is reconciliation.** `file_io::reimport_file` calls
+  `services::reconcile::reconcile_file`, and importing a path the project
+  already holds reconciles instead of replacing (the desktop used to delete the
+  earlier import; the CLI and MCP used to add a second file row). The #44
+  stopgap refused a reimport that would drop a worked segment. Reconciliation
+  does not drop one: a unit whose source changed keeps its translation and is
+  flagged, and a removed unit that carried work is retained in the operation
+  ledger. The stopgap's seven tests are kept and pass; the two that asserted a
+  refusal now assert that the work is still there (kept and flagged, or
+  retained with its translation and lock). This is a behaviour change from #44:
+  a removed worked segment leaves the editor and is recoverable from the
+  ledger, where #44 changed nothing at all.
+- **Writers choose on presence.** `master`'s template-preserving writers for
+  Android XML, HTML, JSON, `.properties` and RESX tested `target.is_empty()`.
+  They now use `target_present`, so a translation deliberately cleared to empty
+  is written as empty and an untranslated string keeps the source. The RESX
+  output check was changed to accept a cleared value.
+- **XLIFF** is a three-way merge of two rewrites: the template-preserving
+  export runs when the import template is stored (a 2.0 document leaves as
+  2.0, byte for byte when untouched); otherwise the 1.2 generator runs, with
+  the integration branch's refusal to downgrade a 2.x document and its
+  required source language.
+- **Project archive and Byron kits.** The archive refuses a database with a
+  table it has not classified. The four Byron tables are now classified, and a
+  project that holds an imported kit is refused by name: the archive format
+  does not carry kit bindings or the translator's notes for the author, and
+  archiving without them would lose the notes on restore. Not fixed: carrying
+  those tables in the archive.
+- Generated `Segment.ts` gains `target_present` (the Rust type had it; the
+  export attribute came from `master`).
+
+Gates on the merge branch, Windows, 2026-11-24:
+
+| Command | Commit | Result |
+|---|---|---|
+| `cargo test --workspace --no-fail-fast` | `e4a33c0` | pass: 1530 passed, 0 failed |
+| `npm run typecheck` | `e4a33c0` | pass |
+| `npm run lint` | `e4a33c0` | pass: 0 errors, 1 warning (`CheckpointDialog.tsx`, from the integration branch) |
+| `npm test` | `e4a33c0` | pass: 969 passed, 1 todo, 90 files |
+| `npm run test:release` | `e4a33c0` | pass: 15 |
+| `npm run tauri:build` | the tree of `7afc9cd` before two test-only edits | pass: MSI and NSIS bundles produced |
+
+Not verified: nothing was exercised in the running desktop app after the
+merge. The reconcile path, preserved DOCX import and the variant editor have
+only their automated tests behind them here.
+
 ## Open items
 
-- #38, #37, #39, #40: waiting for CI. #38 may merge into `master` when green
-  (coordinator's OK). #37 also needs re-pinning to Byron `main` once Byron
-  PR #103 lands there.
-- #8 and #12 through the real app with real input (a selftest mode): not
-  started. The Slint app has no import, export or character-card UI yet, so
-  this needs either those slices or a WebDriver run of the Tauri app.
+- #39 (Slint slice 1) and #42 (desktop data isolation): open. Each needs
+  `master` merged in and its gates rerun; #39 also needs its editor, IME and
+  NVDA checks rerun on a rebuilt binary.
+- #8 and #12 through the real app (self-test scenarios H-03, H-04, H-19): not
+  started.
 - #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel
   does not show the new reply flags.
-- NVDA check of the segment grid: needs jethaForge PR #67's `Announcement`
-  pattern (the grid is silent in NVDA without it).
-- `integration/attack-plan` to `master`: deferred by the coordinator.
-- Build output is under `D:\build\housecat` (`target`, `target2`, `target3`,
+- The project archive does not carry Byron kit data (see the merge section).
+- The MCP `file_export` tool is not on `services::file_io` yet.
+- Action registry, dry runs and the MCP kit tools: not started.
+- Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.

@@ -9,11 +9,13 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { useGlossaryHighlight } from '../hooks/useGlossaryHighlight';
 import { useEditorStore } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
-import type { GlossaryEntry } from '../types';
+import type { GlossaryEntry, GlossaryTermHit } from '../types';
 
 interface GlossaryContextValue {
   /** Current matching glossary terms */
   terms: GlossaryEntry[];
+  /** Recognized occurrences, in UTF-16 offsets */
+  hits: GlossaryTermHit[];
   /** Whether terms are being fetched */
   isLoading: boolean;
   /** Any error that occurred */
@@ -22,6 +24,7 @@ interface GlossaryContextValue {
 
 const GlossaryContext = createContext<GlossaryContextValue>({
   terms: [],
+  hits: [],
   isLoading: false,
   error: null,
 });
@@ -37,14 +40,14 @@ export function GlossaryProvider({ children }: GlossaryProviderProps) {
   const { currentSegment } = useEditorStore();
   const { currentProject } = useProjectStore();
   
-  const { terms, isLoading, error } = useGlossaryHighlight(
+  const { terms, hits, isLoading, error } = useGlossaryHighlight(
     currentSegment?.source,
     currentProject?.settings?.glossary_ids,
     { enabled: true }
   );
 
   return (
-    <GlossaryContext.Provider value={{ terms, isLoading, error }}>
+    <GlossaryContext.Provider value={{ terms, hits, isLoading, error }}>
       {children}
     </GlossaryContext.Provider>
   );

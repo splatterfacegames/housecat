@@ -331,7 +331,8 @@ pub fn import_kit(db: &Database, project_id: Uuid, kit_path: &Path) -> Result<Ki
         GlossaryRepository::new(db).create_glossary(&glossary)?;
         let count = crate::services::glossary_io::import_tbx(db, glossary.id, &glossary_file)
             .map_err(|error| ByronKitError::Glossary(error.to_string()))?;
-        project_repo.link_glossary(&project_id, &glossary.id, 0)?;
+        crate::services::project_resources::link_glossary(db, &project_id, &glossary.id, None)
+            .map_err(|error| ByronKitError::Glossary(error.to_string()))?;
         (Some(glossary.id), count)
     } else {
         (None, 0)

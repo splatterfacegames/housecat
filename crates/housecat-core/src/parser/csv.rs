@@ -828,6 +828,9 @@ impl BilingualParser for CsvParser {
             segments.push(ParsedSegment {
                 id,
                 source,
+                // Import lift: an empty cell is absent; the verbatim field and quoting
+                // mask stay round-trip metadata.
+                target_present: !target.is_empty(),
                 target,
                 state: None,
                 notes: Vec::new(),
@@ -1048,6 +1051,7 @@ A2,\"Smith, John\",Hello,\"Bonjour\",\r\n\
                 id: Some("A1".to_string()),
                 source: "こんにちは".to_string(),
                 target: "Hello".to_string(),
+                target_present: true,
                 state: None,
                 notes: Vec::new(),
                 context: None,

@@ -1,5 +1,9 @@
 //! Glossary commands
 
+use housecat_core::db::glossary_repo::ProjectGlossaryLink;
+use housecat_core::db::Database;
+use housecat_core::services::project_resources;
+use housecat_core::services::terminology::{self, SegmentTerminology};
 use tauri::State;
 use uuid::Uuid;
 
@@ -99,19 +103,35 @@ pub async fn delete_glossary_entry(
     repo.delete_entry(&uuid).map_err(|e| e.to_string())
 }
 
+/// Recognize the project's approved terminology in one segment's text.
+///
+/// The desktop shell owns no matcher of its own: this is the same
+/// `services::terminology` call the CLI, the MCP tool and QA make, so the
+/// terms the editor underlines are exactly the terms QA will check.
+pub(crate) fn recognize_terms(
+    db: &Database,
+    project_id: &Uuid,
+    text: &str,
+    target: Option<&str>,
+) -> Result<SegmentTerminology, String> {
+    terminology::recognize_project_text(db, project_id, text, target)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn find_matching_terms(
     state: State<'_, AppState>,
+    project_id: String,
     text: String,
-    glossary_ids: Vec<String>,
-) -> Result<Vec<GlossaryEntry>, String> {
-    let uuids: Result<Vec<Uuid>, _> = glossary_ids.iter()
-        .map(|id| Uuid::parse_str(id))
-        .collect();
-    let uuids = uuids.map_err(|e| e.to_string())?;
-    
-    let repo = GlossaryRepository::new(&state.db);
-    repo.find_matching_entries(&uuids, &text).map_err(|e| e.to_string())
+    target: Option<String>,
+) -> Result<SegmentTerminology, String> {
+    let project_id = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        recognize_terms(&db, &project_id, &text, target.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -149,3 +169,101 @@ pub async fn export_glossary(
     .await
     .map_err(|error| error.to_string())?
 }
+// =========================================================
+// Which glossaries a project has (L05-04)
+// =========================================================
+
+/// List the glossaries linked to a project, in priority order.
+///
+/// `project_glossary_links` is the authority; `ProjectSettings.glossary_ids`
+/// is a mirror the same service rewrites in the same transaction. The CLI
+/// `glossary links` subcommand and the MCP `project_glossary_links` tool call
+/// exactly this.
+#[tauri::command]
+pub async fn list_project_glossary_links(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    list_project_glossary_links_inner(&state.db, &project_id)
+}
+
+/// Link a glossary to a project. Returns the project's links afterwards.
+#[tauri::command]
+pub async fn link_project_glossary(
+    state: State<'_, AppState>,
+    project_id: String,
+    glossary_id: String,
+    priority: Option<i32>,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    link_project_glossary_inner(&state.db, &project_id, &glossary_id, priority)
+}
+
+/// Unlink a glossary from a project. Returns the project's links afterwards.
+#[tauri::command]
+pub async fn unlink_project_glossary(
+    state: State<'_, AppState>,
+    project_id: String,
+    glossary_id: String,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    unlink_project_glossary_inner(&state.db, &project_id, &glossary_id)
+}
+
+/// Change a link's priority, which is the whole of what a glossary link says.
+#[tauri::command]
+pub async fn reprioritise_project_glossary(
+    state: State<'_, AppState>,
+    project_id: String,
+    glossary_id: String,
+    priority: i32,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    reprioritise_project_glossary_inner(&state.db, &project_id, &glossary_id, priority)
+}
+
+// The command bodies, testable without a Tauri `State`. Each is a wire
+// translation and nothing more: the operation itself lives in
+// `services::project_resources`, which the CLI and MCP call identically.
+
+pub(crate) fn list_project_glossary_links_inner(
+    db: &Database,
+    project_id: &str,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    project_resources::list_glossary_links(db, &project).map_err(|e| e.to_string())
+}
+
+pub(crate) fn link_project_glossary_inner(
+    db: &Database,
+    project_id: &str,
+    glossary_id: &str,
+    priority: Option<i32>,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let glossary = Uuid::parse_str(glossary_id).map_err(|e| e.to_string())?;
+    project_resources::link_glossary(db, &project, &glossary, priority).map_err(|e| e.to_string())
+}
+
+pub(crate) fn unlink_project_glossary_inner(
+    db: &Database,
+    project_id: &str,
+    glossary_id: &str,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let glossary = Uuid::parse_str(glossary_id).map_err(|e| e.to_string())?;
+    project_resources::unlink_glossary(db, &project, &glossary).map_err(|e| e.to_string())
+}
+
+pub(crate) fn reprioritise_project_glossary_inner(
+    db: &Database,
+    project_id: &str,
+    glossary_id: &str,
+    priority: i32,
+) -> Result<Vec<ProjectGlossaryLink>, String> {
+    let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+    let glossary = Uuid::parse_str(glossary_id).map_err(|e| e.to_string())?;
+    project_resources::set_glossary_link_priority(db, &project, &glossary, priority)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[path = "glossary/glossary_tests.rs"]
+mod glossary_tests;

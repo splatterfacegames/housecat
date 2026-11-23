@@ -265,6 +265,7 @@ impl AndroidXmlParser {
             id: Some(id),
             source: unit.display,
             target: String::new(),
+            target_present: false,
             state: None,
             notes: Vec::new(),
             context,
@@ -454,7 +455,7 @@ impl BilingualParser for AndroidXmlParser {
         let mut addressed: Vec<&ParsedSegment> = file
             .segments
             .iter()
-            .filter(|s| !s.target.is_empty())
+            .filter(|s| s.target_present)
             .collect();
         addressed.sort_by_key(|s| {
             std::cmp::Reverse(
@@ -648,6 +649,7 @@ mod tests {
         let xml = "<?xml version=\"1.0\"?>\n<resources>\n    <string name=\"a\">Don't</string>\n    <string name=\"b\">Two</string>\n</resources>\n";
         let mut parsed = AndroidXmlParser::new().parse_bytes(xml.as_bytes()).unwrap();
         parsed.segments[0].target = "Ne <b>fais</b> pas".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.xml");
@@ -664,6 +666,7 @@ mod tests {
         let xml = "<?xml version=\"1.0\"?>\n<resources>\n    <string name=\"a\">One</string>\n</resources>\n";
         let mut parsed = AndroidXmlParser::new().parse_bytes(xml.as_bytes()).unwrap();
         parsed.segments[0].target = "L'ami".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.xml");

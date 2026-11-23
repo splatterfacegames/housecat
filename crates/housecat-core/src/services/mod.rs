@@ -4,16 +4,28 @@
 //! user-level operation lives here, so the Tauri commands, the CLI, and the
 //! MCP tools are all thin callers of the same code and cannot drift apart.
 
+pub mod archive;
+pub mod assets;
+pub mod bilingual_import;
 pub mod character;
+pub mod confirm;
+pub mod docx_delivery;
 pub mod edit;
 pub mod file_io;
 pub mod glossary_io;
+pub mod find_replace;
 pub mod git_diff;
 pub mod pretranslate;
+pub mod project_resources;
 pub mod qa;
+pub mod reconcile;
+pub mod segmentation;
+pub mod terminology;
 pub mod tm_match;
 pub mod tm_write;
 pub mod tmx_io;
+pub mod variant;
 pub mod voice;
+pub mod workspace_snapshot;
 pub mod batch_edit;
 pub mod byron_kit;

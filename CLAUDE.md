@@ -22,9 +22,7 @@ npm run tauri:dev    # Launch Tauri development environment
 npm run tauri:build  # Create production bundle
 npm run lint         # ESLint over src and tests/e2e
 npm run lint:fix     # Auto-fix linting issues
-npm run typecheck    # TypeScript validation (no emit, both tsconfigs)
-npm test             # Vitest unit suite
-npm run test:e2e     # Vitest e2e suite (vitest.e2e.config.ts)
+npm run typecheck    # TypeScript validation (no emit)
 
 cargo check --workspace --all-targets   # Rust build (run from repo root)
 cargo test --workspace                  # Rust test suite
@@ -44,37 +42,33 @@ The repo is a **cargo workspace with three members**. All logic lives in
 front ends over it.
 
 ```
-crates/housecat-core     (lib, no tauri dependency) — THE LOGIC
-    ├── models/          Data structures
-    ├── db/              SQLite repository pattern, schema, migrations, backup
-    ├── core/            TM engine, fuzzy, context, QA, segmentation,
-    │                    terminology, diff, text analysis
-    ├── parser/          XLIFF/SDLXLIFF, TMX, TBX, DOCX, XLSX, PO, SRT, VTT,
-    │                    JSON, YAML, CSV, HTML, Markdown, RESX, Android XML,
-    │                    .properties, Lua tables, script, SillyTavern
-    ├── git/             Version control via libgit2 (repo, branch, commit, diff)
-    ├── mt/              DeepL, OpenAI, Ollama, OpenAI-compatible (LM Studio)
-    ├── character/       SillyTavern card ingest
-    ├── services/        Orchestration shared by BOTH front ends
-    ├── secrets.rs       OS credential store
-    ├── events.rs        WatchEvent — currently unreferenced, see below
-    ├── project_context.rs
-    ├── resilience.rs    Panic hook and recovery
-    ├── state.rs         AppState
-    └── init.rs          initialize_database(Option<PathBuf>)
+crates/housecat-core        (lib, no tauri dependency) — THE LOGIC
+    ├── models/     Data structures
+    ├── db/         SQLite repository pattern
+    ├── core/       TM engine, fuzzy matching, QA, segmentation
+    ├── parser/     XLIFF, TMX, DOCX, PO, SRT, ...
+    ├── git/        Version control via libgit2
+    ├── mt/         DeepL, OpenAI, Ollama, LM Studio / OpenAI-compatible
+    ├── crypto/     ChaCha20-Poly1305 encryption
+    ├── services/   Orchestration shared by BOTH front ends
+    ├── secrets.rs  OS credential store
+    ├── events.rs   WatchEvent, emitted over a channel
+    ├── watcher/    Filesystem + git watching
+    ├── state.rs    AppState
+    └── init.rs     initialize_database(Option<PathBuf>)
 
-src-tauri                (bin+lib "housecat") — DESKTOP SHELL
-    ├── commands/        Tauri IPC handlers: thin wrappers over core
-    └── watcher/         Filesystem watching (notify) → app_handle.emit
+src-tauri                   (bin+lib "housecat") — DESKTOP SHELL
+    ├── commands/   Tauri IPC handlers: thin wrappers over core
+    └── watcher/    Forwards core WatchEvents to app_handle.emit
         └── FRONTEND (React in WebView) ←→ IPC Bridge
             ├── React Components (Views, Panels, Modals)
             ├── Zustand Stores (project, editor, tm, ui, settings)
             └── TailwindCSS (Google Blue theme)
 
-crates/housecat-headless (bin) — CLI + MCP SERVER
-    ├── cli/             clap subcommands, JSON to stdout
-    ├── mcp/             rmcp MCP server over stdio (41 tools in `tools()`)
-    └── keys.rs          API key resolution: flag → env → credential store
+crates/housecat-headless    (bin) — CLI + MCP SERVER
+    ├── cli/        clap subcommands, JSON to stdout
+    ├── mcp/        rmcp MCP server over stdio (26 tools)
+    └── keys.rs     API key resolution: flag → env → credential store
 ```
 
 **The rule that keeps this honest:** anything that coordinates more than one
@@ -85,21 +79,7 @@ diverged into different behavior.
 
 **stdout is a protocol.** The headless binary prints JSON on stdout and the MCP
 server speaks JSON-RPC there. Nothing in `housecat-core` may `println!`;
-diagnostics go to stderr via `eprintln!` or `log`. The rule is restated at the
-top of `housecat-core/src/lib.rs`.
-
-**Watching is shell-owned, and `core::events` is currently dead code.**
-`events.rs` defines `WatchEvent`, the `NEW_FILES_DETECTED` /
-`GIT_STATUS_CHANGED` name constants and their payload structs, and its doc
-comment describes core pushing events down a channel for a shell to drain.
-Nothing references any of it. `src-tauri/src/watcher/mod.rs` runs `notify`
-itself, declares its *own* `NewFilesDetected` struct, and emits the literal
-string `"new-files-detected"` via `app_handle.emit`. No listener for that name
-exists in `src/` today either, so the event currently goes nowhere — and that
-duplicated payload struct is exactly the drift the rule above warns about.
-Before touching this: it is unfinished migration, not an incidental bug. Wiring
-the watcher through core, or deleting `events.rs`, is a deliberate decision —
-don't do half of it in passing.
+diagnostics go to stderr.
 
 ### Core Concepts
 
@@ -112,8 +92,8 @@ don't do half of it in passing.
 1. 102% (context before + after match)
 2. 101% (context before match)
 3. 100% exact (Master TM prioritized)
-4. `TmMatchType::ExactOutOfVoice` — the same words from a different character or
-   narrative phase, demoted rather than dropped (`core/tm_engine.rs`)
+4. `exact_out_of_voice` — the same words from a different character or
+   narrative phase, demoted rather than dropped
 5. Fuzzy (75% default threshold)
 
 **Voice model:** a character owns ordered *phases*; segments carry
@@ -123,15 +103,15 @@ is the single place that decides whether a unit is in voice — do not
 reimplement that rule anywhere else. Two invariants that are easy to break:
 
 - **Phase boundaries are never inferred.** `services::voice::mark_phase_boundary`
-  is the only production caller of `VoiceRepository::upsert_boundary`, and
-  nothing may derive a boundary from segment text. There is a
-  `no_heuristic_phase_detection` test in `services/voice.rs`.
+  is the only writer of `character_phase_boundaries`, and nothing may derive a
+  boundary from segment text. There is a `no_heuristic_phase_detection` test.
 - **Few-shot examples never fall back to unscoped units.** A voice-neutral
   example teaches neutral voice, which is the failure the feature exists to
   prevent; returning fewer examples is correct.
 
 Voice is inert unless `ProjectSettings.voice.enabled` is set, and rows
-predating it are all NULL, so existing projects match exactly as before.
+predating it are all NULL, so existing projects match exactly as before. See
+[MILESTONE-B-PLAN.md](MILESTONE-B-PLAN.md).
 
 ### Frontend Organization
 
@@ -154,7 +134,7 @@ src/
 ### Backend Organization
 
 See the workspace layout above. Note that `core/` (the TM engine and friends)
-and `db/`, `parser/`, `git/`, `mt/`, `models/` all live under
+and `db/`, `parser/`, `git/`, `mt/`, `crypto/`, `models/` all live under
 `crates/housecat-core/src/` — not under `src-tauri/src/`, which now contains
 only `commands/` and `watcher/`.
 
@@ -177,15 +157,11 @@ User types in TargetEditor
 2. Add a thin handler in `src-tauri/src/commands/<module>.rs` that parses args,
    calls the service, and maps the error with `.map_err(|e| e.to_string())`
 3. Register it in `src-tauri/src/main.rs` invoke_handler
-4. Add a TypeScript binding in `src/lib/<module>Api.ts`. Payloads are
-   **snake_case by default** — but check the struct: several IPC payloads carry
-   `#[serde(rename_all = "camelCase")]` (`commands/mt.rs`, `settings.rs`,
-   `tm.rs`), so match the struct rather than assuming
+4. Add a TypeScript binding in `src/lib/<module>Api.ts` (payloads are
+   **snake_case** — the Rust structs have no `rename_all`)
 5. Update the Zustand store if needed
 6. Expose it headlessly too: a subcommand in `crates/housecat-headless/src/cli/`
-   and, if an LLM should reach it, a tool in
-   `crates/housecat-headless/src/mcp/server.rs` — both the `tools()` catalogue
-   and the dispatch match arm
+   and, if an LLM should reach it, a tool in `src/mcp/server.rs`
 
 **Adding a File Format Parser:**
 1. Create parser in `crates/housecat-core/src/parser/`
@@ -198,29 +174,66 @@ User types in TargetEditor
 
 ## Database
 
-SQLite with FTS5 for concordance search, currently at **schema version 9**
-(`SCHEMA_VERSION` in `db/schema.rs`). Key tables:
-- `translation_memories`, `translation_units`, `project_tm_links` (TM system)
-- `projects`, `project_files`, `segments`, `segment_revisions`, `clients` (Project data)
-- `glossaries`, `glossary_entries`, `project_glossary_links` (Terminology)
+SQLite with FTS5 for concordance search. `SCHEMA_VERSION` in
+`crates/housecat-core/src/db/schema.rs` is the authority for the current
+number; do not trust a figure written in prose. Key tables:
+- `translation_memories`, `translation_units` (TM system)
+- `projects`, `segments` (Project data)
+- `glossaries`, `glossary_entries` (Terminology)
 - `characters`, `character_phases`, `character_aliases`, `project_characters`,
-  `character_phase_boundaries`, `voice_profiles` (Voice model)
-- `character_cards`, `character_card_revisions`, `speaker_card_links`,
-  `rework_requests` (Character cards)
-- `operations`, `operation_dispatches`, `operation_changes`, `edit_drafts`
-  (Batch edit / undo)
-- `restore_journal`, `app_settings`, `mt_configs`, `translation_prompts`
-- `tu_fts` (FTS5 virtual table)
+  `character_phase_boundaries` (Voice model)
+- `tu_fts` (Full-text search virtual table)
 
-Schema defined in `crates/housecat-core/src/db/schema.rs`, migrations in
-`migrations.rs`. The idiom: full DDL goes in **both** `SCHEMA_SQL` (fresh
-databases) and an idempotent migration arm (existing ones), with every `ALTER`
-guarded by a `pragma_table_info` existence check. Indexing uses hash-based
-lookups for exact matches and context matching.
+Schema defined in `crates/housecat-core/src/db/schema.rs`. **`SCHEMA_SQL` is
+the single DDL authority and is converged on every open** — tables and the
+seed row, then every declared column a pre-existing table lacks (derived from
+the DDL by a parser tested against SQLite itself), then indexes and triggers —
+inside the same transaction as any pending data step. To add a table, column,
+index or trigger: put it in `SCHEMA_SQL` and nothing else. There is no
+migration arm to write. Columns SQLite cannot `ADD` on a legacy lineage are
+reported by name on stderr, not fatal — the product is committed to opening
+those databases.
+
+`SCHEMA_VERSION` survives for two reasons only: to refuse a database written
+by a newer build, and to key the ordered **data** steps that remain in
+`migrations.rs` (burned-lineage card repair, dispatch-ledger validation,
+presence backfill). Do not add a version number for DDL. Do not add an arm
+for anything that is not a one-shot data change. (Decision: Jetha,
+2026-09-08; implemented in L00-01.)
+
+**Rule:** `integration/attack-plan` is at schema 10 (target presence). It must
+not merge to `master` before the Wave B6 joint gate in
+`docs/rival-parity/EXECUTION.md` — a database opened by an integration build
+cannot be reopened by a v9 master build.
 
 The headless binary defaults to the **same database the desktop app uses**.
-Pass `--db` (or set `HOUSECAT_DB`) when experimenting so you don't touch real
-user data.
+Pass `--db` when experimenting so you don't touch real user data.
+
+## Active programme
+
+The rival-parity programme is the current body of work. Read, in order:
+`ATTACK_PLAN.md`, `docs/rival-parity/README.md`, `CURRENT_STATE.md`,
+`EXECUTION.md`. Live coordinator state is `docs/implementation/attack/STATUS.md`.
+Every slice is dispatched from a committed packet under
+`docs/implementation/attack/packets/`; a lane name alone is not an assignment.
+Interrupted work is committed as an explicit `wip(...)` checkpoint before
+anyone repairs it — a 4,000-line engine was once found sitting untracked in an
+abandoned worktree.
+
+**Disk:** B: holds ~130 worktrees and several Cargo targets and has filled to
+zero bytes mid-commit. Workers use a private `CARGO_TARGET_DIR`
+(`B:\housecat\target-<slice>`). `debug/incremental` under any target is
+always safe to delete; nothing else is, without checking what holds it.
+
+**Worktree junctions:** a fresh worker worktree has no `node_modules`, and the
+cheap fix is a directory junction into another worktree's. Removing that
+worktree then **follows the junction and empties the target** — this has
+already wiped the integration worktree's `node_modules` once, turning the next
+`tsc`/`vitest` run into a wall of phantom "cannot find module" errors that look
+like a code fault and are not. Delete the junction before removing the
+worktree, or run `npm ci` afterwards. Note `cargo test -p housecat` also needs
+`dist/` to exist at all, because `tauri::generate_context!` reads
+`frontendDist` at compile time.
 
 ## Key Documentation
 

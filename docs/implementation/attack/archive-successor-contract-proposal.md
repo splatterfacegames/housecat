@@ -1,7 +1,11 @@
 # Complete project archive successor: proposed freeze contract
 
-Status: **proposal for root freeze**, prepared from integration
-`68d36afe2acead6d7d48b4337fe28d62ec1769bc`. No archive number, schema number,
+Status: **proposal for root freeze**, originally prepared from integration
+`68d36afe2acead6d7d48b4337fe28d62ec1769bc` and re-baselined on 2026-09-09 to
+integration `6e95e7d` (schema 10 integrated; `SCHEMA_VERSION = 10`) after the
+independent freeze review in
+`docs/acceptance/competitive/2026-09-09-archive-contract-freeze-review.md`.
+No archive number, schema number,
 production table, public DTO or command is allocated by this document. Names
 and records below are explicit candidates for the archive implementation, not
 already accepted Rust/TypeScript interfaces. `NEXT` is a placeholder, not a
@@ -154,8 +158,26 @@ The five installation tables (`mt_configs`, `app_settings`, `schema_version`,
 `restore_journal`, `operation_dispatch_meta`) are not project-content members.
 They remain mandatory workspace snapshot content. Embedded project settings,
 including project provider configuration, remain exact confidential project
-data; restore does not enable a provider or submit a draft. FTS virtual/shadow
-tables are derived on project restore and retained in workspace snapshots.
+data; restore does not enable a provider or submit a draft.
+
+FTS state is derived, never a member. The registered derived effects at the
+supported schema are exactly: `translation_units` INSERT/DELETE/UPDATE →
+`tu_fts` (FTS5, `content='translation_units'`, `content_rowid='rowid'`)
+through the triggers `tu_fts_insert`, `tu_fts_delete`, `tu_fts_update`
+(`schema.rs` lines 64-83), whose definitions must match `SCHEMA_SQL` exactly on
+the destination before the insertion transaction opens (fail closed
+otherwise). Restore inserts content rows only and relies on these triggers; it
+issues no `'rebuild'` and never writes `tu_fts` or its four shadow tables
+directly. The rollback cascade enumerator treats writes by these three
+triggers as registered derived effects that are neither journal-owned nor
+conflicts, and the six `validate_*_target_presence_*` triggers installed by
+migration 10 as registered non-writing constraints. Any other trigger on a
+registered table is unknown and yields `restore_rollback_conflict`. After
+publication and after every rollback, run
+`INSERT INTO tu_fts(tu_fts) VALUES ('integrity-check')` under the exclusive
+lease; failure is a restore failure, not a warning. Workspace snapshots retain
+the shadow tables byte-for-byte and skip this step.
+
 Unknown live user tables with unclassified ownership block a complete project
 claim; the workspace path must retain them rather than drop them.
 
@@ -501,8 +523,18 @@ for actual nonexistence. `owner_table` is exactly `project_files` or
 `character_cards`; kind is respectively `project_file_source` or
 `character_card_avatar`. UUID IDs and nonnegative integer `sequence` are strict.
 `previous_event_id` is NULL only for the initial event. `action` is exactly
-`adopt`, `attach`, `replace`, `remove_asset`, `delete`, `share`, or `update`;
-`recorded_at` is RFC3339 UTC.
+`adopt`, `attach`, `replace`, `remove_asset`, `delete`, `share`, `update`, or
+`transfer`; `recorded_at` is RFC3339 UTC. `transfer` is defined as
+`before_row.project_id <> after_row.project_id` with the asset identity
+unchanged and a `direct` witness on `after_row.project_id`; it is recorded by
+the deleting service before `DELETE FROM projects` (today
+`ProjectRepository::delete_project` rewrites `character_cards.project_id` to
+another linked project before the cascade). The event belongs to the new
+owner's chain: its `previous_event_id` is that project's latest event for this
+owner (the new owner was a linked project, so a `share`/`adopt` event exists)
+and its `sequence` continues that chain. The deleted project's chain gains no
+event; it ends at its last event and is retained as evidence under the
+survive-deletion rule, since that project can never be archived again.
 `before_row`/`after_row` are exact typed row objects from the fixed column appendix
 or NULL for actual nonexistence; embedded JSON fields remain raw TEXT strings.
 No minimal `{id,project_id}` pseudo-row substitutes for the captured owner row.
@@ -517,7 +549,8 @@ as independently recovered source identity. All fields are present.
 `{kind:"direct",project_id}` or
 `{kind:"shared_card",project_id,link:{project_id,character_card_id},
 before_present:bool,after_present:bool}`.
-A direct witness must equal the captured non-NULL owner row's `project_id`.
+A direct witness must equal `after_row.project_id` when `after_row` is
+non-NULL, otherwise `before_row.project_id`.
 A shared-card witness must match a captured actual `project_character_cards`
 membership in the same transaction; it is invalid for project files. Its project
 must equal this event's `project_id`. Events are per project/owner, so P's member
@@ -527,12 +560,31 @@ ownership of Q's other rows. Current shared-card reconciliation retains the
 existing inventory rules. Historical owner snapshots are evidence members,
 never instructions to insert a phantom live owner or Q project.
 Membership booleans record the actual before/after link state, with at least
-one true. A new share is false/true, revocation true/false, and continuing access
-true/true. After revocation, retain P's prior evidence/assets but capture no
-new private card changes for P unless a later actual grant starts a new share
-event. Such a later grant records the newly visible state without importing
-the intervening Q-only history; it is the only allowed discontinuity of that
-project's owner-row chain and must follow a recorded revocation.
+one true. A new share is false/true, revocation true/false, and continuing
+access true/true. A `share` event with `after_present = true` at
+`sequence > 0` must have as its immediate predecessor a `share` event with
+`after_present = false`; this is the only allowed discontinuity of that
+project's owner-row chain. A link that already exists when this relation is
+introduced opens P's chain with `adopt` carrying a `shared_card` witness
+`true/true` (the product currently has no link-grant command; links arise from
+migration 3 and are removed by `unlink_character_card`).
+
+Card revisions are not scoped by this chain. For a foreign-owned card,
+`character_cards` and every `character_card_revisions` row are P members
+exactly when a live `project_character_cards (P, card)` row exists in the
+snapshot transaction (this is the product's own visibility rule:
+`list_character_card_revisions` is unscoped). Avatar generations follow the
+event chain: only generations anchored to events whose witness is P are P
+members. If P history (`segment_revisions.character_card_id`,
+`rework_requests.card_id`, `speaker_card_links.card_id`, or a retained P event)
+names a foreign-owned card with no live P link, the complete project archive
+fails `archive_dependency_unavailable`; no owner-row snapshot is inserted as a
+live card and no Q row is imported to satisfy the FK.
+
+> **Root decision 2026-09-09:** product-aligned revision visibility is frozen.
+> The stricter interval rule would require scoping
+> `list_character_card_revisions` and is a product change for a later packet,
+> not a contract exception.
 
 Under the asset catalog exclusive lease and one DB transaction, a producer
 checks the live owner and its current committed asset, captures the complete
@@ -550,8 +602,9 @@ only with verified stable-read evidence; it never invents a deleted predecessor.
 `previous_event_id` forms the single per-project/owner acyclic chain;
 consecutive before/after states agree exactly except for explicitly recorded
 non-asset owner edits, which must be represented by an intervening `update`
-event. An `update` keeps the asset identity fixed and records only the actual
-changed owner row. A newly shared P chain starts from the actual authorized
+or `transfer` event. An `update` keeps the asset identity fixed and records
+only the actual changed owner row; a `transfer` is the only `update`-like
+event permitted to change `project_id`. A newly shared P chain starts from the actual authorized
 card/source state at sharing; do not pull Q's pre-share event chain into P.
 
 Every current ordinary asset needs a retained adoption/transition event and a
@@ -644,7 +697,20 @@ concurrent deletion; missing-segment requests without scope are explicitly
 workspace-unscoped. No receipt/canonical request is rewritten, no ID is changed,
 and no pending-generation condition is relaxed. A provenance relation must
 support pending-before-terminal lifetime and survive entity/project deletion;
-root owns the physical schema and integrity design outside L02-05B.
+root owns the physical schema and integrity design outside L02-05B. The
+relation therefore carries no foreign key to `operations`. Today
+`ProjectRepository::delete_project` deletes the terminal `operations` rows of
+the project's dispatches (and `operation_changes` by cascade) before deleting
+the project, so "workspace snapshot retains all original bytes" is not true of
+projects deleted before that changes.
+
+> **Root decision 2026-09-09:** (i) `delete_project` changes to retain
+> operation bytes — an L02 service change with no schema change, assigned to
+> Wave B1 and required before the B6 gate; (ii) deletions that occurred before
+> that change lost their bytes, and provenance for them is
+> `verified_legacy_evidence` at best. The inventory's intent (424-425) stands;
+> the current code is the defect. Shared-card ownership transfer on deletion
+> uses the `transfer` action.
 
 Repair starts from a verified immutable workspace backup, is a separately
 authorized local workspace-owner action, and presents the exact evidence and
@@ -736,10 +802,19 @@ status, source syntax, model defaults nor metadata may infer successor intent.
 Presence-only revisions and draft generations are retained exactly.
 
 Format 2 uses its exact historical manifest/table decoder. It contains no
-presence column, preserved-document/version catalog, operation/draft/revision
-history or new provenance. Lift only archived current segment text: empty to
-absent, nonempty to present. Reject a format-2 row carrying presence and a
-successor row omitting it. Keep old archive bytes immutable; invent no history,
+preserved-document/version catalog, operation/draft/revision history or new
+provenance, and its manifest records no source schema. Two format-2
+populations exist: archives written at schema 9 or earlier carry no
+`target_present` column, and archives written by the integrated schema-10
+producer carry it on every `segments` row because that producer dumps every
+live column. Format 2 `segments` rows therefore either all carry
+`target_present` or none do; a mixed table rejects. Without the column, lift
+current text: empty ⇒ `("",0)`, nonempty ⇒ `(text,1)`. With the column,
+validate the exact successor pair codec (integer 0/1; `0` requires empty text)
+and insert it unchanged; present-empty `("",1)` rows written at schema 10 are
+real user state and are never lifted to absent. Format 2 never carries
+`segment_revisions` or `edit_drafts`, so no other presence column is admitted.
+A successor row omitting presence rejects. Keep old archive bytes immutable; invent no history,
 asset generation or preserved binding. Restore reports the historical format's
 limited contents explicitly. A format-2 restored project must separately adopt
 assets and establish complete attributable current history before successor
@@ -783,7 +858,11 @@ Within one IMMEDIATE transaction, recheck identities and insert in declared
 dependency order with FK/semantic constraints enabled. Project/file/segment/
 operation/draft collisions reject; shared resources reconcile only on complete
 exact row plus asset identity and alternate-key agreement under the allowed
-projection. No renumbering or history merge. Extend composite-key row tracking
+projection. Alternate keys checked include the inventory's list (character
+keys, phase keys, alias normalized keys, phase-boundary uniqueness, rework's
+open-request uniqueness) plus `segment_revisions (segment_id, version)`
+(`idx_sr_segment_version_unique`, installed by migration 8). No renumbering or
+history merge. Extend composite-key row tracking
 and fingerprint-safe rollback for every included table; reconciled shared rows
 are never rollback-owned rows.
 
@@ -821,8 +900,8 @@ normal ownership/binding checks before retry, never silent acknowledgement.
 
 Restore takes the exclusive admission lease, drains earlier shared leases, then
 the exclusive asset-catalog lease, then the DB transaction. The universal order
-is admission gate, asset catalog lease, DB snapshot/transaction. Update the
-backup/writer ordering above accordingly. No queued acknowledgement or active
+is admission gate, asset catalog lease, DB snapshot/transaction, and the backup
+algorithm above already follows it. No queued acknowledgement or active
 hydration may cross that boundary. In the insertion transaction persist the
 destination-owned journal and pending admission state along with all imported
 rows. Keep both exclusive leases after DB commit, across staging promotion,
@@ -864,13 +943,29 @@ Unknown triggers/dependencies or a changed/new dependent cause
 assets and the journal, keep admission blocked, and expose the explicit repair
 path. Partial deletion followed by discovering a conflict is forbidden.
 
+Scope: this retain-all rule governs journals written under the admission
+record. A `restore_journal` row with no admission record (format-2 restores,
+including those interrupted before this gate existed) is recovered under
+L14-03's survivor-preserving semantics: parents with surviving dependents and
+their journal entries are retained and reported, all other restore-owned rows
+and files are removed in one transaction, and successor recovery never re-runs
+cleanup over the retained survivors.
+
+> **Root decision:** L14-03's survivor-preserving semantics govern any
+> `restore_journal` row with no admission record, including format-2 restores
+> interrupted before this gate existed. The successor retain-all rule governs
+> only journals written under the admission record. The two never apply to the
+> same journal. Recorded by root 2026-09-09 as a cross-packet decision binding
+> on L14-03 and B3.
+
 The asset cleanup graph follows the same rule: remove only owned staged/promoted
 generations with unchanged fingerprints and no surviving references/read leases;
 never remove a current or historical asset needed by a preserved conflicting row.
 Restoring an unchanged project_file fingerprint does not authorize deleting a
 changed segment beneath it. This conflict rule is required even though compliant
-writers cannot run through the gate: it covers prior interrupted implementations,
-external damage and fault-injection evidence. No unsupported bypass write is
+writers cannot run through the gate: it covers external damage, bypass writes
+and fault-injection evidence against successor journals. Pre-gate journals are
+L14-03's, per the scope above. No unsupported bypass write is
 silently discarded as an assumed impossible event.
 
 Executable barrier fixture: restore a project with file F, child segment S,
@@ -893,14 +988,23 @@ bypassed fixtures mutate S only (leave F byte-identical), insert a new child of 
 or add a non-owned dependent through an allowed FK. Recovery must return
 `restore_rollback_conflict`, preserve F and every dependent's exact bytes, perform
 no partial cleanup, retain assets/journal, and keep ordinary admission closed.
-Repeat with a SET NULL dependency and registered trigger effect. These cases
+Repeat with a SET NULL dependency and the registered `tu_fts_delete` trigger
+effect (a journaled `translation_units` row whose deletion must fire the
+external-content FTS delete and pass `integrity-check`, and whose shadow-table
+writes must not be reported as a conflict). These cases
 must inspect DB rows, dispatch timestamps and filesystem bytes independently;
 checking a journal boolean or successful rename alone is insufficient.
 
 Insert terminal operations and complete history, exact legacy markers and exact
-pending/completed/acknowledged dispatches together. Validate every supported
-operation/dispatch pair, including acknowledged work, at both predecessor and
-current supported DB schema. Never turn missing dispatches into newly classified
+pending/completed/acknowledged dispatches together. Before activation, run the
+ledger checks that migration 9 and current-version admission apply
+(`validate_dispatch_ledger_data`-equivalent: dispatch/terminal identity and
+hash equality, timestamp/state agreement, legacy/dispatch exclusivity, no
+unmarked known batch operation) plus the migration-10 presence checks over the
+restored rows, on the destination at its actual installed schema; a
+destination at any other supported schema runs that schema's own checks. This
+is what "validated at schema 9 and schema 10" means; a single database is never
+validated at two schemas. Never turn missing dispatches into newly classified
 legacy operations. Pending rows remain pending; completed/ack times remain exact;
 no restored draft is acknowledged because its text happens to match.
 
@@ -958,7 +1062,7 @@ restart outcome rather than pretending no transaction ever committed.
 | Case | Required independent observation |
 |---|---|
 | Absent `("",0)`, present-empty `("",1)`, present-text `("x",1)` in current rows/revisions/drafts | Backup/restore/reopen returns exact pairs and generations/revisions; V1 bytes remain unchanged. |
-| Missing presence; JSON true/"1"/1.0/null; absent/nonempty pair | Strict successor rejects, zero published result. Format 2 never accepts presence injection. |
+| Missing presence in a successor row; JSON true/"1"/1.0/null; absent/nonempty pair; mixed presence within a format-2 `segments` table | Strict successor rejects, zero published result. Format 2 accepts the column only as an exact pair on every row; a schema-10-produced format-2 archive with a present-empty segment restores it as `("",1)`. |
 | Original V1 request/hash/outcome/changes/paused dispatch before and after restore | SHA-256 of each original byte field matches; V1 clear/replay remains V1 and cross-version ID reuse rejects. |
 | Acknowledged terminal deleted, dispatch identity altered, or legacy/dispatch overlap under schema 10 | Restore/startup fails ledger integrity; singleton remains installed_schema 9, no compatibility blessing. |
 | P/Q histories, orphan single edit, not-found request, rejected P undo naming Q | P never receives Q history; unscoped fails complete project export; workspace snapshot retains all original bytes. |
@@ -969,7 +1073,7 @@ restart outcome rather than pretending no transaction ever committed.
 | Draft latest generation 8, pending generation 7, or NULL pending ID | Resolve exact independent contexts; archive every bound generation. Missing/substituted context or presence-only mismatch rejects; conversion/deletion retains old evidence. |
 | Ordinary source/avatar replacement, removal and owner deletion | Exact owner-event chain and per-phase retention references retain all old bytes. Missing tombstone/reference, forged sharing or reused generation rejects. |
 | Pause after restore DB commit; second process reads/writes/replays/acks | Durable admission prevents all ordinary access through asset promotion and recovery; dispatch timestamps and provider-send count stay unchanged. |
-| Rollback with unchanged file parent but changed/new segment child | Full cascade graph detects conflict before any deletion; rows/assets/journal survive and admission remains blocked for explicit repair. |
+| Rollback of a successor journal with unchanged file parent but changed/new segment child; a journaled `translation_units` row under the registered `tu_fts_delete` effect | Full cascade graph detects the segment conflict before any deletion; rows/assets/journal survive and admission remains blocked for explicit repair. The FTS trigger write is a registered derived effect, not a conflict, and `integrity-check` passes after rollback. A pre-gate (format-2) journal follows L14-03 instead. |
 | Writer pauses before catalog switch; backup pauses halfway through copy; bypass rewrite | Entire committed old/new generation or explicit failure, never a self-hashed mixed version. Independent expected precommitted hashes decide. |
 | Bound DOCX reordered valid target vs malformed present graph; legacy plain text resembling grammar | Registered target verifier accepts the valid graph, rejects malformed bound content, and preserves legacy plain text exactly. Full source coverage precedes both. |
 | Missing prompt/card/voice dependency; foreign semantic reference; master-resource denial | No removal from settings/arrays, no unrelated project inclusion, explicit dependency failure. Workspace fallback preserves the complete authorized graph. |
@@ -984,7 +1088,9 @@ cases, not observed product outcomes or newly accepted public API signatures.
 ## Fixed existing-row column appendix
 
 These are proposed exact successor columns for the 29 current project-content
-tables, based on current schema 9 plus L02-05B's three presence additions.
+tables, taken from the integrated schema 10 (`schema.rs` at `6e95e7d`),
+which includes the three presence columns `segments.target_present`,
+`segment_revisions.target_present` and `edit_drafts.latest_target_present`.
 They are field sets, not physical SQLite column order. Root must freeze the
 six new relation codecs above/below alongside them. Runtime `SELECT *`/PRAGMA must
 not silently change this version's archive contract when later DB fields arrive.
@@ -1022,6 +1128,19 @@ not silently change this version's archive contract when later DB fields arrive.
 | `operation_dispatch_legacy` | `operation_id` |
 
 ## Root freeze and executable packet boundaries
+
+> **Frozen by root 2026-09-09** after independent review
+> (`docs/acceptance/competitive/2026-09-09-archive-contract-freeze-review.md`)
+> found four blockers and six amendments, all applied above with three root
+> decisions recorded inline (B2 precedence, B3 revision visibility, M1
+> operation bytes). Frozen subject to one assignment the contract cannot make
+> for itself: **no share-grant producer exists in the product** — only
+> migration 3 creates `project_character_cards` links and `unlink_character_card`
+> removes them — so the `share false/true` event has no writer. The B3
+> implementation packet must assign that producer; the contract is internally
+> consistent without it but the product is not complete without it. Archive
+> number and physical storage are allocated in the B3 packet, not here.
+
 
 Approve or amend the generation-aware manifest/catalog refinement, the tagged
 epoch/profile rule, retained source-manifest relationship, exact successor row

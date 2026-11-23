@@ -1402,6 +1402,7 @@ impl LuaTableParser {
                 id: Some(key),
                 source,
                 target: String::new(),
+                target_present: false,
                 state: None,
                 notes,
                 context,
@@ -1434,12 +1435,8 @@ impl LuaTableParser {
             .iter()
             .filter_map(|s| {
                 let key = s.id.as_deref()?;
-                let text = if s.target.is_empty() {
-                    s.source.as_str()
-                } else {
-                    s.target.as_str()
-                };
-                Some((key.to_string(), (text, !s.target.is_empty())))
+                let text = s.export_text();
+                Some((key.to_string(), (text, s.target_present)))
             })
             .collect();
 
@@ -1471,11 +1468,7 @@ impl LuaTableParser {
             let Some(key) = segment.id.as_deref() else {
                 continue;
             };
-            let text = if segment.target.is_empty() {
-                &segment.source
-            } else {
-                &segment.target
-            };
+            let text = segment.export_text();
             let rendered_key = if let Some(string_key) = Self::decode_string_identity_bytes(key) {
                 format!("\"{}\"", Self::escape_key(&string_key, '"'))
             } else if let Some(number_key) = key.strip_prefix("n:") {
@@ -1611,6 +1604,7 @@ return t
 
         let mut translated = parsed.clone();
         translated.segments[0].target = "翻訳".to_string();
+        translated.segments[0].target_present = true;
         let output = {
             let path =
                 std::env::temp_dir().join(format!("housecat-lua-root-{}.lua", Uuid::new_v4()));
@@ -1782,7 +1776,9 @@ return t
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         assert_eq!(parsed.segments.len(), 2);
         parsed.segments[0].target = "X".to_string();
+        parsed.segments[0].target_present = true;
         parsed.segments[1].target = "Y".to_string();
+        parsed.segments[1].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -1972,7 +1968,9 @@ return t
         );
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         parsed.segments[0].target = "X".to_string();
+        parsed.segments[0].target_present = true;
         parsed.segments[1].target = "Y".to_string();
+        parsed.segments[1].target_present = true;
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("trailing-comment.lua");
         parser.write_file(&out, &parsed).unwrap();
@@ -2056,7 +2054,9 @@ return t
         let parser = LuaTableParser::new();
         let mut parsed = parse(SAMPLE);
         parsed.segments[0].target = "それはできない。".to_string();
+        parsed.segments[0].target_present = true;
         parsed.segments[2].target = "「やあ」と言って\n去った。".to_string();
+        parsed.segments[2].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("text_translated.lua");
@@ -2080,6 +2080,7 @@ return t
         let mut parsed = parse(SAMPLE);
         // Typed as two characters in a spreadsheet, meant as a line break.
         parsed.segments[0].target = r"一行目\n二行目".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2098,6 +2099,7 @@ return t
         let parser = LuaTableParser::new();
         let mut parsed = parse(SAMPLE);
         parsed.segments[0].target = "テスト \"引用\" \\ 終わり".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2115,6 +2117,7 @@ return t
         let mut parsed = parse(SAMPLE);
         parsed.metadata.properties.clear();
         parsed.segments[0].target = "はい".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2168,6 +2171,7 @@ return t
         let parser = LuaTableParser::new();
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         parsed.segments[0].target = "こんにちは".to_string();
+        parsed.segments[0].target_present = true;
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
         parser.write_file(&out, &parsed).unwrap();
@@ -2196,7 +2200,9 @@ return t
         assert_eq!(parsed.segments[0].id.as_deref(), Some("n:1"));
         assert_eq!(parsed.segments[1].id.as_deref(), Some("s:31"));
         parsed.segments[0].target = "N".to_string();
+        parsed.segments[0].target_present = true;
         parsed.segments[1].target = "S".to_string();
+        parsed.segments[1].target_present = true;
         parsed.metadata.properties.clear();
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2263,6 +2269,7 @@ return t
         let parser = LuaTableParser::new();
         let mut parsed = parser.parse_bytes(b"t[1] = 'old'\n").unwrap();
         parsed.segments[0].target = "slashes \\\\' quote".to_string();
+        parsed.segments[0].target_present = true;
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
         parser.write_file(&out, &parsed).unwrap();
@@ -2278,6 +2285,7 @@ return t
             let input = "t[1] = 'old'\n";
             let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
             parsed.segments[0].target = value.clone();
+            parsed.segments[0].target_present = true;
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("out.lua");
             parser.write_file(&out, &parsed).unwrap();
@@ -2408,6 +2416,7 @@ return t
             .unwrap();
         assert_eq!(parsed.segments[0].id.as_deref(), Some("s:666f6f"));
         parsed.segments[0].target = "translated".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2473,6 +2482,7 @@ return t
         let mut parsed = parser.parse_bytes(input).unwrap();
         assert_eq!(parsed.segments.len(), 1);
         parsed.segments[0].target = "new".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2495,6 +2505,7 @@ return t
         let key = parsed.segments[0].id.clone();
         parsed.metadata.properties.clear();
         parsed.segments[0].target = "translated".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2540,6 +2551,7 @@ return t
             vec!["x", "y"]
         );
         parsed.segments[0].target = "translated".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -2559,6 +2571,7 @@ return t
 
         assert_eq!(parsed.segments.len(), 2);
         parsed.segments[0].target = "translated".to_string();
+        parsed.segments[0].target_present = true;
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");

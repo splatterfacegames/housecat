@@ -1068,16 +1068,18 @@ fn rank_by_similarity(
         .collect()
 }
 
-/// The TMs a project searches: those recorded in its settings plus those linked
-/// in the join table, deduplicated and order-preserving.
+/// The TMs a project searches, in link priority order.
+///
+/// This used to union `settings.tm_ids` with the join table, because neither
+/// was authoritative and each could hold memories the other did not. L04-06
+/// settled that: `project_tm_links` is the authority, `settings.tm_ids` is a
+/// mirror it maintains, and pre-existing projects have their settings adopted
+/// into links on open. Reading both would now mean reading the same answer
+/// twice — and worse, a memory the translator has deliberately unlinked would
+/// come back through the stale half of the union.
 fn project_tm_ids(db: &Database, project: &Project) -> Result<Vec<Uuid>, VoiceError> {
-    let mut ids = project.settings.tm_ids.clone();
-    for id in ProjectRepository::new(db).get_linked_tm_ids(&project.id)? {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    Ok(ids)
+    let conn = db.get()?;
+    Ok(crate::services::project_resources::project_tm_ids(&conn, &project.id)?)
 }
 
 #[cfg(test)]
@@ -1898,6 +1900,15 @@ mod tests {
         project.settings.tm_ids = vec![tm.id];
         project.settings.voice.enabled = true;
         project.settings.voice.few_shot_count = 3;
+
+        // The project used to exist only in memory here, because few-shot
+        // retrieval read `settings.tm_ids` off the struct. It resolves from
+        // `project_tm_links` now, so the fixture has to be a real project with
+        // a real link — which is what a project in the wild is, since adoption
+        // turns its settings into links on the first open.
+        crate::db::ProjectRepository::new(db).create_project(&project).unwrap();
+        crate::services::project_resources::link_tm(db, &project.id, &tm.id, None, false).unwrap();
+
         (project, tm.id)
     }
 

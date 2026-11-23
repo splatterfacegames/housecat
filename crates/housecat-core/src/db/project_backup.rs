@@ -51,6 +51,12 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
     max_total_expanded_bytes: MAX_TOTAL_EXPANDED_BYTES,
 };
 
+/// Terminal `restore_journal.state`: rollback completed but left rows in
+/// place because work the restore does not own still depended on them. The
+/// journal's `row_ids` then lists exactly those rows. Recovery never acts on
+/// this state again.
+const ROLLED_BACK_PARTIAL: &str = "rolled_back_partial";
+
 const TABLES: &[(&str, &str)] = &[
     (
         "clients",
@@ -810,6 +816,20 @@ pub fn restore_project_to(
         &mut expanded_total,
         limits,
     )?;
+    // L14-05 seam (i): read-time format dispatch. A format-3 archive belongs
+    // to the successor reader (`services::archive`); this reader never
+    // guesses at it.
+    #[derive(Deserialize)]
+    struct ManifestFormat {
+        format: u32,
+    }
+    let declared_format: ManifestFormat = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
+    if declared_format.format == crate::db::project_archive_v3::ARCHIVE_FORMAT {
+        return Err(ProjectBackupError::Invalid(
+            "format 3 project archive: this reader serves format 2 only; restore it through the successor reader".into(),
+        ));
+    }
     let archive_manifest: ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
     let member_count = 1usize
@@ -1070,6 +1090,15 @@ pub fn restore_project_to(
             publish_path: None,
         }
     };
+    // L14-06: format-2 presence lift on schema 10. The row-decode check
+    // below demands every destination column; a schema-9 archive's
+    // segments lack target_present, so the three populations are settled
+    // here first (B1 rule) and a mixed table is rejected as a whole.
+    for (name, table) in &mut decoded {
+        if name == "segments" {
+            lift_format2_segment_presence(&mut table.rows)?;
+        }
+    }
     let read_conn = &conn;
     let mut reconciled = HashSet::<(String, String)>::new();
     for (name, table) in &decoded {
@@ -1379,6 +1408,17 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
+    // L14-05 seam (ii): a journal governed by the admission record is the
+    // successor's (retain-all recovery); one without stays on this path
+    // (contract B2 decision — never both for one journal).
+    if crate::services::archive::journal_is_under_admission(&conn, &pending.restore_id)
+        .map_err(|error| ProjectBackupError::Invalid(error.to_string()))?
+    {
+        drop(conn);
+        return crate::services::archive::recover_journal_under_admission(db, &pending.restore_id)
+            .map(|_| ())
+            .map_err(|error| ProjectBackupError::Invalid(error.to_string()));
+    }
     let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
         journal
     else {
@@ -1428,6 +1468,14 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         return Err(ProjectBackupError::Invalid(
             "pending restore token mismatch".into(),
         ));
+    }
+    if state == ROLLED_BACK_PARTIAL {
+        // Terminal record: rollback finished but left rows behind because
+        // work the restore does not own still depended on them. The journal
+        // keeps their identities for an operator; nothing here may be
+        // re-deleted or re-cleaned on a later pass.
+        log::warn!("restore rollback retained rows with external dependents");
+        return Ok(());
     }
     let destination = PathBuf::from(destination_text);
     let publish_path = journal_publish_path
@@ -1588,9 +1636,23 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
                 "restore journal state changed during recovery".into(),
             ));
         }
+        // Children were journaled after their parents, so the reverse walk
+        // reaches each parent only after its restore-owned children are gone.
+        // Whatever still references the parent at that point belongs to the
+        // translator; the schema would cascade it away with the parent, so
+        // the parent stays. The cascade set comes from the live schema and is
+        // loaded inside the transaction: either every row is checked against
+        // it or nothing commits.
+        let cascade = CascadeIndex::load(&tx)?;
+        let mut retained: Vec<&JournalRow> = Vec::new();
         for row in ids.iter().rev() {
-            if !journal_row_is_unchanged(&tx, row, &project_id)? {
-                continue;
+            match journal_row_disposition(&tx, row, &project_id, &cascade)? {
+                JournalRowDisposition::Remove => {}
+                JournalRowDisposition::Retain => {
+                    retained.push(row);
+                    continue;
+                }
+                JournalRowDisposition::Absent => continue,
             }
             let table = &row.table;
             let id = &row.key;
@@ -1612,10 +1674,36 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
                 )?;
             }
         }
+        retained.reverse();
+        let partial = !retained.is_empty();
+        if partial {
+            // Record what was left behind, in journal order, in the same
+            // transaction as the deletions so the record and the rows agree.
+            tx.execute(
+                "UPDATE restore_journal SET state=?2, row_ids=?3 WHERE restore_id=?1",
+                params![
+                    pending.restore_id,
+                    ROLLED_BACK_PARTIAL,
+                    serde_json::to_string(&retained)?
+                ],
+            )?;
+        }
         tx.commit()?;
         database_durability_barrier(&conn)?;
         if destination.exists() {
-            remove_owned_directory(&destination, &token)?;
+            // Only rows of the restored project place assets under the
+            // destination. If that project survived, keep every asset a
+            // surviving row still references and remove only the rest.
+            let surviving = if partial {
+                surviving_destination_assets(&conn, &project_id, &destination)?
+            } else {
+                Vec::new()
+            };
+            if surviving.is_empty() {
+                remove_owned_directory(&destination, &token)?;
+            } else {
+                remove_owned_members(&destination, &token, &surviving)?;
+            }
         }
         if staging.exists() && staging.join(".housecat-restore-owner").exists() {
             remove_owned_directory(&staging, &token)?;
@@ -1626,10 +1714,14 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         if let Ok(lock) = destination_lock_path(db, &destination) {
             remove_owned_reservation(&lock, &token);
         }
-        conn.execute(
-            "DELETE FROM restore_journal WHERE restore_id=?1",
-            [&pending.restore_id],
-        )?;
+        if partial {
+            log::warn!("restore rollback retained rows with external dependents");
+        } else {
+            conn.execute(
+                "DELETE FROM restore_journal WHERE restore_id=?1",
+                [&pending.restore_id],
+            )?;
+        }
         return Ok(());
     }
     if !staging.exists() {
@@ -1670,12 +1762,12 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
 }
 
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
     File::open(path)?.sync_all()
 }
 
 #[cfg(windows)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt};
 
     extern "system" {
@@ -1735,7 +1827,7 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(not(unix), not(windows)))]
-fn sync_directory(_path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -1752,7 +1844,7 @@ fn sync_tree(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn sync_file(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
     // FlushFileBuffers on Windows rejects a read-only handle. Restore files
     // are created by us and therefore opened read/write for a portable sync;
     // Unix accepts the same handle mode for regular files.
@@ -1844,6 +1936,106 @@ fn remove_owned_directory(path: &Path, token: &str) -> std::io::Result<()> {
     }
     std::fs::remove_dir_all(&tombstone)?;
     sync_parent(&tombstone)
+}
+
+/// Assets under the destination that rows of the restored project still
+/// reference after rollback: file assets by `relative_path` and card avatars
+/// by `avatar_path`. Rows are read from the database, not the journal, so a
+/// file or card the translator added meanwhile keeps its asset too. Missing
+/// files are simply not listed.
+fn surviving_destination_assets(
+    conn: &Connection,
+    project_id: &str,
+    destination: &Path,
+) -> ProjectBackupResult<Vec<PathBuf>> {
+    let mut assets = Vec::new();
+    for row in dump_rows(conn, "project_files", "project_id = ?1", project_id)? {
+        let Some(raw) = row.get("relative_path").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if let Some(relative) = safe_relative(raw) {
+            assets.push(destination.join(relative));
+        }
+    }
+    for row in dump_rows(
+        conn,
+        "character_cards",
+        "project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1)",
+        project_id,
+    )? {
+        if let Some(path) = row.get("avatar_path").and_then(|value| value.as_str()) {
+            assets.push(PathBuf::from(path));
+        }
+    }
+    Ok(assets)
+}
+
+/// Remove the restore-owned contents of an authenticated destination while
+/// leaving every file in `retained` (and the directories that hold them) in
+/// place. Ownership is proven exactly as in `remove_owned_directory`; the
+/// directory itself is removed only when nothing remains. Symbolic links are
+/// never followed and never deleted.
+fn remove_owned_members(path: &Path, token: &str, retained: &[PathBuf]) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "restore cleanup target is not a directory",
+        ));
+    }
+    let owner = path.join(".housecat-restore-owner");
+    if std::fs::read_to_string(&owner)
+        .ok()
+        .is_none_or(|contents| contents.trim() != token)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "restore cleanup target ownership changed",
+        ));
+    }
+    let retained: HashSet<PathBuf> = retained
+        .iter()
+        .filter_map(|asset| asset.canonicalize().ok())
+        .collect();
+    let owner_identity = owner.canonicalize()?;
+    fn prune(dir: &Path, retained: &HashSet<PathBuf>, owner: &Path) -> std::io::Result<bool> {
+        let mut empty = true;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let child = entry.path();
+            let kind = std::fs::symlink_metadata(&child)?.file_type();
+            if kind.is_symlink() {
+                empty = false;
+                continue;
+            }
+            if kind.is_dir() {
+                if prune(&child, retained, owner)? {
+                    std::fs::remove_dir(&child)?;
+                } else {
+                    empty = false;
+                }
+                continue;
+            }
+            let canonical = child.canonicalize()?;
+            if canonical == owner {
+                continue;
+            }
+            if retained.contains(&canonical) {
+                empty = false;
+                continue;
+            }
+            std::fs::remove_file(&child)?;
+        }
+        Ok(empty)
+    }
+    let empty = prune(path, &retained, &owner_identity)?;
+    std::fs::remove_file(&owner)?;
+    if empty {
+        std::fs::remove_dir(path)?;
+    } else {
+        sync_directory(path)?;
+    }
+    sync_parent(path)
 }
 
 fn path_identity(path: &Path) -> std::io::Result<FileIdentity> {
@@ -2085,7 +2277,7 @@ fn recovery_artifact_is_active(path: &Path) -> bool {
     nonempty
 }
 
-fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA synchronous=FULL;")?;
     let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = conn.query_row(
         "PRAGMA wal_checkpoint(FULL)",
@@ -2500,7 +2692,7 @@ fn force_cross_device() -> bool {
 }
 
 #[cfg(windows)]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -2521,7 +2713,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(source.as_os_str().as_bytes())
@@ -2546,7 +2738,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     // macOS provides the directory-aware, atomic RENAME_EXCL operation through
     // renameatx_np.  Unlike rename(2), it fails if the destination appeared
     // after validation and therefore cannot clobber a competitor.
@@ -2583,7 +2775,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
-fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+pub(crate) fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "atomic no-replace rename unavailable",
@@ -2807,6 +2999,51 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
             if let Err(_error) = recover_pending_restore(db, &path) {
                 log::warn!("pending restore remains recoverable: restore_recovery_failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Contract, format-2 rule (B1 in the freeze review) on the restore path:
+/// a `segments` table whose rows all lack `target_present` was produced at
+/// schema 9 and is lifted row by row — empty text is `("",0)`, nonempty
+/// text is `(text,1)`; a table whose rows all carry the column keeps every
+/// exact pair, admitted only as a JSON integer 0/1 consistent with the text;
+/// a table that mixes the two populations has no single provenance and is
+/// rejected as a whole. Nothing else about the rows changes.
+fn lift_format2_segment_presence(
+    rows: &mut [BTreeMap<String, serde_json::Value>],
+) -> ProjectBackupResult<()> {
+    let with_column = rows.iter().filter(|row| row.contains_key("target_present")).count();
+    if with_column != 0 && with_column != rows.len() {
+        return Err(ProjectBackupError::Invalid(format!(
+            "segments table is mixed: {with_column} of {} rows carry target_present; a format-2 segments table must carry the column on every row or on none",
+            rows.len()
+        )));
+    }
+    for row in rows.iter_mut() {
+        let Some(serde_json::Value::String(target)) = row.get("target") else {
+            return Err(ProjectBackupError::Invalid(
+                "segments row target is not a text value; its presence cannot be settled".into(),
+            ));
+        };
+        match row.get("target_present") {
+            None => {
+                let present = i64::from(!target.is_empty());
+                row.insert("target_present".into(), serde_json::json!(present));
+            }
+            Some(serde_json::Value::Number(number)) if number.is_i64() && matches!(number.as_i64(), Some(0 | 1)) => {
+                if number.as_i64() == Some(0) && !target.is_empty() {
+                    return Err(ProjectBackupError::Invalid(
+                        "segments row has target_present 0 with a nonempty target".into(),
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "segments row target_present must be the JSON integer 0 or 1, not {other}"
+                )));
             }
         }
     }
@@ -3291,34 +3528,176 @@ fn journal_rows_from_json(value: &str) -> ProjectBackupResult<Vec<JournalRow>> {
         .collect()
 }
 
-fn journal_row_is_unchanged(
+/// What rollback does with one journaled row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JournalRowDisposition {
+    /// The row is exactly what the restore wrote and nothing outside the
+    /// restore depends on it: delete it.
+    Remove,
+    /// The row changed, or a row the restore does not own still references
+    /// it (directly, or through a foreign key that would cascade): keep it
+    /// and its journal entry.
+    Retain,
+    /// The row no longer exists; there is nothing to delete or record.
+    Absent,
+}
+
+/// One `ON DELETE CASCADE` foreign key from `child` to a journaled parent.
+struct CascadeDependent {
+    child: String,
+    from: Vec<String>,
+    to: Vec<String>,
+    /// The child is a link table the restore populates without journaling
+    /// (no `id` column). Its rows for the restored project are the restore's
+    /// own and may cascade; rows for any other project are external.
+    restore_owned_by_project: bool,
+}
+
+/// Cascade dependents of every table, derived from the live schema rather
+/// than a hand-maintained list so a new child table cannot silently reopen
+/// the cascade hole.
+struct CascadeIndex {
+    dependents: BTreeMap<String, Vec<CascadeDependent>>,
+}
+
+impl CascadeIndex {
+    fn load(conn: &Connection) -> ProjectBackupResult<Self> {
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut dependents: BTreeMap<String, Vec<CascadeDependent>> = BTreeMap::new();
+        for child in &tables {
+            // (id, seq, table, from, to, on_update, on_delete, match)
+            let keys: Vec<(i64, String, String, Option<String>, String)> = conn
+                .prepare(&format!("PRAGMA foreign_key_list({})", quote_identifier(child)?))?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(6)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            if keys.is_empty() {
+                continue;
+            }
+            let columns = table_columns(conn, child)?;
+            let restore_owned_by_project = child != "character_card_revisions"
+                && TABLES.iter().any(|(name, _)| name == child)
+                && !columns.iter().any(|column| column == "id")
+                && columns.iter().any(|column| column == "project_id");
+            // Composite keys arrive as several rows sharing one id.
+            let mut grouped: BTreeMap<i64, (String, Vec<String>, Vec<String>)> = BTreeMap::new();
+            for (id, parent, from, to, on_delete) in keys {
+                if !on_delete.eq_ignore_ascii_case("CASCADE") {
+                    continue;
+                }
+                let to = match to {
+                    Some(to) => to,
+                    None => primary_key_column(conn, &parent)?,
+                };
+                let entry = grouped
+                    .entry(id)
+                    .or_insert_with(|| (parent.clone(), Vec::new(), Vec::new()));
+                entry.1.push(from);
+                entry.2.push(to);
+            }
+            for (_, (parent, from, to)) in grouped {
+                dependents.entry(parent).or_default().push(CascadeDependent {
+                    child: child.clone(),
+                    from,
+                    to,
+                    restore_owned_by_project,
+                });
+            }
+        }
+        Ok(Self { dependents })
+    }
+
+    /// True when a row outside the restore's ownership would be deleted by
+    /// the cascade from this parent row.
+    fn has_surviving_dependent(
+        &self,
+        conn: &Connection,
+        table: &str,
+        row: &BTreeMap<String, serde_json::Value>,
+        project_id: &str,
+    ) -> ProjectBackupResult<bool> {
+        let Some(dependents) = self.dependents.get(table) else {
+            return Ok(false);
+        };
+        for dependent in dependents {
+            let mut values = Vec::with_capacity(dependent.to.len() + 1);
+            let mut predicate = Vec::with_capacity(dependent.to.len() + 1);
+            for (index, (from, to)) in dependent.from.iter().zip(&dependent.to).enumerate() {
+                let value = row.get(to).ok_or_else(|| {
+                    ProjectBackupError::Invalid(format!(
+                        "{table} journal payload lacks cascade key column {to}"
+                    ))
+                })?;
+                values.push(json_to_sql(value)?);
+                predicate.push(format!("{}=?{}", quote_identifier(from)?, index + 1));
+            }
+            if dependent.restore_owned_by_project {
+                values.push(SqlValue::Text(project_id.to_owned()));
+                predicate.push(format!("project_id<>?{}", values.len()));
+            }
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE {})",
+                quote_identifier(&dependent.child)?,
+                predicate.join(" AND "),
+            );
+            let exists: bool = conn.query_row(&sql, params_from_iter(values), |r| r.get(0))?;
+            if exists {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn primary_key_column(conn: &Connection, table: &str) -> ProjectBackupResult<String> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_identifier(table)?))?;
+    let keys: Vec<String> = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?)))?
+        .filter_map(|row| row.map(|(name, pk)| (pk > 0).then_some(name)).transpose())
+        .collect::<Result<_, _>>()?;
+    match keys.as_slice() {
+        [single] => Ok(single.clone()),
+        _ => Err(ProjectBackupError::Invalid(format!(
+            "cannot derive the cascade key of {table}"
+        ))),
+    }
+}
+
+fn journal_row_disposition(
     conn: &Connection,
     journal_row: &JournalRow,
     project_id: &str,
-) -> ProjectBackupResult<bool> {
+    cascade: &CascadeIndex,
+) -> ProjectBackupResult<JournalRowDisposition> {
     let Some(row) = journal_row.row.as_ref() else {
         // Pre-payload journals cannot prove a row was not adopted or changed;
         // retain legacy compatibility while never treating them as an exact
         // ownership proof for newly written journals.
-        return Ok(true);
+        return Ok(JournalRowDisposition::Remove);
     };
-    if !current_row_matches_exact(conn, &journal_row.table, row, &journal_row.key)? {
-        return Ok(false);
+    match current_row_matches_exact(conn, &journal_row.table, row, &journal_row.key)? {
+        None => return Ok(JournalRowDisposition::Absent),
+        Some(false) => return Ok(JournalRowDisposition::Retain),
+        Some(true) => {}
     }
-    Ok(!row_has_external_reference(
-        conn,
-        &journal_row.table,
-        row,
-        project_id,
-    )?)
+    if row_has_external_reference(conn, &journal_row.table, row, project_id, cascade)? {
+        return Ok(JournalRowDisposition::Retain);
+    }
+    Ok(JournalRowDisposition::Remove)
 }
 
+/// `Some(true)` when the row exists with exactly the journaled payload,
+/// `Some(false)` when it exists with different content, `None` when absent.
 fn current_row_matches_exact(
     conn: &Connection,
     table: &str,
     expected: &BTreeMap<String, serde_json::Value>,
     key: &str,
-) -> ProjectBackupResult<bool> {
+) -> ProjectBackupResult<Option<bool>> {
     let (where_sql, values) = if table == "character_card_revisions" {
         let card_id = expected.get("card_id").and_then(|value| value.as_str()).ok_or_else(|| {
             ProjectBackupError::Invalid("revision has invalid card_id".into())
@@ -3351,22 +3730,29 @@ fn current_row_matches_exact(
         })
         .optional()?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(columns.iter().enumerate().all(|(index, column)| {
+    Ok(Some(columns.iter().enumerate().all(|(index, column)| {
         expected
             .get(column)
             .and_then(|value| json_to_sql(value).ok())
             .is_some_and(|value| value == actual[index])
-    }))
+    })))
 }
 
+/// True when deleting this journaled row would remove or orphan something
+/// the restore does not own: a cross-project link to a shared resource, or
+/// any child row that the schema would cascade-delete with it.
 fn row_has_external_reference(
     conn: &Connection,
     table: &str,
     row: &BTreeMap<String, serde_json::Value>,
     project_id: &str,
+    cascade: &CascadeIndex,
 ) -> ProjectBackupResult<bool> {
+    if cascade.has_surviving_dependent(conn, table, row, project_id)? {
+        return Ok(true);
+    }
     let key = row.get("id").and_then(|value| value.as_str()).unwrap_or_default();
     let exists = match table {
         "projects" => conn.query_row(
@@ -4213,7 +4599,7 @@ mod tests {
             let conn = source.get().unwrap();
             conn.execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Demo','en','ja',?2,'{}')", params![id.to_string(), dir.path().to_string_lossy().to_string()]).unwrap();
             conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'demo.xlf','xliff','nested/demo.xlf')", params![file_id.to_string(), id.to_string()]).unwrap();
-            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'Hello','こんにちは')", params![segment_id.to_string(), file_id.to_string(), id.to_string()]).unwrap();
+            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,'Hello','こんにちは',1)", params![segment_id.to_string(), file_id.to_string(), id.to_string()]).unwrap();
             conn.execute("INSERT INTO character_cards (id,project_id,name,data,avatar_path) VALUES (?1,?2,'No Avatar','{}',NULL)", params![card_id.to_string(), id.to_string()]).unwrap();
         }
         let archive = dir.path().join("demo.housecat");
@@ -4485,7 +4871,7 @@ mod tests {
         conn.execute("INSERT INTO character_cards (id,project_id,name,data) VALUES (?1,?2,'Shared','{}')", params![card.to_string(), owner.to_string()]).unwrap();
         conn.execute("INSERT INTO project_character_cards VALUES (?1,?2)", params![project.to_string(), card.to_string()]).unwrap();
         conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'b.txt','txt','b.txt')", params![file.to_string(), project.to_string()]).unwrap();
-        conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'S','T')", params![segment.to_string(), file.to_string(), project.to_string()]).unwrap();
+        conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,'S','T',1)", params![segment.to_string(), file.to_string(), project.to_string()]).unwrap();
         conn.execute("INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)", params![project.to_string(), card.to_string()]).unwrap();
         conn.execute("INSERT INTO rework_requests (id,project_id,segment_id,card_id,card_revision) VALUES (?1,?2,?3,?4,1)", params![request.to_string(), project.to_string(), segment.to_string(), card.to_string()]).unwrap();
         drop(conn);
@@ -5640,7 +6026,7 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,?4,?5)",
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,?4,?5,1)",
                 params![
                     segment_id.to_string(),
                     file_id.to_string(),
@@ -5846,6 +6232,768 @@ mod tests {
         ArchiveTable {
             name: name.into(),
             rows: vec![row],
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Cascade-safe rollback (L14-03).
+    //
+    // A restore whose publication was interrupted is rolled back by deleting
+    // the journaled rows it inserted, skipping any row the translator changed
+    // in the meantime. The schema cascades child rows on parent deletion, so
+    // an unchanged parent must never be deleted while a child survives.
+    // ------------------------------------------------------------------
+
+    /// Tables the rollback fixture populates, in schema-parent order.
+    const ROLLBACK_TABLES: &[&str] = &[
+        "projects",
+        "project_files",
+        "segments",
+        "translation_memories",
+        "translation_units",
+        "project_tm_links",
+        "character_cards",
+        "character_card_revisions",
+        "speaker_card_links",
+    ];
+
+    type RowDump = BTreeMap<String, Vec<String>>;
+
+    /// Exact, order-independent dump of every row in the listed tables.
+    fn dump_tables(conn: &Connection, tables: &[&str]) -> RowDump {
+        tables
+            .iter()
+            .map(|table| {
+                let mut rows = dump_rows(conn, table, "?1 = ?1", "x")
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| serde_json::to_string(&row).unwrap())
+                    .collect::<Vec<_>>();
+                rows.sort();
+                ((*table).to_owned(), rows)
+            })
+            .collect()
+    }
+
+    fn rows_of(dump: &RowDump, table: &str) -> Vec<String> {
+        dump.get(table).cloned().unwrap_or_default()
+    }
+
+    fn rows_where(dump: &RowDump, table: &str, needle: &str) -> Vec<String> {
+        rows_of(dump, table)
+            .into_iter()
+            .filter(|row| row.contains(needle))
+            .collect()
+    }
+
+    fn journal_identities(db: &Database) -> Vec<(String, String)> {
+        let row_json: String = db
+            .get()
+            .unwrap()
+            .query_row("SELECT row_ids FROM restore_journal", [], |row| row.get(0))
+            .unwrap();
+        journal_rows_from_json(&row_json)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.table, row.key))
+            .collect()
+    }
+
+    fn journal_state(db: &Database) -> Option<String> {
+        db.get()
+            .unwrap()
+            .query_row("SELECT state FROM restore_journal", [], |row| row.get(0))
+            .optional()
+            .unwrap()
+    }
+
+    fn journal_count(db: &Database) -> i64 {
+        db.get()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    struct InterruptedRestore {
+        db: Database,
+        project_id: String,
+        file_id: String,
+        segment_1: String,
+        segment_2: String,
+        tm_id: String,
+        unit_1: String,
+        unit_2: String,
+        card_id: String,
+        destination: PathBuf,
+        marker: PathBuf,
+    }
+
+    impl InterruptedRestore {
+        fn avatar(&self) -> PathBuf {
+            self.destination.join("avatars").join("hero.png")
+        }
+
+        fn source_file(&self) -> PathBuf {
+            self.destination.join("source.txt")
+        }
+
+        /// Open a second connection representing another window's edits
+        /// arriving after the restored rows became visible.
+        fn external(&self) -> rusqlite::Connection {
+            let conn = rusqlite::Connection::open(self.db.path()).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+            conn
+        }
+    }
+
+    /// Restore a project (file + two segments, project TM + two units, card
+    /// with avatar + one revision, speaker link) and interrupt it after the
+    /// rows and the destination are published but before the journal reaches
+    /// `published`. The journal is then returned to its pre-publication state
+    /// so the next recovery pass takes the rollback branch, exactly as it does
+    /// for a restore that stopped before its publication flag was durable.
+    fn interrupted_restore(dir: &Path) -> InterruptedRestore {
+        let source_root = dir.join("source");
+        std::fs::create_dir_all(&source_root).unwrap();
+        std::fs::write(source_root.join("source.txt"), b"source").unwrap();
+        // Restored under `avatars/` relative to the destination.
+        std::fs::write(source_root.join("hero.png"), b"png").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4().to_string();
+        let file_id = Uuid::new_v4().to_string();
+        let segment_1 = Uuid::new_v4().to_string();
+        let segment_2 = Uuid::new_v4().to_string();
+        let tm_id = Uuid::new_v4().to_string();
+        let unit_1 = Uuid::new_v4().to_string();
+        let unit_2 = Uuid::new_v4().to_string();
+        let card_id = Uuid::new_v4().to_string();
+        {
+            let conn = source.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Cascade','en','ja',?2,?3)",
+                params![
+                    project_id,
+                    source_root.to_string_lossy().to_string(),
+                    serde_json::json!({"tm_ids":[tm_id]}).to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+                params![file_id, project_id],
+            )
+            .unwrap();
+            for (id, idx, src, tgt) in [
+                (&segment_1, 0, "Hello", "こんにちは"),
+                (&segment_2, 1, "Goodbye", "さようなら"),
+            ] {
+                conn.execute(
+                    "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,?4,?5,?6,1)",
+                    params![id, file_id, project_id, idx, src, tgt],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO translation_memories (id,name,tm_type,source_lang,target_lang) VALUES (?1,'Project TM','project','en','ja')",
+                [&tm_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_tm_links (project_id,tm_id) VALUES (?1,?2)",
+                params![project_id, tm_id],
+            )
+            .unwrap();
+            for (id, src, tgt) in [(&unit_1, "one", "一"), (&unit_2, "two", "二")] {
+                conn.execute(
+                    "INSERT INTO translation_units (id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja',?3,?4,?3,1)",
+                    params![id, tm_id, src, tgt],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO character_cards (id,project_id,name,data,avatar_path) VALUES (?1,?2,'Hero','{}',?3)",
+                params![
+                    card_id,
+                    project_id,
+                    source_root.join("hero.png").to_string_lossy().to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO character_card_revisions (card_id,revision,data,note) VALUES (?1,1,'{}','initial')",
+                [&card_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)",
+                params![project_id, card_id],
+            )
+            .unwrap();
+        }
+        let archive = dir.join("cascade.housecat");
+        backup_project(&source, Uuid::parse_str(&project_id).unwrap(), &archive).unwrap();
+
+        let db = Database::new(dir.join("restored.sqlite")).unwrap();
+        let destination = dir.join("portable");
+        install_publish_transition_trigger(&db, "block_publish", "FAIL, 'interrupted'");
+        assert!(restore_project_to(&db, &archive, Some(&destination)).is_err());
+        remove_publish_transition_trigger(&db, "block_publish");
+        assert!(destination.join(".housecat-restore-owner").is_file());
+        assert!(destination.join("source.txt").is_file());
+        assert!(destination.join("avatars/hero.png").is_file());
+        assert_eq!(journal_state(&db).as_deref(), Some("publishing"));
+        // The rows were committed and the publication flag was written; move
+        // the record back to the pre-flag state so recovery must roll back.
+        assert_eq!(
+            db.get()
+                .unwrap()
+                .execute("UPDATE restore_journal SET state='pending'", [])
+                .unwrap(),
+            1
+        );
+        let restore_id: String = db
+            .get()
+            .unwrap()
+            .query_row("SELECT restore_id FROM restore_journal", [], |row| row.get(0))
+            .unwrap();
+        let marker = dir.join(".housecat-restores").join(format!("{restore_id}.json"));
+        assert!(marker.is_file());
+        InterruptedRestore {
+            db,
+            project_id,
+            file_id,
+            segment_1,
+            segment_2,
+            tm_id,
+            unit_1,
+            unit_2,
+            card_id,
+            destination,
+            marker,
+        }
+    }
+
+    fn assert_journal_retains(db: &Database, expected: &[(&str, &str)]) {
+        assert_eq!(journal_state(db).as_deref(), Some("rolled_back_partial"));
+        assert_eq!(
+            journal_identities(db),
+            expected
+                .iter()
+                .map(|(table, key)| ((*table).to_owned(), (*key).to_owned()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_file_whose_segment_changed_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(rows_of(&before, "segments").len(), 2);
+
+        fx.external()
+            .execute(
+                "UPDATE segments SET target='さらば', edit_revision=edit_revision+1 WHERE id=?1",
+                [&fx.segment_2],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "segments"),
+            rows_where(&edited, "segments", &fx.segment_2),
+            "the edited segment must survive rollback (cascade loss)"
+        );
+        assert_eq!(rows_of(&after, "project_files"), rows_of(&before, "project_files"));
+        assert!(rows_of(&after, "projects").len() == 1);
+        assert_eq!(rows_where(&after, "segments", &fx.segment_1), Vec::<String>::new());
+        for table in [
+            "translation_memories",
+            "translation_units",
+            "project_tm_links",
+            "character_cards",
+            "character_card_revisions",
+            "speaker_card_links",
+        ] {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        // Surviving rows keep their assets; removed rows lose theirs.
+        assert!(fx.source_file().is_file());
+        assert!(!fx.avatar().exists());
+        assert!(!fx.destination.join(".housecat-restore-owner").exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[
+                ("projects", &fx.project_id),
+                ("project_files", &fx.file_id),
+                ("segments", &fx.segment_2),
+            ],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_operation_rows_of_a_segment_that_changed_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let operation_tables = [
+            "operations",
+            "operation_changes",
+            "operation_dispatches",
+            "segment_revisions",
+        ];
+
+        // A revision-checked edit of S2 from another window: the segment row,
+        // its revision history, and the operation ledger that records it.
+        let external = fx.external();
+        let operation_id = Uuid::new_v4().to_string();
+        external
+            .execute(
+                "UPDATE segments SET target='さらば', edit_revision=edit_revision+1 WHERE id=?1",
+                [&fx.segment_2],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO operations (id,kind,actor_id,request_schema,request_sha256,request_json,outcome_json,created_at,committed_at) VALUES (?1,'edit','human',1,'sha','{}','{}','2026-09-09T00:00:00Z','2026-09-09T00:00:00Z')",
+                [&operation_id],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO operation_changes (operation_id,ordinal,entity_kind,entity_id,before_revision,after_revision) VALUES (?1,0,'segment',?2,0,1)",
+                params![operation_id, fx.segment_2],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO operation_dispatches (operation_id,project_id,kind,actor_id,request_schema,request_sha256,request_json,state,created_at,completed_at) VALUES (?1,?2,'edit','human',1,'sha','{}','completed','2026-09-09T00:00:00Z','2026-09-09T00:00:00Z')",
+                params![operation_id, fx.project_id],
+            )
+            .unwrap();
+        external
+            .execute(
+                "INSERT INTO segment_revisions (id,segment_id,version,target_text,target_present,source_type,created_at,operation_id,edit_revision) VALUES (?1,?2,1,'さらば',1,'human','2026-09-09T00:00:00Z',?3,1)",
+                params![Uuid::new_v4().to_string(), fx.segment_2, operation_id],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), &operation_tables);
+        for table in operation_tables {
+            assert_eq!(rows_of(&edited, table).len(), 1, "{table}");
+        }
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), &operation_tables);
+        assert_eq!(
+            after, edited,
+            "a surviving segment keeps its operation and revision rows"
+        );
+        let rows = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(rows_of(&rows, "segments").len(), 1);
+        assert_eq!(rows_of(&rows, "project_files").len(), 1);
+        assert_eq!(rows_of(&rows, "projects").len(), 1);
+        assert_journal_retains(
+            &fx.db,
+            &[
+                ("projects", &fx.project_id),
+                ("project_files", &fx.file_id),
+                ("segments", &fx.segment_2),
+            ],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_file_whose_segment_was_added_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        let segment_3 = Uuid::new_v4().to_string();
+        fx.external()
+            .execute(
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,2,'New','新規',1)",
+                params![segment_3, fx.file_id, fx.project_id],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "segments"),
+            rows_where(&edited, "segments", &segment_3),
+            "the externally added segment must survive rollback (cascade loss)"
+        );
+        assert_eq!(rows_of(&after, "project_files"), rows_of(&before, "project_files"));
+        assert_eq!(rows_of(&after, "projects").len(), 1);
+        assert_eq!(rows_of(&after, "translation_memories"), Vec::<String>::new());
+        assert_eq!(rows_of(&after, "character_cards"), Vec::<String>::new());
+        assert!(fx.source_file().is_file());
+        assert!(!fx.avatar().exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[("projects", &fx.project_id), ("project_files", &fx.file_id)],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_tm_whose_unit_changed_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        fx.external()
+            .execute(
+                "UPDATE translation_units SET target='弐' WHERE id=?1",
+                [&fx.unit_2],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "translation_units"),
+            rows_where(&edited, "translation_units", &fx.unit_2),
+            "the edited unit must survive rollback (cascade loss)"
+        );
+        assert_eq!(
+            rows_of(&after, "translation_memories"),
+            rows_of(&before, "translation_memories")
+        );
+        assert_eq!(rows_where(&after, "translation_units", &fx.unit_1), Vec::<String>::new());
+        // Nothing else the restore owned survives: the project and everything
+        // under it is gone, and with it the link row it cascaded.
+        for table in [
+            "projects",
+            "project_files",
+            "segments",
+            "project_tm_links",
+            "character_cards",
+            "character_card_revisions",
+            "speaker_card_links",
+        ] {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        assert!(!fx.destination.exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[("translation_memories", &fx.tm_id), ("translation_units", &fx.unit_2)],
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_card_and_avatar_when_revision_was_added_externally() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        fx.external()
+            .execute(
+                "INSERT INTO character_card_revisions (card_id,revision,data,note) VALUES (?1,2,'{\"v\":2}','translator edit')",
+                [&fx.card_id],
+            )
+            .unwrap();
+        let edited = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+
+        recover_pending_restores(&fx.db).unwrap();
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(
+            rows_of(&after, "character_card_revisions"),
+            rows_where(&edited, "character_card_revisions", "translator edit"),
+            "the externally added revision must survive rollback (cascade loss)"
+        );
+        assert_eq!(rows_of(&after, "character_cards"), rows_of(&before, "character_cards"));
+        assert_eq!(rows_of(&after, "projects").len(), 1);
+        // The speaker link references the surviving card and project.
+        assert_eq!(rows_of(&after, "speaker_card_links"), rows_of(&before, "speaker_card_links"));
+        for table in [
+            "project_files",
+            "segments",
+            "translation_memories",
+            "translation_units",
+            "project_tm_links",
+        ] {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        assert!(fx.avatar().is_file(), "surviving card keeps its avatar on disk");
+        assert!(!fx.source_file().exists(), "removed file loses its asset");
+        assert!(!fx.destination.join(".housecat-restore-owner").exists());
+        assert!(!fx.marker.exists());
+        assert_journal_retains(
+            &fx.db,
+            &[("projects", &fx.project_id), ("character_cards", &fx.card_id)],
+        );
+    }
+
+    #[test]
+    fn rollback_removes_everything_when_nothing_changed() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        recover_pending_restores(&fx.db).unwrap();
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        for table in ROLLBACK_TABLES {
+            assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
+        }
+        assert!(!fx.destination.exists());
+        assert!(!fx.marker.exists());
+        assert_eq!(journal_count(&fx.db), 0);
+    }
+
+    #[test]
+    fn rollback_failure_on_a_journal_row_deletes_nothing() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        // Corrupt the third row the reverse walk will visit so the row check
+        // fails after two rows have already been deleted inside the
+        // transaction.
+        let row_json: String = fx
+            .db
+            .get()
+            .unwrap()
+            .query_row("SELECT row_ids FROM restore_journal", [], |row| row.get(0))
+            .unwrap();
+        let mut rows: Vec<serde_json::Value> = serde_json::from_str(&row_json).unwrap();
+        assert!(rows.len() >= 3);
+        let position = rows.len() - 3;
+        rows.insert(
+            position,
+            serde_json::json!({
+                "table": "character_card_revisions",
+                "key": "broken:1",
+                "row": {"revision": 1, "data": "{}"}
+            }),
+        );
+        fx.db
+            .get()
+            .unwrap()
+            .execute(
+                "UPDATE restore_journal SET row_ids=?1",
+                [serde_json::to_string(&rows).unwrap()],
+            )
+            .unwrap();
+        let before = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        let journal_before = journal_identities(&fx.db);
+
+        let result = recover_pending_restore(&fx.db, &fx.marker);
+        assert!(matches!(
+            result,
+            Err(ProjectBackupError::Invalid(message)) if message.contains("invalid card_id")
+        ));
+
+        let after = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(after, before, "a failed rollback must delete nothing");
+        assert_eq!(journal_identities(&fx.db), journal_before);
+        assert_eq!(journal_state(&fx.db).as_deref(), Some("pending"));
+        assert!(fx.source_file().is_file());
+        assert!(fx.avatar().is_file());
+        assert!(fx.destination.join(".housecat-restore-owner").is_file());
+    }
+
+    #[test]
+    fn second_recovery_pass_after_partial_rollback_is_a_no_op() {
+        let dir = tempdir().unwrap();
+        let fx = interrupted_restore(dir.path());
+        fx.external()
+            .execute(
+                "UPDATE segments SET target='さらば' WHERE id=?1",
+                [&fx.segment_2],
+            )
+            .unwrap();
+        recover_pending_restores(&fx.db).unwrap();
+        let after_first = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(rows_of(&after_first, "segments").len(), 1);
+        let journal_first = journal_identities(&fx.db);
+
+        // The retained journal is re-discovered at startup; recovery must
+        // leave the survivors and the record alone.
+        recover_pending_restores(&fx.db).unwrap();
+        assert!(fx.marker.is_file());
+        recover_pending_restore(&fx.db, &fx.marker).unwrap();
+        let after_second = dump_tables(&fx.db.get().unwrap(), ROLLBACK_TABLES);
+        assert_eq!(after_second, after_first);
+        assert_eq!(journal_identities(&fx.db), journal_first);
+        assert_eq!(journal_state(&fx.db).as_deref(), Some("rolled_back_partial"));
+        assert!(fx.source_file().is_file());
+    }
+
+    // -----------------------------------------------------------------------
+    // Format-2 presence lift on schema 10 (packet L14-06, deliverable 2)
+    // -----------------------------------------------------------------------
+
+    /// A project with the three presence populations on schema 10, backed up
+    /// through the format-2 writer. Returns (dir, archive, project, segments).
+    fn format2_presence_archive() -> (tempfile::TempDir, PathBuf, Uuid, [Uuid; 3]) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"source").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let segments = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        {
+            let conn = source.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Presence','en','ja',?2,'{}')",
+                params![project.to_string(), root.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+                params![file.to_string(), project.to_string()],
+            )
+            .unwrap();
+            for (idx, (id, target, present)) in [(segments[0], "", 0), (segments[1], "", 1), (segments[2], "x", 1)].into_iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,?4,'S',?5,?6)",
+                    params![id.to_string(), file.to_string(), project.to_string(), idx as i64, target, present],
+                )
+                .unwrap();
+            }
+        }
+        let archive = dir.path().join("presence.housecat");
+        backup_project(&source, project, &archive).unwrap();
+        (dir, archive, project, segments)
+    }
+
+    /// Rewrite `segments.json` of a format-2 archive through `edit`,
+    /// leaving every other member byte-identical.
+    fn rewrite_format2_segments(source: &Path, destination: &Path, edit: impl FnOnce(&mut Vec<BTreeMap<String, serde_json::Value>>)) {
+        let mut zip = ZipArchive::new(File::open(source).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let name = entry.name().to_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            entries.push((name, bytes));
+        }
+        let member = entries.iter_mut().find(|(name, _)| name == "segments.json").unwrap();
+        let mut table: ArchiveTable = serde_json::from_slice(&member.1).unwrap();
+        edit(&mut table.rows);
+        member.1 = serde_json::to_vec(&table).unwrap();
+        let output = File::create(destination).unwrap();
+        let mut writer = ZipWriter::new(output);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap().sync_all().unwrap();
+    }
+
+    fn restored_presence_pairs(db: &Database, project: Uuid) -> Vec<(String, i64)> {
+        let conn = db.get().unwrap();
+        let mut statement = conn
+            .prepare("SELECT target, target_present FROM segments WHERE project_id=?1 ORDER BY idx")
+            .unwrap();
+        let rows = statement
+            .query_map([project.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn format2_archive_from_schema_nine_without_target_present_restores_with_the_b1_lift() {
+        // A schema-9 build's `SELECT *` on segments had no target_present, so
+        // every row lacks the column. The B1 rule lifts each row: empty text
+        // is ("",0), nonempty is (text,1). The present-empty pair cannot be
+        // expressed by that lineage and is not invented.
+        let (dir, archive, project, _) = format2_presence_archive();
+        let legacy = dir.path().join("schema9.housecat");
+        rewrite_format2_segments(&archive, &legacy, |rows| {
+            for row in rows.iter_mut() {
+                assert!(row.remove("target_present").is_some());
+            }
+        });
+        let restored = Database::in_memory().unwrap();
+        assert_eq!(restore_project_to(&restored, &legacy, Some(&dir.path().join("restored-9"))).unwrap(), project);
+        assert_eq!(
+            restored_presence_pairs(&restored, project),
+            vec![("".to_string(), 0), ("".to_string(), 0), ("x".to_string(), 1)]
+        );
+        let conn = restored.get().unwrap();
+        let bad: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM segments WHERE typeof(target) <> 'text' OR typeof(target_present) <> 'integer' OR target_present NOT IN (0,1) OR (target_present = 0 AND target <> '')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bad, 0, "migration-10 presence invariant holds on the restored rows");
+    }
+
+    #[test]
+    fn format2_archive_from_schema_ten_with_target_present_restores_the_exact_pairs() {
+        // Rows that carry the column keep their exact pair, including the
+        // present-empty segment ("",1) that the lift could never produce.
+        let (dir, archive, project, _) = format2_presence_archive();
+        let restored = Database::in_memory().unwrap();
+        assert_eq!(restore_project_to(&restored, &archive, Some(&dir.path().join("restored-10"))).unwrap(), project);
+        assert_eq!(
+            restored_presence_pairs(&restored, project),
+            vec![("".to_string(), 0), ("".to_string(), 1), ("x".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn format2_archive_with_a_mixed_segments_table_is_rejected_before_any_insert() {
+        // Some rows carry target_present and some do not: the table has no
+        // single provenance and is rejected as a whole, with nothing
+        // inserted and no destination created.
+        let (dir, archive, project, _) = format2_presence_archive();
+        let mixed = dir.path().join("mixed.housecat");
+        rewrite_format2_segments(&archive, &mixed, |rows| {
+            assert!(rows[1].remove("target_present").is_some());
+        });
+        let restored = Database::new(dir.path().join("mixed.sqlite")).unwrap();
+        let destination = dir.path().join("restored-mixed");
+        let error = restore_project_to(&restored, &mixed, Some(&destination)).unwrap_err();
+        assert!(
+            matches!(&error, ProjectBackupError::Invalid(message) if message.contains("segments") && message.contains("mixed")),
+            "{error}"
+        );
+        assert!(!destination.exists());
+        let conn = restored.get().unwrap();
+        let projects: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [project.to_string()], |r| r.get(0)).unwrap();
+        assert_eq!(projects, 0);
+        assert_eq!(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM segments", [], |r| r.get(0)).unwrap(), 0);
+        assert_eq!(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM restore_journal", [], |r| r.get(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn format2_archive_accepts_the_presence_column_only_as_an_exact_integer_pair() {
+        // JSON true, "1", 1.0 and a nonempty text with presence 0 are not the
+        // exact pair codec; each rejects with zero published result.
+        let (dir, archive, _, _) = format2_presence_archive();
+        for (name, value, index) in [
+            ("bool", serde_json::json!(true), 2usize),
+            ("string", serde_json::json!("1"), 2),
+            ("float", serde_json::json!(1.0), 2),
+            ("absent-nonempty", serde_json::json!(0), 2),
+        ] {
+            let tampered = dir.path().join(format!("{name}.housecat"));
+            rewrite_format2_segments(&archive, &tampered, |rows| {
+                rows[index].insert("target_present".into(), value.clone());
+            });
+            let restored = Database::in_memory().unwrap();
+            let destination = dir.path().join(format!("restored-{name}"));
+            let error = restore_project_to(&restored, &tampered, Some(&destination)).unwrap_err();
+            assert!(matches!(&error, ProjectBackupError::Invalid(message) if message.contains("segments")), "{name}: {error}");
+            assert!(!destination.exists(), "{name}");
+            assert_eq!(restored.get().unwrap().query_row::<i64, _, _>("SELECT COUNT(*) FROM segments", [], |r| r.get(0)).unwrap(), 0, "{name}");
         }
     }
 }

@@ -1,5 +1,17 @@
 # Current state and recovered lane
 
+> **Update 2026-09-09 (root):** Wave A is three of four complete on
+> `integration/attack-plan`. A1 (L02-05C) reviewed and integrated at `7053008`,
+> bringing the schema-10 presence foundation with it — the branch must not
+> reach `master` before the B6 gate. A2 (L14-03) integrated at `f5c0f05` with
+> two recorded residuals (unjournaled link rows; destination-file policy). A3
+> frozen at `bc8028f` after independent review with three root decisions
+> recorded inline. A4 (L06-04B) is active: the 4,072-line engine was found
+> untracked in an abandoned worktree, checkpointed as `ac56cd8`, and a worker
+> is finishing it. Full workspace at `f5c0f05`: 866 Rust tests, 785 frontend.
+> The rest of this document describes the state before that update.
+
+
 Snapshot prepared September9,2026. Integration worktree: `B:\housecat\.worktrees\attack-integration`, branch `integration/attack-plan`. The root `B:\housecat` checkout is an older milestone and is not the active development tree. Consult [live STATUS](../implementation/attack/STATUS.md) for subsequent changes.
 
 ## Recovered L02-05C lane

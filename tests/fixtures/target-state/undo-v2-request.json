@@ -1,0 +1,10 @@
+{
+  "request": {
+    "operation_id": "10000000-0000-4000-8000-000000000031",
+    "actor_id": "translator:local",
+    "project_id": "20000000-0000-4000-8000-000000000001",
+    "original_operation_id": "10000000-0000-4000-8000-000000000030"
+  },
+  "canonical": "{\"request_schema\":2,\"kind\":\"undo_segment_batch\",\"actor_id\":\"translator:local\",\"project_id\":\"20000000-0000-4000-8000-000000000001\",\"original_operation_id\":\"10000000-0000-4000-8000-000000000030\"}",
+  "sha256": "ff7ebb943659b59e6a9d3a98a9f74fba9fa6c435487f55fc38ff5389133b1462"
+}
