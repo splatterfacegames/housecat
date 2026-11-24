@@ -590,6 +590,143 @@ Run on Windows: self-test 18 steps, 3 of 3 journeys passed;
 `cargo test -p housecat-core --test actions_registry --test b6_joint_gate`
 passed. The workspace suite was not rerun for this branch.
 
+## Paused on 2026-11-24 (Jetha's instruction): where each piece stopped
+
+PR #51 (the action form, H-04, plain-text export) merged as `2dc0b7e`;
+deleted branch `slint/action-form`, tip
+`ada41ee24adeec1aacc41a5e21de0c79e6e14996`.
+
+CI, as last seen: the `slint` job on `e2610a7` failed at the new self-test
+step with "xvfb-run is not installed on the runner (packages: xvfb,
+pkg-config)"; the crate's `cargo test` step before it passed. The runner
+needs `sudo apt-get install -y xvfb` (with Jetha). The `cross-app` job has
+never executed: every run that carried it was superseded in the queue. The
+run for `2dc0b7e` was queued when work stopped.
+
+### Branch `slint/tags` (journey H-09)
+
+Resumed the same day. What is on the branch:
+
+- `housecat-slint` re-pinned to jethaForge `7c98cd5` and Slint `3818b09`.
+- Core: `core::qa_engine::{protected_spans, missing_protected}`, with two
+  unit tests.
+- Slint: atomic tag marks in the target editor, marks in the source pane and
+  grid, the "Tags N of M" counter, F9 (insert the next missing tag),
+  Ctrl+Insert (copy source). See `docs/slint-port.md`.
+- Self-test journey H-09, 8 steps.
+
+Evidence, Windows, debug build: the full self-test passed 4 of 4 journeys
+(26 steps) in 8 of 9 runs after the resume, and journey H-08 alone passed in
+33 of 34 further runs.
+
+**The intermittent failure, and what it turned out to be.** Before the
+checks below existed, H-08 failed twice in about 45 runs at step 7: typed
+text arrived, but the Ctrl+S after it did not save. Step 7 now checks for
+that and reports which element has the keyboard. Then the full self-test was
+run 40 times in a row while other lanes were building and running real-input
+checks: 38 passed, and the 2 failures were both at step 3, "the target editor
+lost focus", 450 ms after Enter had put the focus there. The screenshot of
+one shows no focus ring anywhere in the window: it had stopped being the
+active window (another lane's window took the foreground), and in Slint no
+element reports focus in an inactive window. With injected keys, typing still
+reaches the editor in that state and the shell's shortcuts do not, which is
+the earlier Ctrl+S symptom. The Ctrl+S failure itself did not recur after the
+diagnostics were added, so its cause is inferred from these runs rather than
+caught in the act.
+
+What follows from that: a person cannot type into an inactive window, so this
+is not a defect a translator can meet; it is the self-test being disturbed on
+a shared desktop, made visible by how the shell routes shortcuts. jethaForge
+has a change in progress for shortcuts when nothing has the focus
+(jethac/slint#84) and does not yet know whether it covers an inactive window.
+No retry was added to the self-test. On a desktop where nothing else takes
+the foreground, and under xvfb in CI, there is nothing to take it.
+
+**Re-pinned again to jethaForge `86fa16e`** (Modal closes on Escape from a
+focused field; palette Enter runs the first match). The Escape workaround in
+the action form and the extra Down in the self-test's palette step are
+removed, and the self-test passed 4 of 4 journeys three times on that pin.
+The 30 ms timer that focuses the form's first field stays until jethaForge's
+`Modal.content-takes-focus` lands.
+
+**Real-input checks on the  pin** (Windows, the harness from the
+same jethaForge commit, run while one sub-agent's test suite was executing):
+real-key editor check 11 window checks and 7 database checks passed; IME
+check 23 of 23 (the harness now also checks the candidate list sits at the
+caret); NVDA check 29 of 29. Each was run once. None of them covers the new
+tag behaviour (F9, the counter, atomic tags under a screen reader): that is
+covered by the self-test only, with injected keys.
+
+### Sub-agents
+
+What follows is each sub-agent's own report at the pause, not checked by the
+lane agent.
+
+**Registry migration** (branch `agent/registry-migration`, pushed at
+`fd5cb6a`, worktree `B:\lab\worktrees\hc-registry`, no PR). `master`
+(`2dc0b7e`) is merged in.
+
+- Written and compiling: `services/actions.rs` split into
+  `services/actions/mod.rs` plus one module per area; new parameter kinds
+  (text that may be empty, list of strings, integer, boolean, JSON object);
+  the 30 Ship-journey tools moved (the registry holds 44 actions, 34 tools
+  remain hand-written, 78 in total as before); exact dry runs by running the
+  service's real transaction and rolling it back (`db::Commit`, `_with`
+  variants of the edit, confirm, reconcile, link, find/replace and import
+  services); project creation and statistics moved into a core service.
+- Tested: `cargo test -p housecat-core --test actions_registry` 18 passed, 1
+  failed (a fixture mistake, since fixed and not rerun); the Slint crate's 7
+  tests before the merge of `master`.
+- Not tested: `cargo test -p housecat-headless` (so none of the rewritten
+  MCP tests, nor `h_40`, has run against this code), the workspace suite,
+  clippy, the Slint crate after the merge, `src-tauri` with the changed
+  `create_project`.
+- Behaviour changes it reports for clients: unknown arguments refused on the
+  moved tools; reads of something that does not exist are refusals rather
+  than null or an empty list; a repeated link or unlink succeeds with
+  `changed: false`; `tm_import_tmx` and `glossary_import_tbx` skip units the
+  target already holds (the desktop and CLI importers still append: a
+  decision is needed); `project_create` returns the existing project for the
+  same folder, name and languages; `tm_ids` optional on `tm_find_matches`.
+- Exceptions to the rules it reports: `file_import` of a `.docx` has no dry
+  run; `file_reimport` and a repeated `file_import` write a ledger operation
+  even when nothing changed.
+- Known gap for the Slint lane: the action form sends every field as a
+  string, so an action with an integer, boolean or object argument is
+  refused from the form until `run_action_with` converts by parameter kind.
+- Next: rerun the registry test and `cargo test -p housecat-headless`, fix
+  what fails, run the workspace suite, clippy and the Slint tests, write its
+  goal-status section, open PR 1.
+
+**H-29, the archive carries the Byron tables** (branch
+`core/archive-byron-tables`, pushed at `0345341`, worktree
+`B:\lab\worktrees\hc-archive`, no PR). `master` (`2dc0b7e`) is merged in.
+
+- Written: codecs and row validation for the four `byron_*` tables; the
+  archive stays format 3 and has 35 tables, or 39 when the project holds a
+  kit, so an archive of a project without kits is written as before. (A
+  format 4 was rejected after probing `master`'s reader: it sends a format-4
+  file to the format-2 reader, which calls it corrupt, while a 39-table
+  format-3 file is refused with "manifest lists 39 tables, the codec has
+  35".) `refuse_byron_kit_content` is removed; kit rows join the closure, the
+  semantic checks and the collision plan. `diff_kit` reports a missing kit
+  folder by name, and there is a new `relocate_kit` with a CLI subcommand
+  (beyond the brief; no registry action).
+- Tested: `cargo test -p housecat-core --lib archive_kits` 9 passed, before
+  the merge of `master`; an earlier `--lib archive` run was 83 passed, 1
+  failed (a test setup fault, since fixed).
+- Not tested: anything on the merged tree; the full core suite (its log
+  `D:\build\housecat\logs\archive-core-full.*` is from a run cut off by
+  the pause and is not valid); the `relocate-kit` subcommand has never been
+  compiled; clippy; the workspace suite.
+- **A finding it reports, not verified by the lane agent and not fixed:**
+  no production code adopts a project file's source generation into the
+  asset store (only tests do), so `backup_project_v3` of any project that
+  has files stops with `asset_snapshot_unavailable`, kit or no kit. If that
+  is right, journey H-29 does not work for a real project today and that is
+  the next thing to establish.
+- Next: `cargo test -p housecat-core --no-fail-fast`, clippy, the workspace
+  suite, the goal-status section, open the PR.
 ## Thirty MCP tools moved onto the action registry (PR 1 of 3)
 
 Branch `agent/registry-migration`.

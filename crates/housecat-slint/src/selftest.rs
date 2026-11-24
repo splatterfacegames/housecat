@@ -51,6 +51,9 @@ const SCENE_LINES: usize = 4;
 /// A game's string table: nested keys, a value that is not a string, and an
 /// indentation a translator's tool has no business changing.
 const STRINGS: &str = "{\n    \"menu\": {\n        \"start\": \"はじめる\",\n        \"quit\": \"やめる\"\n    },\n    \"build\": 3\n}\n";
+/// UI strings with inline markup and placeholders, as in the H-09 storyboard.
+const UI_STRINGS: &str = "{\n  \"hint\": \"Press <b>{key}</b> to light the lantern.\",\n  \"found\": \"You found {count} lanterns.\"\n}\n";
+
 /// What the game must get back after one string is translated: the same
 /// bytes with that one value replaced.
 const STRINGS_DELIVERED: &str = "{\n    \"menu\": {\n        \"start\": \"Start\",\n        \"quit\": \"やめる\"\n    },\n    \"build\": 3\n}\n";
@@ -72,6 +75,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-08", "Translate a line and confirm it"),
     ("H-31", "How much is left"),
     ("H-04", "Hand back files the engine still loads"),
+    ("H-09", "Don't let me break tags and placeholders"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -91,11 +95,19 @@ const STEPS: &[Step] = &[
     step("H-04", "the string table opens and one string is translated", translate_one_string),
     step("H-04", "Ctrl+K opens the command palette", open_palette),
     step("H-04", "typing finds the export command", find_export_command),
-    step("H-04", "Down and Enter open the export form, asking only for where to write", open_export_form),
+    step("H-04", "Enter opens the export form, asking only for where to write", open_export_form),
     step("H-04", "the path is typed and a preview writes nothing", preview_export),
     step("H-04", "Enter in the form writes the file", run_export),
     step("H-04", "the delivered file differs from the source only by the translation", delivered_bytes),
     step("H-04", "Escape closes the form", close_export_form),
+    step("H-09", "the source's tags are counted and the target needs all three", tags_are_counted),
+    step("H-09", "F9 inserts the source's tags in order", insert_tags_by_key),
+    step("H-09", "the caret steps over a tag and typing cannot land inside one", caret_steps_over_a_tag),
+    step("H-09", "Backspace removes a tag whole and Ctrl+Z puts it back", backspace_takes_a_tag_whole),
+    step("H-09", "the confirmed line has every tag, and QA finds nothing", tagged_line_is_clean),
+    step("H-09", "a line confirmed without its placeholder is counted short and flagged by QA", missing_placeholder_is_flagged),
+    step("H-09", "inserting the placeholder clears the count and the finding", inserting_it_fixes_the_line),
+    step("H-09", "the exported file has the markup whole", exported_markup_is_whole),
 ];
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
@@ -180,7 +192,7 @@ fn open_project(app: &App, _dir: &Path) -> Result<String, String> {
     check(app.window.get_current_project() == -1, "a project was open before one was chosen")?;
     app.window.invoke_project_chosen(0);
     check(app.window.get_current_project() == 0, "choosing the project did not open it")?;
-    check(app.window.get_files().row_count() == 2, "the project's two files are not listed")?;
+    check(app.window.get_files().row_count() == 3, "the project's three files are not listed")?;
     let scene = app
         .window
         .get_files()
@@ -193,7 +205,7 @@ fn open_project(app: &App, _dir: &Path) -> Result<String, String> {
     check(rows == SCENE_LINES, format!("{rows} rows in the grid, expected {SCENE_LINES}"))?;
     let first = app.window.get_segments().row_data(0).ok_or("the grid has no first row")?;
     check(first.source_plain == "「おはよう。」", format!("first source is {:?}", first.source_plain))?;
-    Ok(format!("1 project, 2 files, {rows} rows in scene.txt (project and files seeded: the window cannot create or import yet)"))
+    Ok(format!("1 project, 3 files, {rows} rows in scene.txt (project and files seeded: the window cannot create or import yet)"))
 }
 
 fn walk_grid(app: &App, _dir: &Path) -> Result<String, String> {
@@ -289,7 +301,33 @@ fn stale_edit_is_refused(app: &App, _dir: &Path) -> Result<String, String> {
     check(app.window.get_current_row() == 1, "the window is not on line 2")?;
     app.window.invoke_focus_target();
     type_text(app, "Overwritten");
+    // If the keys did not arrive there is nothing to refuse, and the next
+    // step would pass for the wrong reason.
+    check(
+        app.window.get_target_text() == "Overwritten",
+        format!("the typing did not reach the editor: {:?}", app.window.get_target_text()),
+    )?;
+    check(status_bar(app).iter().any(|item| item == "Unsaved"), "the typed text is not pending")?;
     chord(app, Key::Control, "s");
+    // Ctrl+S saves at once; the refusal is immediate, not left to autosave.
+    check(
+        !status_bar(app).iter().any(|item| item == "Unsaved"),
+        format!(
+            "Ctrl+S did not attempt the save (still marked Unsaved); keyboard focus: {}; modal depth {}, palette open {}, editor {:?}",
+            // An element reports focus only while its window is the active
+            // one, so "nothing" also covers a window that lost the foreground.
+            if app.window.get_target_focused() {
+                "the target editor"
+            } else if app.window.get_grid_focused() {
+                "the grid"
+            } else {
+                "nothing (no element has it, or the window is not active)"
+            },
+            app.window.global::<crate::ShellRuntime>().get_modal_depth(),
+            app.window.global::<crate::ShellCommands>().get_palette_open(),
+            app.window.get_target_text(),
+        ),
+    )?;
     Ok("typed over a line another writer had changed, then Ctrl+S".into())
 }
 
@@ -301,7 +339,11 @@ fn stale_edit_kept_theirs(app: &App, _dir: &Path) -> Result<String, String> {
     )?;
     check(segment.revision == 1, format!("revision {} after a refused edit", segment.revision))?;
     let row = app.window.get_segments().row_data(1).ok_or("no second row")?;
-    check(row.target == "The bridge was quiet.", format!("the grid row was not reloaded: {:?}", row.target))?;
+    if row.target != "The bridge was quiet." {
+        // The refusal reloads the row when the save is attempted. On a busy
+        // machine that has been seen to land a tick late, so this waits.
+        return Err(format!("{WAIT}the grid row was not reloaded: {:?}", row.target));
+    }
     let operations = ledger(app, segment)?;
     check(
         operations.iter().filter(|(_, actor)| actor == "selftest:other-writer").count() == 1,
@@ -406,7 +448,6 @@ fn open_export_form(app: &App, dir: &Path) -> Result<String, String> {
         // Once only: the palette needs a tick to list the match before Enter
         // can choose it, and a retry must not press Enter into the form.
         if !app.selftest_flag.replace(true) {
-            press(app, Key::DownArrow);
             press(app, Key::Return);
         }
         if !app.window.get_action_form_open() {
@@ -472,6 +513,156 @@ fn close_export_form(app: &App, _dir: &Path) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
+// H-09: don't let me break tags and placeholders
+// ---------------------------------------------------------------------------
+
+/// The rule ids QA raised for the stored segment at `row` of the open file
+/// that concern tags or placeholders.
+fn markup_findings(app: &App, row: usize) -> Result<Vec<String>, String> {
+    let segment = stored(app)?.into_iter().nth(row).ok_or("no such row")?;
+    let result = housecat_core::services::qa::run_segment_qa(&database(app), &segment.id, None)
+        .map_err(|error| error.to_string())?;
+    Ok(result
+        .issues
+        .iter()
+        .map(|issue| issue.rule_id.clone())
+        .filter(|rule| rule.contains("tag") || rule.contains("placeholder") || rule.contains("printf") || rule.contains("messageformat"))
+        .collect())
+}
+
+fn tags_are_counted(app: &App, _dir: &Path) -> Result<String, String> {
+    let index = app
+        .window
+        .get_files()
+        .iter()
+        .position(|entry| entry.title == "ui.json")
+        .ok_or("ui.json is not in the file list")?;
+    app.window.invoke_file_chosen(index as i32);
+    let hint = app
+        .window
+        .get_segments()
+        .iter()
+        .position(|row| row.source_plain == "Press <b>{key}</b> to light the lantern.")
+        .ok_or("the hint string is not in the grid")?;
+    app.window.invoke_select_row(hint as i32);
+    check(app.window.get_tag_counter() == "Tags 0 of 3", format!("the counter says {:?}", app.window.get_tag_counter()))?;
+    check(!app.window.get_tags_complete(), "an empty target is shown as complete")?;
+    Ok("Tags 0 of 3".into())
+}
+
+fn insert_tags_by_key(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_target();
+    for expected in ["<b>", "<b>{key}", "<b>{key}</b>"] {
+        press(app, Key::F9);
+        check(
+            app.window.get_target_text() == expected,
+            format!("after inserting, the target is {:?}, expected {expected:?}", app.window.get_target_text()),
+        )?;
+    }
+    check(app.window.get_tag_counter() == "Tags 3 of 3", format!("the counter says {:?}", app.window.get_tag_counter()))?;
+    check(app.window.get_tags_complete(), "all three are placed but the counter is not marked complete")?;
+    type_text(app, "を押して提灯を灯す");
+    check(
+        app.window.get_target_text() == "<b>{key}</b>を押して提灯を灯す",
+        format!("the target is {:?}", app.window.get_target_text()),
+    )?;
+    let decorations = app.window.get_target_decorations();
+    check(
+        decorations.row_count() == 3 && decorations.iter().all(|mark| mark.atomic),
+        format!("{} marks in the editor, expected 3 atomic ones", decorations.row_count()),
+    )?;
+    Ok("<b>, {key}, </b> inserted by three key presses, then the sentence typed".into())
+}
+
+fn caret_steps_over_a_tag(app: &App, _dir: &Path) -> Result<String, String> {
+    // Home, then Right once: the caret must be after "<b>", not inside it.
+    chord(app, Key::Control, Key::Home);
+    press(app, Key::RightArrow);
+    let caret = app.window.get_target_cursor();
+    check(caret == 3, format!("one Right from the start put the caret at byte {caret}, expected 3 (after <b>)"))?;
+    type_text(app, "X");
+    check(
+        app.window.get_target_text() == "<b>X{key}</b>を押して提灯を灯す",
+        format!("typing landed inside a tag: {:?}", app.window.get_target_text()),
+    )?;
+    Ok("Right from the start lands after <b>; a typed letter goes between the tags".into())
+}
+
+fn backspace_takes_a_tag_whole(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Backspace);
+    check(app.window.get_target_text() == "<b>{key}</b>を押して提灯を灯す", "Backspace did not remove the typed letter")?;
+    press(app, Key::Backspace);
+    check(
+        app.window.get_target_text() == "{key}</b>を押して提灯を灯す",
+        format!("Backspace after a tag left {:?}", app.window.get_target_text()),
+    )?;
+    check(app.window.get_tag_counter() == "Tags 2 of 3", format!("the counter says {:?}", app.window.get_tag_counter()))?;
+    chord(app, Key::Control, "z");
+    check(
+        app.window.get_target_text() == "<b>{key}</b>を押して提灯を灯す",
+        format!("Ctrl+Z gave {:?}", app.window.get_target_text()),
+    )?;
+    check(app.window.get_tag_counter() == "Tags 3 of 3", "the counter did not follow the undo")?;
+    Ok("one Backspace removed <b> whole (Tags 2 of 3); Ctrl+Z restored it".into())
+}
+
+fn tagged_line_is_clean(app: &App, _dir: &Path) -> Result<String, String> {
+    let row = app.window.get_current_row().max(0) as usize;
+    chord(app, Key::Control, Key::Return);
+    let segment = stored(app)?.into_iter().nth(row).ok_or("no such row")?;
+    check(
+        segment.target == "<b>{key}</b>を押して提灯を灯す" && segment.status == SegmentStatus::Reviewed,
+        format!("stored {:?} / {:?}", segment.target, segment.status),
+    )?;
+    let findings = markup_findings(app, row)?;
+    check(findings.is_empty(), format!("QA raised {findings:?} on a line with every tag"))?;
+    Ok("stored with all three; no tag or placeholder finding".into())
+}
+
+fn missing_placeholder_is_flagged(app: &App, _dir: &Path) -> Result<String, String> {
+    let found = app
+        .window
+        .get_segments()
+        .iter()
+        .position(|row| row.source_plain == "You found {count} lanterns.")
+        .ok_or("the second string is not in the grid")?;
+    app.window.invoke_select_row(found as i32);
+    app.window.invoke_focus_target();
+    type_text(app, "提灯を見つけた");
+    check(app.window.get_tag_counter() == "Tags 0 of 1", format!("the counter says {:?}", app.window.get_tag_counter()))?;
+    chord(app, Key::Control, "s");
+    let findings = markup_findings(app, found)?;
+    check(!findings.is_empty(), "QA raised nothing for a line that lost {count}")?;
+    Ok(format!("Tags 0 of 1; QA: {}", findings.join(", ")))
+}
+
+fn inserting_it_fixes_the_line(app: &App, _dir: &Path) -> Result<String, String> {
+    let row = app.window.get_current_row().max(0) as usize;
+    press(app, Key::F9);
+    check(
+        app.window.get_target_text() == "提灯を見つけた{count}",
+        format!("the target is {:?}", app.window.get_target_text()),
+    )?;
+    check(app.window.get_tag_counter() == "Tags 1 of 1" && app.window.get_tags_complete(), "the counter is not complete")?;
+    chord(app, Key::Control, Key::Return);
+    let findings = markup_findings(app, row)?;
+    check(findings.is_empty(), format!("QA still raises {findings:?}"))?;
+    Ok("{count} inserted at the caret; Tags 1 of 1; QA clean".into())
+}
+
+fn exported_markup_is_whole(app: &App, dir: &Path) -> Result<String, String> {
+    let out = dir.join("delivered").join("ui.json");
+    let typed = vec![("output_path".to_string(), out.to_string_lossy().to_string())];
+    app.workspace.borrow_mut().run_action_with("file_export", &typed, false)?;
+    let delivered = std::fs::read_to_string(&out).map_err(|error| error.to_string())?;
+    let expected = UI_STRINGS
+        .replace("Press <b>{key}</b> to light the lantern.", "<b>{key}</b>を押して提灯を灯す")
+        .replace("You found {count} lanterns.", "提灯を見つけた{count}");
+    check(delivered == expected, format!("the delivered file is:\n{delivered}"))?;
+    Ok("the delivered JSON has <b>{key}</b> and {count} as typed (exported through the registry action, not the form)".into())
+}
+
+// ---------------------------------------------------------------------------
 // The runner
 // ---------------------------------------------------------------------------
 
@@ -525,6 +716,10 @@ pub fn prepare(dir: &Path) -> Result<PathBuf, String> {
     let scene = project_dir.join("scene.txt");
     std::fs::write(&scene, SCENE).map_err(|error| error.to_string())?;
     file_io::import_file(&db, project.id, &scene, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let ui = project_dir.join("ui.json");
+    std::fs::write(&ui, UI_STRINGS).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &ui, OutsidePlacement::ReferenceInPlace, "desktop:import")
         .map_err(|error| error.to_string())?;
     let strings = project_dir.join("strings.json");
     std::fs::write(&strings, STRINGS).map_err(|error| error.to_string())?;

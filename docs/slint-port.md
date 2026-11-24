@@ -276,7 +276,31 @@ back files the engine still loads: translate one string of a nested JSON
 string table, find "Export this file" in the palette by typing, type the
 destination into the action form, preview writes nothing, Enter writes, and
 the delivered bytes are the source's with that one value replaced). Each
-later slice adds its journey here.
+later slice adds its journey here. **H-09** (don't let me break tags and
+placeholders) is the fourth: the "Tags 0 of 3" counter, F9 inserting `<b>`,
+`{key}` and `</b>` in source order, the caret stepping over a tag, Backspace
+removing one whole and Ctrl+Z restoring it, QA finding nothing on the
+confirmed line, QA flagging a line that lost `{count}` until F9 puts it back,
+and the exported JSON carrying the markup whole.
+
+### Tags and placeholders (H-09)
+
+What counts as a tag or a placeholder is decided in one place,
+`housecat_core::core::protected_spans`, from the patterns the QA rules use,
+so the editor protects exactly what QA later checks. In the target editor
+each is an atomic mark (jethaForge `7c98cd5` and later): the caret cannot rest inside
+one, a selection takes all of it or none, Backspace and Delete remove it
+whole as one undo step. The source pane and the grid mark them too. Beside
+the Target title a counter says how many of the source's the target has
+("Tags 2 of 3", green when complete, and it names extras that are not in the
+source). **F9** inserts the next missing one at the caret; **Ctrl+Insert**
+replaces the target with the source as one undoable edit. Ctrl+Alt+Down, the
+other common binding for inserting a tag, is not dispatched by the shell
+(Ctrl+Alt is AltGr on Windows), so it is not used.
+
+Not built: tag chips drawn as chips rather than boxed text, dragging a tag,
+and the QA panel's "Insert {count}" button from the storyboard (that is the
+QA slice, H-16). Tag pairing and order are checked by QA, not by the editor.
 
 On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
 (it waits for the UI harness lock to be free, because the window takes the
