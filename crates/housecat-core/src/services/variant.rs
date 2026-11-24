@@ -24,7 +24,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::db::{
-    variant_repo, Database, DbError, OperationRepoError, OperationRepository,
+    variant_repo, Commit, Database, DbError, OperationRepoError, OperationRepository,
 };
 use crate::models::{
     ActorId, ApplyOutcome, DocumentUnitVariants, DocumentVariant, DraftKey,
@@ -110,6 +110,17 @@ pub fn edit_document_variant(
     db: &Database,
     request: &EditDocumentVariantRequest,
 ) -> Result<ApplyOutcome<EditDocumentVariantReceipt>, VariantServiceError> {
+    edit_document_variant_with(db, request, Commit::Write)
+}
+
+/// [`edit_document_variant`], kept or rolled back: with [`Commit::RollBack`]
+/// the edit runs on its transaction, which is then dropped, so the outcome is
+/// the one a real edit would give and the operation id is not used up.
+pub fn edit_document_variant_with(
+    db: &Database,
+    request: &EditDocumentVariantRequest,
+    commit: Commit,
+) -> Result<ApplyOutcome<EditDocumentVariantReceipt>, VariantServiceError> {
     let request_json = canonical_edit_variant_request_json(request)?;
     let request_sha256 = sha256(&request_json);
 
@@ -135,7 +146,7 @@ pub fn edit_document_variant(
                 "operation ID is already bound to a different canonical request",
             )
         };
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -161,7 +172,7 @@ pub fn edit_document_variant(
         ($code:expr, $message:expr) => {{
             let outcome = rejected($code, $message);
             record(&outcome)?;
-            tx.commit()?;
+            commit.finish(tx)?;
             return Ok(outcome);
         }};
     }
@@ -285,7 +296,7 @@ pub fn edit_document_variant(
         insert_variant_change(&tx, request.operation_id, &variant, &after)?;
         refresh_plural_mirror(&tx, request.unit_id, &after)?;
     }
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(outcome)
 }
 

@@ -33,14 +33,18 @@
 //! Operations that predate the registry are still hand-written in the front
 //! ends; they move here one journey at a time.
 
+mod batch;
+mod character;
 mod file;
 mod glossary;
 mod kit;
 mod links;
 mod project;
+mod prompt;
 mod qa;
 mod segment;
 mod tm;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -62,10 +66,14 @@ const AREAS: &[&[Action]] = &[
     project::ACTIONS,
     file::ACTIONS,
     segment::ACTIONS,
+    batch::ACTIONS,
     tm::ACTIONS,
     glossary::ACTIONS,
     links::ACTIONS,
     qa::ACTIONS,
+    prompt::ACTIONS,
+    character::ACTIONS,
+    workspace::ACTIONS,
 ];
 
 static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| AREAS.concat());
@@ -92,6 +100,8 @@ pub enum ParamKind {
     Boolean,
     /// A JSON object whose shape the action checks (a patch, a draft key).
     Object,
+    /// A JSON array of such objects (the changes of a batch).
+    ObjectList,
 }
 
 /// What the application can fill in for a parameter without asking, which is
@@ -289,6 +299,16 @@ impl Args<'_> {
         self.values.get(name).filter(|value| value.is_object())
     }
 
+    /// An `Object` or `ObjectList` argument decoded into the type the service
+    /// takes. What does not fit is refused with `shape`, which says what to
+    /// pass.
+    fn decode<T: serde::de::DeserializeOwned>(&self, name: &str, shape: &str) -> Result<T, Failure> {
+        let value = self.values.get(name).cloned().unwrap_or(Value::Null);
+        serde_json::from_value(value).map_err(|error| {
+            Failure::new(format!("`{name}` is not what this action takes: {error}."), shape)
+        })
+    }
+
     /// Who is asking, without the `:local`: `mcp`, `cli`, `desktop`.
     fn surface(&self) -> &str {
         self.actor.split(':').next().unwrap_or("local")
@@ -341,9 +361,10 @@ fn wanted(kind: ParamKind) -> &'static str {
         ParamKind::Uuid => "a UUID string",
         ParamKind::UuidList => "an array of UUID strings",
         ParamKind::TextList => "an array of non-empty strings",
-        ParamKind::Integer => "a whole number",
+        ParamKind::Integer => "a whole number (no larger than 9223372036854775807)",
         ParamKind::Boolean => "true or false",
         ParamKind::Object => "a JSON object",
+        ParamKind::ObjectList => "an array of JSON objects",
     }
 }
 
@@ -357,9 +378,14 @@ fn well_formed(kind: ParamKind, value: &Value) -> bool {
         ParamKind::TextList => value.as_array().is_some_and(|items| {
             items.iter().all(|item| item.as_str().is_some_and(|text| !text.trim().is_empty()))
         }),
-        ParamKind::Integer => value.is_i64() || value.is_u64(),
+        // Only what fits the type every action reads it as: a number above
+        // i64::MAX would otherwise pass here and then read as absent.
+        ParamKind::Integer => value.is_i64(),
         ParamKind::Boolean => value.is_boolean(),
         ParamKind::Object => value.is_object(),
+        ParamKind::ObjectList => {
+            value.as_array().is_some_and(|items| items.iter().all(Value::is_object))
+        }
     }
 }
 
@@ -496,6 +522,7 @@ fn kind_schema(kind: ParamKind) -> Value {
         ParamKind::Integer => json!({ "type": "integer" }),
         ParamKind::Boolean => json!({ "type": "boolean" }),
         ParamKind::Object => json!({ "type": "object" }),
+        ParamKind::ObjectList => json!({ "type": "array", "items": { "type": "object" } }),
     }
 }
 

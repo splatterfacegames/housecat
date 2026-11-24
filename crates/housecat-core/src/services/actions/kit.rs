@@ -279,9 +279,13 @@ fn kit_note_list(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
 fn kit_note_delete(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let note_id = args.text("note_id").unwrap_or_default();
     if args.dry_run {
-        // `delete_note` is the only place that knows whether the id exists,
-        // and it writes; a dry run reports the request without that check.
-        return Ok(json!({ "would_delete": note_id }));
+        // The same answer the delete gives: a note that is not there is
+        // nothing to delete.
+        return Ok(if byron_kit::note_exists(db, note_id).map_err(kit_failure)? {
+            json!({ "would_delete": note_id })
+        } else {
+            json!({ "would_delete": Value::Null, "deleted": Value::Null })
+        });
     }
     match byron_kit::delete_note(db, note_id) {
         Ok(()) => Ok(json!({ "deleted": note_id, "changed": true })),

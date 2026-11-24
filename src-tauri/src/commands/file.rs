@@ -285,6 +285,10 @@ pub(crate) fn write_parsed_file(
         .map_err(|e| e.to_string())
 }
 
+/// Import a TMX file into a memory. Returns how many units were **added**:
+/// a unit the memory already holds (same languages, source, target, context
+/// and voice) is not added again, so importing the same file twice returns 0
+/// the second time.
 #[tauri::command]
 pub async fn import_tmx(
     state: State<'_, AppState>,

@@ -394,8 +394,19 @@ fn every_adapter_reaches_the_shared_archive_services() {
         "restore_workspace_snapshot",
     ];
     for adapter in adapters {
-        let source = std::fs::read_to_string(repo.join(adapter))
+        let mut source = std::fs::read_to_string(repo.join(adapter))
             .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
+        // The MCP server's workspace snapshot tools are actions in the
+        // registry; its project archive tools are still written in the
+        // server. Together they are the MCP adapter.
+        if adapter.ends_with("mcp/server.rs") {
+            source.push_str(
+                &std::fs::read_to_string(
+                    repo.join("crates/housecat-core/src/services/actions/workspace.rs"),
+                )
+                .expect("services/actions/workspace.rs is readable"),
+            );
+        }
         for entry in entries {
             assert!(
                 source.contains(entry),
@@ -448,7 +459,8 @@ fn every_adapter_reaches_the_shared_bilingual_import() {
     let adapters = [
         "src-tauri/src/commands/file.rs",
         "crates/housecat-headless/src/cli/tm.rs",
-        "crates/housecat-headless/src/mcp/server.rs",
+        // The MCP tool `tm_import_bilingual` is an action in the registry.
+        "crates/housecat-core/src/services/actions/tm.rs",
     ];
     for adapter in adapters {
         let source = std::fs::read_to_string(repo.join(adapter))
@@ -530,7 +542,9 @@ fn every_adapter_reaches_the_shared_variant_service() {
     let editors = [
         "src-tauri/src/commands/variant.rs",
         "crates/housecat-headless/src/cli/segment.rs",
-        "crates/housecat-headless/src/mcp/server.rs",
+        // The MCP tools `segment_variants` and `segment_variant_edit` are
+        // actions in the registry.
+        "crates/housecat-core/src/services/actions/segment.rs",
     ];
     for adapter in editors {
         let source = std::fs::read_to_string(repo.join(adapter))
@@ -565,11 +579,15 @@ fn every_adapter_reaches_the_shared_variant_service() {
         // The MCP server's `file_import` and `file_export` are actions in
         // the registry (`services::actions`), which every registry front end
         // dispatches to; the registry's own calls are checked below.
+        // ...which holds only if the registry really has the action: a name
+        // the server merely does not dispatch proves nothing.
         let registry_tool = |name: &str| {
             adapter.ends_with("mcp/server.rs")
                 && source.contains("services::actions::find(")
                 && !source.contains(&format!("\"{name}\" =>"))
+                && housecat_core::services::actions::find(name).is_some()
         };
+        assert!(!registry_tool("no_such_action"), "a tool nobody defines is not a registry tool");
         assert!(
             source.contains("index_po_file_variants")
                 || source.contains("file_io::import_file(")

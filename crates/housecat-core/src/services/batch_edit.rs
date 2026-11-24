@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{
-    Database, NewOperationDispatch, OperationRepoError, OperationRepository, RevisionSourceType,
+    Commit, Database, NewOperationDispatch, OperationRepoError, OperationRepository, RevisionSourceType,
     StoredOperation, StoredOperationDispatch,
 };
 use crate::db::NewOperationChangeV2;
@@ -971,6 +971,7 @@ fn operation_envelope(
         request_sha256: sha256(&request_json),
         request_json,
         legacy_source_type: RevisionSourceType::Human,
+        commit: Commit::Write,
     }
 }
 
@@ -982,20 +983,34 @@ fn stage_operation(
 ) -> Result<StageResult, EditServiceError> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let state = match inspect_operation_state(&tx, project_id, operation, request)? {
+    let state = stage_operation_in_tx(&tx, project_id, operation, request)?;
+    tx.commit()?;
+    Ok(state)
+}
+
+/// [`stage_operation`] on the caller's transaction. A preview stages on the
+/// same transaction as the data it then plans, so that rolling it back takes
+/// the staged dispatch with everything else.
+fn stage_operation_in_tx(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    request: &CanonicalKnownRequest,
+) -> Result<StageResult, EditServiceError> {
+    let state = match inspect_operation_state(tx, project_id, operation, request)? {
         OperationState::Absent => {
             // Schema 2 has no representability preflight: present-empty is
             // representable, so only project existence is checked before
             // the pending dispatch is inserted.
             let unstaged = if request.is_v2() {
-                preflight_new_v2(&tx, request)?.map(StageResult::UnstagedV2)
+                preflight_new_v2(tx, request)?.map(StageResult::UnstagedV2)
             } else {
-                preflight_new_v1(&tx, operation, request)?.map(StageResult::Unstaged)
+                preflight_new_v1(tx, operation, request)?.map(StageResult::Unstaged)
             };
             if let Some(unstaged) = unstaged {
                 unstaged
             } else {
-                OperationRepository::new(&tx)
+                OperationRepository::new(tx)
                     .insert_dispatch(&new_dispatch(project_id, operation))?;
                 StageResult::Pending
             }
@@ -1004,7 +1019,6 @@ fn stage_operation(
         OperationState::TerminalV2(outcome) => StageResult::TerminalV2(outcome),
         OperationState::Pending => StageResult::Pending,
     };
-    tx.commit()?;
     Ok(state)
 }
 
@@ -2050,7 +2064,7 @@ pub fn resume_batch_operation(
             "schema-2 dispatches resume through resume_batch_operation_v2",
         ));
     }
-    match resume_known_request(db, request.operation_id, known)? {
+    match resume_known_request(db, request.operation_id, known, Commit::Write)? {
         ResumedBatchOutcome::V1(outcome) => Ok(outcome),
         ResumedBatchOutcome::V2(_) => Err(invalid_stored(
             "schema-1 dispatch resumed to a schema-2 outcome",
@@ -2065,8 +2079,24 @@ pub fn resume_batch_operation_v2(
     db: &Database,
     request: &ResumeBatchOperationRequest,
 ) -> Result<ResumedBatchOutcome, EditServiceError> {
+    resume_batch_operation_v2_with(db, request, Commit::Write)
+}
+
+/// [`resume_batch_operation_v2`], kept or rolled back. A schema-2 dispatch
+/// previews exactly; a schema-1 dispatch has no preview
+/// ([`EditServiceError::NoPreview`]).
+pub fn resume_batch_operation_v2_with(
+    db: &Database,
+    request: &ResumeBatchOperationRequest,
+    commit: Commit,
+) -> Result<ResumedBatchOutcome, EditServiceError> {
     let known = resumable_request(db, request)?;
-    resume_known_request(db, request.operation_id, known)
+    if commit.is_preview() && !known.is_v2() {
+        return Err(EditServiceError::NoPreview(
+            "a schema-1 batch dispatch is replayed by the schema-1 engine, which has no rollback mode",
+        ));
+    }
+    resume_known_request(db, request.operation_id, known, commit)
 }
 
 fn resumable_request(
@@ -2113,6 +2143,7 @@ fn resume_known_request(
     db: &Database,
     operation_id: OperationId,
     known: CanonicalKnownRequest,
+    commit: Commit,
 ) -> Result<ResumedBatchOutcome, EditServiceError> {
     Ok(match known {
         CanonicalKnownRequest::Direct(canonical) => ResumedBatchOutcome::V1(apply_segment_batch(
@@ -2147,7 +2178,7 @@ fn resume_known_request(
             },
         )?),
         CanonicalKnownRequest::DirectV2(canonical) => {
-            ResumedBatchOutcome::V2(apply_segment_batch_v2(
+            ResumedBatchOutcome::V2(apply_segment_batch_v2_with(
                 db,
                 &BatchSegmentEditRequestV2 {
                     operation_id,
@@ -2156,10 +2187,11 @@ fn resume_known_request(
                     project_id: canonical.project_id,
                     changes: canonical.changes,
                 },
+                commit,
             )?)
         }
         CanonicalKnownRequest::GridV2(canonical) => {
-            ResumedBatchOutcome::V2(apply_grid_propagation_v2(
+            ResumedBatchOutcome::V2(apply_grid_propagation_v2_with(
                 db,
                 &GridPropagationRequestV2 {
                     operation_id,
@@ -2168,10 +2200,11 @@ fn resume_known_request(
                     scope_file_id: canonical.scope_file_id,
                     groups: canonical.groups,
                 },
+                commit,
             )?)
         }
         CanonicalKnownRequest::UndoV2(canonical) => {
-            ResumedBatchOutcome::V2(undo_segment_batch_v2(
+            ResumedBatchOutcome::V2(undo_segment_batch_v2_with(
                 db,
                 &UndoSegmentBatchRequestV2 {
                     operation_id,
@@ -2179,6 +2212,7 @@ fn resume_known_request(
                     project_id: canonical.project_id,
                     original_operation_id: canonical.original_operation_id,
                 },
+                commit,
             )?)
         }
     })
@@ -3525,6 +3559,22 @@ fn stage_v2(
     }
 }
 
+/// [`stage_v2`] for a preview: staged on the data transaction itself.
+fn stage_v2_in_tx(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    known: &CanonicalKnownRequest,
+) -> Result<Option<ApplyOutcome<BatchEditReceiptV2>>, EditServiceError> {
+    match stage_operation_in_tx(tx, project_id, operation, known)? {
+        StageResult::TerminalV2(outcome) | StageResult::UnstagedV2(outcome) => Ok(Some(outcome)),
+        StageResult::Terminal(_) | StageResult::Unstaged(_) => Err(invalid_stored(
+            "schema-2 request resolved to a schema-1 terminal outcome",
+        )),
+        StageResult::Pending => Ok(None),
+    }
+}
+
 fn terminal_or_pending_v2(
     tx: &Transaction<'_>,
     project_id: Uuid,
@@ -3573,7 +3623,7 @@ fn commit_outcome_v2(
         )?;
         repo.complete_dispatch(&new_dispatch(project_id, operation))?;
     }
-    tx.commit()?;
+    operation.commit.finish(tx)?;
     Ok(outcome)
 }
 
@@ -3794,15 +3844,47 @@ pub(crate) fn apply_segment_batch_v2_with_failpoints(
     request: &BatchSegmentEditRequestV2,
     failpoints: BatchFailPoints<'_>,
 ) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
-    let (operation, known) = batch_v2_envelope(request)?;
-    if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
-        return Ok(outcome);
+    apply_segment_batch_v2_inner(db, request, failpoints, Commit::Write)
+}
+
+/// [`apply_segment_batch_v2`], kept or rolled back. With
+/// [`Commit::RollBack`] the batch is staged, planned and written on one
+/// transaction that is then dropped: the outcome is the one a real run would
+/// give, and neither the dispatch nor the operation id is used up.
+pub fn apply_segment_batch_v2_with(
+    db: &Database,
+    request: &BatchSegmentEditRequestV2,
+    commit: Commit,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    apply_segment_batch_v2_inner(db, request, BatchFailPoints::default(), commit)
+}
+
+fn apply_segment_batch_v2_inner(
+    db: &Database,
+    request: &BatchSegmentEditRequestV2,
+    failpoints: BatchFailPoints<'_>,
+    commit: Commit,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let (mut operation, known) = batch_v2_envelope(request)?;
+    operation.commit = commit;
+    // A real run stages its dispatch durably first, on a transaction of its
+    // own, so a crash between the two is recoverable. A preview stages on
+    // the data transaction and rolls both back together.
+    if !commit.is_preview() {
+        if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
+            return Ok(outcome);
+        }
     }
 
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if commit.is_preview() {
+        if let Some(outcome) = stage_v2_in_tx(&tx, request.project_id, &operation, &known)? {
+            return Ok(outcome);
+        }
+    }
     if let Some(outcome) = terminal_or_pending_v2(&tx, request.project_id, &operation, &known)? {
-        tx.commit()?;
+        operation.commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -3975,7 +4057,7 @@ pub(crate) fn apply_segment_batch_v2_with_failpoints(
     }
     let outcome = apply_planned_changes_v2(&tx, &operation, &planned, failpoints.after_cas)?;
     complete_dispatch(&tx, request.project_id, &operation)?;
-    tx.commit()?;
+    operation.commit.finish(tx)?;
     Ok(outcome)
 }
 
@@ -4004,15 +4086,45 @@ pub(crate) fn apply_grid_propagation_v2_with_failpoints(
     request: &GridPropagationRequestV2,
     failpoints: BatchFailPoints<'_>,
 ) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
-    let (operation, known) = grid_v2_envelope(request)?;
-    if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
-        return Ok(outcome);
+    apply_grid_propagation_v2_inner(db, request, failpoints, Commit::Write)
+}
+
+/// [`apply_grid_propagation_v2`], kept or rolled back (see
+/// [`apply_segment_batch_v2_with`]).
+pub fn apply_grid_propagation_v2_with(
+    db: &Database,
+    request: &GridPropagationRequestV2,
+    commit: Commit,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    apply_grid_propagation_v2_inner(db, request, BatchFailPoints::default(), commit)
+}
+
+fn apply_grid_propagation_v2_inner(
+    db: &Database,
+    request: &GridPropagationRequestV2,
+    failpoints: BatchFailPoints<'_>,
+    commit: Commit,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let (mut operation, known) = grid_v2_envelope(request)?;
+    operation.commit = commit;
+    // A real run stages its dispatch durably first, on a transaction of its
+    // own, so a crash between the two is recoverable. A preview stages on
+    // the data transaction and rolls both back together.
+    if !commit.is_preview() {
+        if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
+            return Ok(outcome);
+        }
     }
 
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if commit.is_preview() {
+        if let Some(outcome) = stage_v2_in_tx(&tx, request.project_id, &operation, &known)? {
+            return Ok(outcome);
+        }
+    }
     if let Some(outcome) = terminal_or_pending_v2(&tx, request.project_id, &operation, &known)? {
-        tx.commit()?;
+        operation.commit.finish(tx)?;
         return Ok(outcome);
     }
     if !valid_scoped_actor(&request.actor_id) {
@@ -4239,7 +4351,7 @@ pub(crate) fn apply_grid_propagation_v2_with_failpoints(
     }
     let outcome = apply_planned_changes_v2(&tx, &operation, &planned, failpoints.after_cas)?;
     complete_dispatch(&tx, request.project_id, &operation)?;
-    tx.commit()?;
+    operation.commit.finish(tx)?;
     Ok(outcome)
 }
 
@@ -4337,15 +4449,36 @@ pub fn undo_segment_batch_v2(
     db: &Database,
     request: &UndoSegmentBatchRequestV2,
 ) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
-    let (operation, known) = undo_v2_envelope(request)?;
-    if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
-        return Ok(outcome);
+    undo_segment_batch_v2_with(db, request, Commit::Write)
+}
+
+/// [`undo_segment_batch_v2`], kept or rolled back (see
+/// [`apply_segment_batch_v2_with`]).
+pub fn undo_segment_batch_v2_with(
+    db: &Database,
+    request: &UndoSegmentBatchRequestV2,
+    commit: Commit,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    let (mut operation, known) = undo_v2_envelope(request)?;
+    operation.commit = commit;
+    // A real run stages its dispatch durably first, on a transaction of its
+    // own, so a crash between the two is recoverable. A preview stages on
+    // the data transaction and rolls both back together.
+    if !commit.is_preview() {
+        if let Some(outcome) = stage_v2(db, request.project_id, &operation, &known)? {
+            return Ok(outcome);
+        }
     }
 
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if commit.is_preview() {
+        if let Some(outcome) = stage_v2_in_tx(&tx, request.project_id, &operation, &known)? {
+            return Ok(outcome);
+        }
+    }
     if let Some(outcome) = terminal_or_pending_v2(&tx, request.project_id, &operation, &known)? {
-        tx.commit()?;
+        operation.commit.finish(tx)?;
         return Ok(outcome);
     }
     if !valid_scoped_actor(&request.actor_id) {
@@ -4463,7 +4596,7 @@ pub fn undo_segment_batch_v2(
 
     let outcome = apply_planned_changes_v2(&tx, &operation, &planned, None)?;
     complete_dispatch(&tx, request.project_id, &operation)?;
-    tx.commit()?;
+    operation.commit.finish(tx)?;
     Ok(outcome)
 }
 
