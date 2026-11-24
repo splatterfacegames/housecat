@@ -87,7 +87,9 @@ fn pos_from_tbx(value: &str) -> PartOfSpeech {
 
 /// Import a TBX file into the glossary `glossary_id`.
 ///
-/// Returns the number of entries inserted. The whole batch lands in a single
+/// Returns the number of entries **added**: an entry the glossary already
+/// holds is not added again ([`TbxImportOptions::skip_existing`] says what
+/// that means). The whole batch lands in a single
 /// transaction, so a malformed file or a late write failure leaves the
 /// glossary untouched.
 pub fn import_tbx(
@@ -104,8 +106,11 @@ pub fn import_tbx(
 pub struct TbxImportOptions {
     /// Keep the import or roll it back (a preview).
     pub commit: Commit,
-    /// Leave out an entry the glossary already holds with the same terms and
-    /// descriptive fields, so importing the same file again adds nothing.
+    /// Leave out an entry the glossary already holds, so importing the same
+    /// file again adds nothing. "Already holds" is: the same source term,
+    /// target term, part of speech, both definitions, subject, notes, and the
+    /// three lists (source synonyms, target synonyms, forbidden terms). Status,
+    /// examples, case and exact-match flags and dates are not compared.
     /// [`import_tbx`], which the desktop app, the CLI and the registry action
     /// all reach, sets it.
     pub skip_existing: bool,
@@ -146,7 +151,10 @@ pub fn import_tbx_with(
 
     let read = entries.len();
     let mut conn = db.get()?;
-    let tx = conn.transaction().map_err(DbError::from)?;
+    // IMMEDIATE: it reads what the glossary holds before it writes.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(DbError::from)?;
     if options.skip_existing {
         let stored = glossary_repo::stored_entry_keys(&tx, &glossary_id)?;
         entries.retain(|entry| !stored.contains(&glossary_repo::entry_key(entry)));

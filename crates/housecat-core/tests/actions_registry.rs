@@ -68,6 +68,14 @@ fn dump(db: &Database) -> Vec<String> {
         "project_glossary_links",
         "operations",
         "operation_changes",
+        "operation_dispatches",
+        "operation_project_provenance",
+        "edit_drafts",
+        "draft_source_contexts",
+        "document_units",
+        "document_variants",
+        "document_file_snapshots",
+        "tu_fts",
     ] {
         let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1")).unwrap();
         let columns = stmt.column_count();
@@ -87,6 +95,10 @@ fn dump(db: &Database) -> Vec<String> {
     out
 }
 
+/// Tools that predate the registry and are not `noun_verb`. They keep their
+/// names; each is a candidate for a rename with an alias.
+const KEPT_NAMES: &[&str] = &["pretranslate"];
+
 #[test]
 fn every_action_follows_the_naming_and_description_rules() {
     let mut seen = std::collections::HashSet::new();
@@ -94,9 +106,9 @@ fn every_action_follows_the_naming_and_description_rules() {
         let spec = &action.spec;
         assert!(seen.insert(spec.id), "{} is registered twice", spec.id);
         assert!(
-            // A digit only for a tool that kept the name its callers already
-            // use (`segment_edit_v2`).
-            spec.id.contains('_')
+            // A digit, or a single word, only for a tool that kept the name
+            // its callers already use (`segment_edit_v2`, `pretranslate`).
+            (spec.id.contains('_') || KEPT_NAMES.contains(&spec.id))
                 && spec.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
             "{} is not snake_case noun_verb",
             spec.id
@@ -323,7 +335,10 @@ fn kit_diff_reads_only_and_names_affected_segments() {
 fn the_palette_offers_what_the_open_project_and_file_can_supply() {
     // With nothing open: only what needs nothing.
     let nothing: Vec<&str> = actions::palette(&[]).iter().map(|spec| spec.id).collect();
-    assert_eq!(nothing, ["project_list", "tm_list", "glossary_list", "qa_check"]);
+    assert_eq!(
+        nothing,
+        ["project_list", "tm_list", "glossary_list", "qa_check", "prompt_list", "character_list"]
+    );
 
     let with_project: Vec<&str> =
         actions::palette(&[Context::Project]).iter().map(|spec| spec.id).collect();
@@ -331,8 +346,9 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
         with_project,
         [
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
-            "project_files", "segment_list", "tm_list", "glossary_list", "project_tm_links",
-            "project_glossary_links", "qa_check",
+            "project_files", "segment_list", "tm_list", "pretranslate", "glossary_list",
+            "project_tm_links", "project_glossary_links", "qa_check", "prompt_list",
+            "character_list",
         ]
     );
 
@@ -345,13 +361,16 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
         [
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "file_reimport", "file_set_aside", "file_restore_removed",
-            "segment_list", "tm_list", "glossary_list", "project_tm_links",
-            "project_glossary_links", "qa_check",
+            "segment_list", "tm_list", "pretranslate", "glossary_list", "project_tm_links",
+            "project_glossary_links", "qa_check", "prompt_list", "character_list",
         ]
     );
     // An edit that carries an operation id and an expected revision is a
     // program's call; no palette lists it, whatever is open.
-    for id in ["segment_update", "segment_edit_v2", "segment_confirm"] {
+    for id in [
+        "segment_update", "segment_edit_v2", "segment_confirm", "segment_variant_edit",
+        "segment_batch_v2", "segment_grid_v2", "segment_undo_v2", "segment_resume_v2",
+    ] {
         assert!(!actions::find(id).unwrap().spec.palette, "{id}");
     }
 }
@@ -1282,4 +1301,191 @@ fn project_links_have_dry_runs_and_are_safe_to_repeat() {
     assert_eq!(run(&w, "project_tm_link", read_only).unwrap()["changed"], false);
     let writable = run(&w, "project_tm_link", json!({ "project_id": project, "tm_id": tm_id })).unwrap_err();
     assert!(writable.next.contains("project_tm_relink"), "{writable}");
+}
+
+// ============================================================
+// Review of the first move (PR #53): one test per finding
+// ============================================================
+
+/// A number too large for the type every action reads it as is refused, not
+/// read as absent (which made `expected_revision` 0, or skipped the check).
+#[test]
+fn an_integer_that_does_not_fit_is_refused() {
+    let s = scene();
+    let w = &s.w;
+    let before = dump(&w.db);
+    let huge = json!(u64::MAX);
+    for (tool, arguments) in [
+        (
+            "segment_update",
+            json!({ "id": s.segments[0], "operation_id": Uuid::new_v4(), "target": "x", "expected_revision": huge }),
+        ),
+        (
+            "segment_edit_v2",
+            json!({ "segment_id": s.segments[0], "operation_id": Uuid::new_v4(), "patch": { "target": "unset" }, "expected_revision": huge }),
+        ),
+        (
+            "segment_confirm",
+            json!({ "segment_id": s.segments[0], "operation_id": Uuid::new_v4(), "expected_revision": huge }),
+        ),
+        ("segment_list", json!({ "project_id": w.project_id, "limit": huge })),
+    ] {
+        let refused = run(w, tool, arguments).unwrap_err();
+        assert!(refused.error.contains("whole number"), "{tool}: {refused}");
+        assert!(refused.next.contains("Correct it"), "{tool}: {refused}");
+    }
+    // A revision is never negative either, and the refusal says where to
+    // read the real one.
+    for tool in ["segment_confirm", "segment_edit_v2"] {
+        let refused = run(
+            w,
+            tool,
+            json!({ "segment_id": s.segments[0], "operation_id": Uuid::new_v4(), "patch": { "target": "unset" }, "expected_revision": -1 })
+                .as_object()
+                .map(|all| {
+                    let mut all = all.clone();
+                    if tool == "segment_confirm" {
+                        all.remove("patch");
+                    }
+                    Value::Object(all)
+                })
+                .unwrap(),
+        )
+        .unwrap_err();
+        assert!(refused.error.contains("never negative"), "{tool}: {refused}");
+        assert!(refused.next.contains("segment_get"), "{tool}: {refused}");
+    }
+    assert_eq!(dump(&w.db), before);
+}
+
+/// For the read, a null status is no filter, as it was; only the write
+/// refuses a status sent as null.
+#[test]
+fn a_null_status_is_no_filter_for_segment_list() {
+    let s = scene();
+    let listed = run(&s.w, "segment_list", json!({ "project_id": s.w.project_id, "status": null })).unwrap();
+    assert_eq!(listed["total"], 3);
+    let refused = run(
+        &s.w,
+        "segment_update",
+        json!({ "id": s.segments[0], "operation_id": Uuid::new_v4(), "target": "x", "expected_revision": 0, "status": null }),
+    )
+    .unwrap_err();
+    assert!(refused.error.contains("null"), "{refused}");
+}
+
+/// The project asked for is found even when another project in the same
+/// folder comes first, and a stored relative path is never "the same folder".
+#[test]
+fn project_create_finds_the_exact_project_among_several_in_a_folder() {
+    let w = world();
+    let folder = w.dir.path().join("shared");
+    std::fs::create_dir_all(&folder).unwrap();
+    let repo = ProjectRepository::new(&w.db);
+    let lang = LanguageCode::new_unchecked;
+    let first = Project::new("First".into(), lang("ja"), lang("en"), folder.clone());
+    let second = Project::new("Second".into(), lang("ja"), lang("en"), folder.clone());
+    repo.create_project(&first).unwrap();
+    repo.create_project(&second).unwrap();
+
+    let found = run(
+        &w,
+        "project_create",
+        json!({ "name": "Second", "source_lang": "ja", "target_lang": "en", "path": folder }),
+    )
+    .unwrap();
+    assert_eq!(found["changed"], false, "{found}");
+    assert_eq!(found["id"], json!(second.id));
+    let other = run(
+        &w,
+        "project_create",
+        json!({ "name": "Third", "source_lang": "ja", "target_lang": "en", "path": folder }),
+    )
+    .unwrap_err();
+    assert!(other.error.contains("already the folder"), "{other}");
+
+    // A legacy project stored with a relative path: wherever this process
+    // happens to be running, that is not evidence it lives in `relative`.
+    let relative = std::path::PathBuf::from("legacy-relative-project");
+    repo.create_project(&Project::new("Legacy".into(), lang("ja"), lang("en"), relative.clone())).unwrap();
+    let asked = std::env::current_dir().unwrap().join(&relative);
+    let preview = run(
+        &w,
+        "project_create",
+        json!({ "name": "New", "source_lang": "ja", "target_lang": "en", "path": asked, "dry_run": true }),
+    )
+    .unwrap();
+    assert_eq!(preview["would_create"]["name"], "New", "{preview}");
+
+    // A dry run refuses what creating the folder would trip over.
+    let file = w.dir.path().join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+    for dry_run in [true, false] {
+        let refused = run(
+            &w,
+            "project_create",
+            json!({ "name": "Under a file", "source_lang": "ja", "target_lang": "en", "path": file.join("project"), "dry_run": dry_run }),
+        )
+        .unwrap_err();
+        assert!(refused.error.contains("not a folder"), "{refused}");
+    }
+}
+
+/// An entry stored with NULL where a list goes is the entry an import brings
+/// with an empty list: it is not added a second time.
+#[test]
+fn a_glossary_entry_stored_with_null_lists_is_not_imported_again() {
+    let w = world();
+    let tbx = w.dir.path().join("terms.tbx");
+    std::fs::write(&tbx, TBX).unwrap();
+    let glossary_id = create(&w, "glossary_create", "terms");
+    let request = json!({ "glossary_id": glossary_id, "file_path": tbx });
+    assert_eq!(run(&w, "glossary_import_tbx", request.clone()).unwrap()["imported"], 1);
+    w.db.get()
+        .unwrap()
+        .execute(
+            "UPDATE glossary_entries SET source_synonyms = NULL, target_synonyms = '', forbidden_terms = NULL",
+            [],
+        )
+        .unwrap();
+    let again = run(&w, "glossary_import_tbx", request).unwrap();
+    assert_eq!(again["imported"], 0, "{again}");
+    assert_eq!(again["skipped"], 1);
+    assert_eq!(again["changed"], false);
+}
+
+/// `changed` on a reimport covers every row written: a file whose units only
+/// changed order is a change.
+#[test]
+fn a_reimport_that_only_reorders_units_reports_changed() {
+    let s = scene();
+    let w = &s.w;
+    let scene_path = w.dir.path().join("housecat-project").join("scene.xlf");
+    let reordered = SCENE
+        .replace(r#"<trans-unit id="a"><source>おはよう</source></trans-unit>"#, "@@A@@")
+        .replace(r#"<trans-unit id="b"><source>猫が好きです</source></trans-unit>"#, r#"<trans-unit id="a"><source>おはよう</source></trans-unit>"#)
+        .replace("@@A@@", r#"<trans-unit id="b"><source>猫が好きです</source></trans-unit>"#);
+    assert_ne!(reordered, SCENE);
+    std::fs::write(&scene_path, reordered).unwrap();
+
+    let preview = run(w, "file_reimport", json!({ "file_id": s.file_id, "dry_run": true })).unwrap();
+    assert_eq!(preview["would_change"], true, "{preview}");
+    let real = run(w, "file_reimport", json!({ "file_id": s.file_id })).unwrap();
+    assert_eq!(real["changed"], true, "{real}");
+    assert_eq!(real["rows_changed"], 2);
+    assert_eq!((real["added"].clone(), real["changed_source"].clone()), (json!(0), json!(0)));
+    let again = run(w, "file_reimport", json!({ "file_id": s.file_id })).unwrap();
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(again["rows_changed"], 0);
+}
+
+/// A dry run of deleting a note that is not there says what the delete says.
+#[test]
+fn a_dry_run_delete_of_a_missing_note_predicts_nothing_to_delete() {
+    let w = world();
+    let preview = run(&w, "kit_note_delete", json!({ "note_id": "hc-not-a-note", "dry_run": true })).unwrap();
+    assert!(preview["would_delete"].is_null(), "{preview}");
+    let real = run(&w, "kit_note_delete", json!({ "note_id": "hc-not-a-note" })).unwrap();
+    assert_eq!(real["changed"], false);
+    assert!(real["deleted"].is_null());
 }

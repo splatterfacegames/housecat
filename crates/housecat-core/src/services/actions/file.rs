@@ -45,8 +45,10 @@ pub(super) const ACTIONS: &[Action] = &[
              keeps its translation and is flagged `rejected` for review; a unit that left the \
              source and carried work is set aside (file_set_aside lists them). One \
              transaction, one ledger operation. Returns the receipt: `preserved`, \
-             `changed_source`, `added`, `removed_retained`, `removed_empty`. A file that has \
-             not changed reports `changed: false`. A preserved DOCX is refused: a second \
+             `changed_source`, `added`, `removed_retained`, `removed_empty`, `rows_changed`. \
+             `changed` is true when any segment row was written (a unit added, removed, \
+             re-sourced, moved, or given new metadata); a file that has not changed reports \
+             `changed: false`. A preserved DOCX is refused: a second \
              import is a new document epoch.",
             "H-05",
             &[from_context("file_id", Context::File, "Project file UUID (from project_files or file_import)")],
@@ -243,9 +245,10 @@ fn import_failure(error: FileIoError) -> Failure {
     }
 }
 
-/// Whether a reconciliation changed anything a translator would see.
+/// Whether a reconciliation wrote any segment row: a unit added, removed or
+/// re-sourced, or a preserved one that moved or took new metadata.
 fn reconciliation_changed(receipt: &ReconcileReceipt) -> bool {
-    receipt.changed_source + receipt.added + receipt.removed_retained + receipt.removed_empty > 0
+    receipt.rows_changed > 0
 }
 
 fn file_import(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {

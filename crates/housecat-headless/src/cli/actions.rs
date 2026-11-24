@@ -50,7 +50,9 @@ fn subcommand(spec: &Spec) -> Command {
             ParamKind::TextList => arg.action(ArgAction::Append).value_name("TEXT"),
             ParamKind::Uuid => arg.action(ArgAction::Set).value_name("UUID"),
             ParamKind::Path => arg.action(ArgAction::Set).value_name("PATH"),
-            ParamKind::Text => arg.action(ArgAction::Set).value_name("TEXT"),
+            // Text is whatever the person means, a leading hyphen included
+            // (`--find -1`, `--message "- fix"`).
+            ParamKind::Text => arg.action(ArgAction::Set).value_name("TEXT").allow_hyphen_values(true),
             // May be empty: `--target ""` is an intentionally empty value.
             ParamKind::AnyText => arg.action(ArgAction::Set).value_name("TEXT").allow_hyphen_values(true),
             ParamKind::Integer => arg
@@ -248,6 +250,12 @@ mod tests {
             "segment_edit_v2 --segment-id {id} --operation-id {id} --expected-revision 3 --patch not-json"
         )))
         .is_err());
+
+        // Text may begin with a hyphen.
+        let (_, arguments) =
+            parse(&words(&format!("segment_find --project-id {id} --find -1 --replace -2"))).unwrap();
+        assert_eq!(arguments["find"], Value::String("-1".to_string()));
+        assert_eq!(arguments["replace"], Value::String("-2".to_string()));
 
         // A read has no --dry-run, and a missing required flag is a usage error.
         assert!(parse(&words(&format!("kit_list --project-id {id} --dry-run"))).is_err());

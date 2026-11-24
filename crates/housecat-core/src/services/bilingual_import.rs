@@ -209,8 +209,9 @@ pub(crate) fn import_bilingual_to_tm_with_failpoint(
     // memory exactly as it was, rather than the partially populated memory a
     // chunked loop leaves behind.
     let mut conn = db.get()?;
-    let tx = conn.transaction()?;
-    let stored = crate::services::tmx_io::stored_unit_keys(&tx, tm_id)?;
+    // IMMEDIATE: it reads what the memory holds before it writes.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let stored = crate::services::tmx_io::stored_unit_keys(&tx, tm_id, &units)?;
     units.retain(|unit| !stored.contains(&crate::services::tmx_io::unit_key(unit)));
     let imported = tm_repo::insert_tus(&tx, &units)?;
     if let Some(failpoint) = before_commit {

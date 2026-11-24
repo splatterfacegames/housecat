@@ -361,7 +361,7 @@ fn wanted(kind: ParamKind) -> &'static str {
         ParamKind::Uuid => "a UUID string",
         ParamKind::UuidList => "an array of UUID strings",
         ParamKind::TextList => "an array of non-empty strings",
-        ParamKind::Integer => "a whole number",
+        ParamKind::Integer => "a whole number (no larger than 9223372036854775807)",
         ParamKind::Boolean => "true or false",
         ParamKind::Object => "a JSON object",
         ParamKind::ObjectList => "an array of JSON objects",
@@ -378,7 +378,9 @@ fn well_formed(kind: ParamKind, value: &Value) -> bool {
         ParamKind::TextList => value.as_array().is_some_and(|items| {
             items.iter().all(|item| item.as_str().is_some_and(|text| !text.trim().is_empty()))
         }),
-        ParamKind::Integer => value.is_i64() || value.is_u64(),
+        // Only what fits the type every action reads it as: a number above
+        // i64::MAX would otherwise pass here and then read as absent.
+        ParamKind::Integer => value.is_i64(),
         ParamKind::Boolean => value.is_boolean(),
         ParamKind::Object => value.is_object(),
         ParamKind::ObjectList => {

@@ -181,7 +181,11 @@ fn report(progress: Option<&dyn Fn(ImportProgress)>, update: ImportProgress) {
 
 /// Import a TMX file into the translation memory `tm_id`.
 ///
-/// Returns the number of translation units read from the file. `progress`, if
+/// Returns the number of translation units **added** to the memory. A unit
+/// the memory already holds is not added again (see
+/// [`TmxImportOptions::skip_existing`] for what "already holds" means), so
+/// this can be less than the number in the file; [`import_tmx_with`] reports
+/// both. `progress`, if
 /// supplied, is called at each phase boundary and once per batch while
 /// converting and inserting.
 pub fn import_tmx(
@@ -199,8 +203,13 @@ pub fn import_tmx(
 pub struct TmxImportOptions {
     /// Keep the import or roll it back (a preview).
     pub commit: Commit,
-    /// Leave out a unit the memory already holds with the same languages,
-    /// source, target, context and voice. This is what makes importing the
+    /// Leave out a unit the memory already holds. "Already holds" is: the
+    /// same source and target languages, source text, target text, both
+    /// context neighbours and both voice keys. Dates, author, origin, quality,
+    /// usage and TMX properties are not compared: a unit that differs from a
+    /// stored one only in those is skipped and the stored unit keeps its own.
+    /// The same source with a different target is a different unit and is
+    /// added. This is what makes importing the
     /// same file a second time add nothing. [`import_tmx`], which the
     /// desktop app, the CLI and the registry action all reach, sets it.
     pub skip_existing: bool,
@@ -233,17 +242,37 @@ pub(crate) fn unit_key(unit: &TranslationUnit) -> UnitKey {
     )
 }
 
+/// The keys of the units `tm_id` already holds that could equal one of
+/// `incoming`: those sharing a source hash with it. A memory with nothing in
+/// it costs one probe, and a large memory is never read whole.
 pub(crate) fn stored_unit_keys(
     conn: &rusqlite::Connection,
     tm_id: Uuid,
+    incoming: &[TranslationUnit],
 ) -> Result<std::collections::HashSet<UnitKey>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT source_lang, target_lang, source, target, context_prev, context_next,
-                voice_character_key, voice_phase_key
-         FROM translation_units WHERE tm_id = ?",
+    let mut keys = std::collections::HashSet::new();
+    let holds_any: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM translation_units WHERE tm_id = ?)",
+        [tm_id.to_string()],
+        |row| row.get(0),
     )?;
-    let keys = stmt
-        .query_map([tm_id.to_string()], |row| {
+    if !holds_any {
+        return Ok(keys);
+    }
+    let mut hashes: Vec<i64> = incoming.iter().map(|unit| unit.source_hash as i64).collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    // Well under SQLite's bound-parameter limit.
+    for chunk in hashes.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT source_lang, target_lang, source, target, context_prev, context_next,
+                    voice_character_key, voice_phase_key
+             FROM translation_units WHERE tm_id = ? AND source_hash IN ({placeholders})"
+        ))?;
+        let params = std::iter::once(rusqlite::types::Value::Text(tm_id.to_string()))
+            .chain(chunk.iter().map(|hash| rusqlite::types::Value::Integer(*hash)));
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
@@ -254,8 +283,11 @@ pub(crate) fn stored_unit_keys(
                 row.get(6)?,
                 row.get(7)?,
             ))
-        })?
-        .collect::<Result<_, _>>()?;
+        })?;
+        for row in rows {
+            keys.insert(row?);
+        }
+    }
     Ok(keys)
 }
 
@@ -327,10 +359,15 @@ pub fn import_tmx_with(
 
     // One transaction for the entire parsed import: validation or a late
     // insertion failure must not leave a seemingly successful partial memory.
+    // IMMEDIATE, because this transaction reads (what the memory holds)
+    // before it writes: a deferred one would fail outright, with no waiting,
+    // if another connection committed between the read and the first insert.
     let mut conn = db.get()?;
-    let tx = conn.transaction().map_err(DbError::from)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(DbError::from)?;
     if options.skip_existing {
-        let stored = stored_unit_keys(&tx, tm_id).map_err(DbError::from)?;
+        let stored = stored_unit_keys(&tx, tm_id, &all_tus).map_err(DbError::from)?;
         all_tus.retain(|unit| !stored.contains(&unit_key(unit)));
     }
     let imported = crate::db::tm_repo::insert_tus(&tx, &all_tus)?;
@@ -713,5 +750,130 @@ mod tests {
         let (current, units) = repo.export_snapshot(&tm.id).unwrap().unwrap();
         assert_eq!(current.entry_count, 0);
         assert!(units.is_empty());
+    }
+
+    fn tmx(units: &[(&str, &str, &str)]) -> String {
+        let body: String = units
+            .iter()
+            .map(|(source, target, extra)| {
+                format!(
+                    r#"<tu{extra}><tuv xml:lang="en"><seg>{source}</seg></tuv><tuv xml:lang="ja"><seg>{target}</seg></tuv></tu>"#
+                )
+            })
+            .collect();
+        format!(r#"<tmx version="1.4"><header srclang="en"/><body>{body}</body></tmx>"#)
+    }
+
+    fn import(db: &Database, tm: &TranslationMemory, dir: &Path, name: &str, text: &str) -> TmxImportReport {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        import_tmx_with(
+            db,
+            tm.id,
+            &path,
+            None,
+            TmxImportOptions { commit: Commit::Write, skip_existing: true },
+        )
+        .unwrap()
+    }
+
+    fn count(db: &Database, tm: &TranslationMemory) -> usize {
+        TmRepository::new(db).export_snapshot(&tm.id).unwrap().unwrap().1.len()
+    }
+
+    /// What "the memory already holds" means: the same source with another
+    /// target is a new unit, an overlap adds only what is new, and a unit
+    /// that differs only in metadata is the unit already there.
+    #[test]
+    fn an_import_skips_only_units_the_memory_already_holds() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let dir = tempfile::tempdir().unwrap();
+
+        let first = import(&db, &tm, dir.path(), "a.tmx", &tmx(&[("one", "ichi", ""), ("two", "ni", "")]));
+        assert_eq!((first.read, first.imported, first.skipped), (2, 2, 0));
+
+        // Same source, different target: a second translation, kept.
+        let variant = import(&db, &tm, dir.path(), "b.tmx", &tmx(&[("one", "hitotsu", "")]));
+        assert_eq!((variant.imported, variant.skipped), (1, 0));
+
+        // Partial overlap: two known, one new.
+        let overlap = import(
+            &db,
+            &tm,
+            dir.path(),
+            "c.tmx",
+            &tmx(&[("one", "ichi", ""), ("three", "san", ""), ("two", "ni", "")]),
+        );
+        assert_eq!((overlap.read, overlap.imported, overlap.skipped), (3, 1, 2));
+        assert_eq!(count(&db, &tm), 4);
+
+        // Only the metadata differs (author and dates): it is the unit the
+        // memory has, so it is skipped and the stored unit keeps its own.
+        let stored_author = |db: &Database| -> Option<String> {
+            db.get()
+                .unwrap()
+                .query_row(
+                    "SELECT created_by FROM translation_units WHERE tm_id = ? AND source = 'two'",
+                    [tm.id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let before = stored_author(&db);
+        let metadata = import(
+            &db,
+            &tm,
+            dir.path(),
+            "d.tmx",
+            &tmx(&[("two", "ni", r#" creationid="someone-else" creationdate="20200101T000000Z""#)]),
+        );
+        assert_eq!((metadata.imported, metadata.skipped), (0, 1));
+        assert_eq!(stored_author(&db), before, "the stored unit was rewritten");
+        assert_eq!(count(&db, &tm), 4);
+    }
+
+    /// The import reads what the memory holds and then writes. Another
+    /// connection committing in between must make it wait, not fail: the
+    /// transaction is IMMEDIATE.
+    #[test]
+    fn an_import_waits_for_a_concurrent_writer_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Database::new(dir.path().join("tm.db")).unwrap());
+        let tm = memory(&db, false);
+        import(&db, &tm, dir.path(), "seed.tmx", &tmx(&[("one", "ichi", "")]));
+        let path = dir.path().join("next.tmx");
+        std::fs::write(&path, tmx(&[("one", "ichi", ""), ("two", "ni", "")])).unwrap();
+
+        let (locked, wait) = std::sync::mpsc::channel();
+        let writer = {
+            let db = std::sync::Arc::clone(&db);
+            let tm_id = tm.id;
+            std::thread::spawn(move || {
+                let mut conn = db.get().unwrap();
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                tx.execute(
+                    "UPDATE translation_memories SET description = 'touched' WHERE id = ?",
+                    [tm_id.to_string()],
+                )
+                .unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                tx.commit().unwrap();
+            })
+        };
+        wait.recv().unwrap();
+        let report = import_tmx_with(
+            &db,
+            tm.id,
+            &path,
+            None,
+            TmxImportOptions { commit: Commit::Write, skip_existing: true },
+        )
+        .expect("the import waits for the other writer");
+        writer.join().unwrap();
+        assert_eq!((report.imported, report.skipped), (1, 1));
     }
 }

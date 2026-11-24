@@ -160,13 +160,27 @@ impl GlossaryArgs {
             }
             GlossaryCommand::Import { glossary_id, file } => {
                 let uuid = Uuid::parse_str(glossary_id)?;
-                let imported = housecat_core::services::glossary_io::import_tbx(
+                // `imported` is what was added; an entry the glossary already
+                // holds is skipped, and `total` is what the file holds.
+                let report = housecat_core::services::glossary_io::import_tbx_with(
                     &rt.db,
                     uuid,
                     std::path::Path::new(file),
+                    housecat_core::services::glossary_io::TbxImportOptions {
+                        commit: housecat_core::db::Commit::Write,
+                        skip_existing: true,
+                    },
                 )
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", serde_json::json!({ "glossary_id": glossary_id, "imported": imported }));
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "glossary_id": glossary_id,
+                        "imported": report.imported,
+                        "skipped": report.skipped,
+                        "total": report.read,
+                    })
+                );
             }
             GlossaryCommand::Export { glossary_id, output } => {
                 let uuid = Uuid::parse_str(glossary_id)?;

@@ -245,16 +245,24 @@ pub(super) const ACTIONS: &[Action] = &[
 pub(super) const NEXT_SEGMENT: &str =
     "List the project's segments with segment_list and pass one of those ids.";
 
-fn parse_status(args: &Args<'_>) -> Result<Option<SegmentStatus>, Failure> {
-    const NEXT: &str = "Pass `status` as one of: draft, translated, reviewed, approved, rejected; or leave it out.";
-    // Only omission defaults: a status sent as null is a mistake, and a
-    // mistake must never become a status that is then written.
-    if args.was_null("status") {
-        return Err(Failure::new("`status` was sent as null.", NEXT));
+const NEXT_STATUS: &str =
+    "Pass `status` as one of: draft, translated, reviewed, approved, rejected; or leave it out.";
+
+/// A revision is a count of edits: never negative.
+fn expected_revision(args: &Args<'_>) -> Result<RevisionToken, Failure> {
+    match args.integer("expected_revision") {
+        Some(revision) if revision >= 0 => Ok(RevisionToken(revision)),
+        other => Err(Failure::new(
+            format!("`expected_revision` is {}, and a revision is never negative.", other.unwrap_or_default()),
+            "Read the segment with segment_get and pass its `revision` as `expected_revision`.",
+        )),
     }
+}
+
+fn parse_status(args: &Args<'_>) -> Result<Option<SegmentStatus>, Failure> {
     let Some(raw) = args.text("status") else { return Ok(None) };
     serde_json::from_value::<SegmentStatus>(json!(raw)).map(Some).map_err(|_| {
-        Failure::new(format!("`{raw}` is not a segment status."), NEXT)
+        Failure::new(format!("`{raw}` is not a segment status."), NEXT_STATUS)
     })
 }
 
@@ -379,13 +387,18 @@ pub(super) fn edit_failure(error: edit::EditServiceError) -> Failure {
 fn segment_update(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let segment_id = args.uuid("id");
     let operation_id = OperationId(args.uuid("operation_id"));
-    // Only omission defaults; an explicit malformed status never writes.
+    // Only omission defaults: a status sent as null is a mistake, and a
+    // mistake must never become a status that is then written. (For the
+    // read, segment_list, null is simply no filter.)
+    if args.was_null("status") {
+        return Err(Failure::new("`status` was sent as null.", NEXT_STATUS));
+    }
     let status = parse_status(args)?.unwrap_or(SegmentStatus::Translated);
     let request = EditSegmentRequest {
         operation_id,
         actor_id: args.actor_id(),
         segment_id,
-        expected_revision: RevisionToken(args.integer("expected_revision").unwrap_or_default()),
+        expected_revision: expected_revision(args)?,
         patch: SegmentPatch {
             target: FieldChange::Set(args.text("target").unwrap_or_default().to_string()),
             status: FieldChange::Set(status),
@@ -424,7 +437,7 @@ fn segment_edit_v2(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         operation_id,
         actor_id: args.actor_id(),
         segment_id,
-        expected_revision: RevisionToken(args.integer("expected_revision").unwrap_or_default()),
+        expected_revision: expected_revision(args)?,
         patch,
         draft_key,
     };
@@ -476,7 +489,7 @@ fn segment_confirm(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         segment_id: args.uuid("segment_id"),
         actor_id: args.actor_id(),
         operation_id: OperationId(args.uuid("operation_id")),
-        expected_revision: args.integer("expected_revision").map(RevisionToken),
+        expected_revision: Some(expected_revision(args)?),
         policy: args.opt_uuid("tm_id").map(|tm_id| ConfirmTmPolicy::ProjectResource { tm_id }),
     };
     let receipt = confirm::confirm_segment_with(db, &request, Commit::for_dry_run(args.dry_run))

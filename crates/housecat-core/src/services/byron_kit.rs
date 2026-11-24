@@ -1241,6 +1241,16 @@ pub fn list_notes(db: &Database, project_id: Uuid) -> Result<Vec<TranslatorNote>
 }
 
 /// Delete a note that has not been wanted after all.
+/// Whether a note with this id exists. What a dry run of a delete asks.
+pub fn note_exists(db: &Database, note_id: &str) -> Result<bool> {
+    let conn = db.get()?;
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM byron_notes WHERE id = ?1)",
+        [note_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn delete_note(db: &Database, note_id: &str) -> Result<()> {
     let conn = db.get()?;
     let deleted = conn.execute("DELETE FROM byron_notes WHERE id = ?1", [note_id])?;

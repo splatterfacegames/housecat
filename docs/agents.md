@@ -121,17 +121,73 @@ Actions in the registry follow these rules, and tests hold them to it
 Over MCP, `project_id` (and `project_get`'s `id`) may be left out once
 `project_open` has set a session project.
 
-Three things about these that are not the general rule:
+### Where an action bends a rule
 
-- `file_import` of a Word document has no dry run (the original is stored in
-  the asset store, which a transaction cannot roll back) and says so; a
-  second import of the same document is refused with its `file_id`.
-- A dry run of `file_import` for a file the project does not hold yet reads,
-  parses and segments the file and gives every refusal the import would,
-  then stops before storing anything; its `file_id` is null.
-- `file_reimport` and a repeated `file_import` record one ledger operation
-  each time they run, even when the file has not changed and `changed` is
-  `false`.
+Rule 2 (a dry run that succeeds predicts a real run that does). These dry
+runs run every check but not every later step, so a failure in a later step
+is not predicted:
+
+- `file_import` of a file the project does not hold yet reads, parses and
+  segments the file and gives every refusal the import would, then stops
+  before storing anything (storing is several writes on several connections,
+  not one transaction that could be rolled back). A database failure while
+  storing is not predicted. Its `file_id` is null.
+- `file_import` of a Word document has no dry run at all (the original is
+  stored in the asset store, which a transaction cannot roll back) and says
+  so; call it without `dry_run`.
+- `project_create` checks the name, the languages, whether the folder already
+  belongs to a project, and that the path (or the nearest thing above it that
+  exists) is a folder. It does not create the folder or initialise git, so a
+  folder that cannot be written to is not predicted.
+- `file_export` checks that the file exists and that the format is one
+  HouseCat writes. Whether this file can be written in that format, and
+  whether the destination can be written to, is found by the real run.
+- `returns_export`, `tm_export_tmx` and `glossary_export_tbx` do everything
+  except write the file, so a destination that cannot be written to is not
+  predicted.
+- `pretranslate` looks up and classifies every segment and writes nothing. A
+  real run records each unit's use as it goes, and use breaks ties between
+  equal matches, so where one unit wins repeatedly a later tie can fall
+  differently. The counts do not change.
+- `workspace_snapshot` and `workspace_restore` have no cheap preview: a dry
+  run does the whole thing into the system's temporary folder and deletes it.
+  It is exact about everything but the real destination's own disk.
+
+Rule 3 (safe to repeat):
+
+- `file_import` of a Word document a second time is refused with its
+  `file_id` rather than reported unchanged: the service does not compare the
+  document's bytes, so it cannot say the two are the same.
+- `file_reimport`, and `file_import` of a path the project already holds,
+  record one ledger operation each time they run, even when nothing changed
+  and `changed` is `false`. `changed` is true when any segment row was
+  written (`rows_changed`): a unit added, removed, re-sourced, moved, or
+  given new metadata.
+- `segment_find` with a replacement that contains the search text finds it
+  again on a repeat.
+- `workspace_snapshot` and `workspace_restore` never replace what is at the
+  destination, so a repeat to the same path is refused; use a new path.
+- `pretranslate` with `only_untranslated: false` applies its matches again.
+- `git_checkpoint_create` makes no commit when nothing changed and returns
+  the existing one.
+
+### What "already holds" means for an import
+
+`tm_import_tmx`, `tm_import_bilingual` and `glossary_import_tbx` (and the
+desktop and command-line importers, which are the same service) skip what
+the target already holds.
+
+- A translation unit is already held when the memory has one with the same
+  source language, target language, source text, target text, both context
+  neighbours and both voice keys. Dates, author, origin, quality, usage count
+  and TMX properties are not compared: a unit that differs from a stored one
+  only in those is skipped, and the stored unit keeps its own. The same
+  source with a different target is a different unit and is added.
+- A glossary entry is already held when the glossary has one with the same
+  source term, target term, part of speech, both definitions, subject, notes
+  and the three lists (source synonyms, target synonyms, forbidden terms; an
+  empty list and a missing one are the same). Status, examples, the
+  case-sensitive and exact-match flags and dates are not compared.
 
 `kit_diff` takes the id of the kit already imported and the path of the newer
 kit, not two paths: the database is what maps Byron chunks to delivered
@@ -180,6 +236,53 @@ same JSON in a text block. A result that is a bare array (`project_list`,
 `project_files`, `tm_list`, `tm_find_matches`, `tm_concordance`,
 `glossary_list`, `glossary_entries`) is text only, because MCP allows only an
 object as structured content.
+
+## Changes for clients
+
+What a caller of the MCP tools would notice, by the pull request that changed
+it.
+
+### Moved onto the registry in #53, with the review fixes that followed
+
+All 30 moved tools:
+
+- An argument the tool does not have is refused (it used to be ignored).
+- Every failure is a tool result with `isError` and `{ error, next }`, not a
+  protocol error.
+- Writes accept `dry_run` and add `changed` and `dry_run` to their result.
+- A relative path is resolved against the server's working directory, and
+  paths in results are absolute.
+- For an optional argument, `null` means left out. An empty string means left
+  out on a read and is refused on a write.
+- A whole number must fit a signed 64-bit integer; a larger one is refused.
+
+Per tool:
+
+| Tool | What changed |
+|---|---|
+| `project_get` | an unknown id is a refusal (was `null`) |
+| `project_create` | the same folder, name and languages returns the existing project with `changed: false`; the same folder with another name or pair is refused with `project_id`; `path` is stored absolute |
+| `project_stats`, `project_files`, `glossary_entries` | an unknown id is a refusal (the last two returned `[]`) |
+| `segment_list` | `status` accepts `rejected`; a negative `limit` is refused; an unknown project is a refusal (was an empty list) |
+| `segment_get` | not found is `{ error, next }` (was a text error) |
+| `segment_update`, `segment_edit_v2` | a conflict or rejection carries `error` and `next` beside `operation_id` and `outcome`; `actor_id` is refused (it was ignored on `segment_update`); a negative `expected_revision` is refused |
+| `segment_update` | `status: null` is refused, as before |
+| `segment_confirm` | refusals are tool results; a negative `expected_revision` is refused |
+| `segment_find` | gains `changed`; with `replace` and `dry_run` it lists the replacements it would make |
+| `tm_import_tmx`, `glossary_import_tbx` | a unit or entry the target already holds is skipped (see above); `imported` counts what was added; new `skipped` and `read` |
+| `tm_find_matches` | `tm_ids` may be left out (the project's linked memories are searched); `tm_ids` and `segment_id` must be UUIDs; a `threshold` outside 0 to 100 and an unknown project are refused |
+| `tm_concordance` | leaving out `tm_ids` is refused; `limit` must be 1 to 10000 |
+| `project_tm_link`, `project_glossary_link` | linking again the same way gives `changed: false`; linking again with another priority or read-only flag is still refused |
+| `project_tm_unlink`, `project_glossary_unlink` | unlinking what is not linked gives `changed: false` (was an error) |
+| `qa_check` | with neither `segment_id` nor a project it is a refusal |
+| `file_import` | a dry run of a new file returns `file_id: null` and `would_import`; a `.docx` has no dry run; a path already held reports `changed` from what the reconciliation wrote |
+| `file_reimport` | new `rows_changed`; `changed` is true when any segment row was written, a reorder included; a dry run adds `would_change` |
+| `kit_note_delete` | a dry run of a note that does not exist returns `would_delete: null` |
+
+The same importer change reaches the desktop app and the command line:
+`import_tmx` and the glossary import return the number of units or entries
+added, `file import-tmx` prints `imported`, `skipped` and `total`, and
+`glossary import` prints `imported`, `skipped` and `total`.
 
 ## Tools that are not in the registry yet
 

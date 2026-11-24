@@ -565,11 +565,15 @@ fn every_adapter_reaches_the_shared_variant_service() {
         // The MCP server's `file_import` and `file_export` are actions in
         // the registry (`services::actions`), which every registry front end
         // dispatches to; the registry's own calls are checked below.
+        // ...which holds only if the registry really has the action: a name
+        // the server merely does not dispatch proves nothing.
         let registry_tool = |name: &str| {
             adapter.ends_with("mcp/server.rs")
                 && source.contains("services::actions::find(")
                 && !source.contains(&format!("\"{name}\" =>"))
+                && housecat_core::services::actions::find(name).is_some()
         };
+        assert!(!registry_tool("no_such_action"), "a tool nobody defines is not a registry tool");
         assert!(
             source.contains("index_po_file_variants")
                 || source.contains("file_io::import_file(")
