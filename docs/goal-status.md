@@ -892,7 +892,17 @@ Branch `agent/registry-migration-2`. Deleted branch tips, for the record:
   `project_glossary_links`, `glossary_entries` (`glossary_entry_list`),
   `git_checkpoint_create`, `tm_find_matches`, `tm_concordance`.
 
-@@GATES2@@
+Gates on the branch with `a57b7a9` merged, Windows, low priority, target
+`D:\build\housecat\target-registry`, each with cargo's own exit code:
+`cargo test --workspace --no-fail-fast` 1584 passed, 0 failed, exit 0 (log
+`D:\build\housecat\logs\r2-ws2.out`; the run before it had 1581 passed and
+3 failed, the three source-scanning adapter gates in `b6_joint_gate.rs` that
+still named `mcp/server.rs` for tools the registry now holds, fixed in between);
+`cargo clippy --workspace --all-targets` exit 0;
+`cargo test --manifest-path crates/housecat-slint/Cargo.toml` 9 passed, exit
+0; Byron's `cross_app_mcp` at `e9f34fd` against this branch's binary 1
+passed, exit 0. The stdio scenarios passed in both workspace runs. `npm`
+checks were not run: nothing under `src/` changed.
 
 ## Open items
 
