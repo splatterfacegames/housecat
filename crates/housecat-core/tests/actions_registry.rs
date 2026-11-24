@@ -450,6 +450,25 @@ fn file_export_has_a_dry_run_and_is_safe_to_repeat() {
     assert_eq!(again["changed"], false, "{again}");
     assert_eq!(std::fs::read(&out).unwrap(), bytes);
 
+    // A plain-text script exports too: each line is its translation, or its
+    // source where there is none yet.
+    let script = w.dir.path().join("scene.txt");
+    std::fs::write(&script, "First line.\nSecond line.\n").unwrap();
+    let script_file = housecat_core::services::file_io::import_file(
+        &w.db,
+        w.project_id,
+        &script,
+        housecat_core::services::file_io::OutsidePlacement::ReferenceInPlace,
+        "test:import",
+    )
+    .unwrap()
+    .file_id();
+    let script_out = w.dir.path().join("out").join("scene.txt");
+    let exported =
+        run(&w, "file_export", json!({ "file_id": script_file, "output_path": script_out })).unwrap();
+    assert_eq!(exported["format"], "txt", "{exported}");
+    assert_eq!(std::fs::read_to_string(&script_out).unwrap(), "First line.\nSecond line.\n");
+
     let unknown = run(&w, "file_export", json!({ "file_id": Uuid::new_v4(), "output_path": out })).unwrap_err();
     assert!(unknown.next.contains("project_files"), "{unknown}");
     let bad_format = run(

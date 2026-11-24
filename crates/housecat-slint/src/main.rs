@@ -7,6 +7,7 @@
 //! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
 //! It decides nothing about translation data.
 
+mod selftest;
 mod workspace;
 
 use std::cell::{Cell, RefCell};
@@ -51,6 +52,11 @@ struct Options {
     /// With `--hold`: type this into the target editor's row and confirm it,
     /// through the same code the keyboard reaches.
     confirm_with: Option<String>,
+    /// `--selftest <dir> [journey ids]`: run the journey scenarios against
+    /// scratch data under `<dir>` and exit 0 or 1. See `selftest.rs`.
+    selftest: Option<PathBuf>,
+    /// The journeys to report on; empty means all of them.
+    journeys: Vec<String>,
 }
 
 fn options() -> Options {
@@ -61,6 +67,8 @@ fn options() -> Options {
         hold: None,
         snapshot: None,
         confirm_with: None,
+        selftest: None,
+        journeys: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -71,6 +79,9 @@ fn options() -> Options {
             "--hold" => options.hold = args.next().and_then(|v| v.parse().ok()),
             "--snapshot" => options.snapshot = args.next().map(PathBuf::from),
             "--confirm-with" => options.confirm_with = args.next(),
+            "--selftest" => options.selftest = args.next().map(PathBuf::from),
+            // After `--selftest <dir>`, bare words are journey ids.
+            id if options.selftest.is_some() && !id.starts_with('-') => options.journeys.push(id.to_string()),
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
@@ -134,6 +145,12 @@ struct App {
     /// row it belongs to.
     pending: RefCell<Option<(usize, String)>>,
     autosave: slint::Timer,
+    /// The registry action the action form is open on, and what has been
+    /// typed into each of its fields.
+    form: RefCell<Option<(&'static str, Vec<(String, String)>)>>,
+    /// Used only by the self-test: whether a step that waits has already
+    /// pressed its key, so a retry does not press it again.
+    selftest_flag: Cell<bool>,
 }
 
 impl App {
@@ -363,9 +380,81 @@ impl App {
         self.model.notify.reset();
     }
 
+    /// Open the action form on a registry action that needs arguments the
+    /// window cannot supply.
+    fn open_action_form(&self, id: &'static str) {
+        let Some(action) = housecat_core::services::actions::find(id) else {
+            return;
+        };
+        let fields = Workspace::form_fields(id);
+        *self.form.borrow_mut() =
+            Some((id, fields.iter().map(|field| (field.name.to_string(), String::new())).collect()));
+        self.window.set_action_form_title(action.spec.title.into());
+        self.window.set_action_form_about(action.spec.about.into());
+        self.window.set_action_form_writes(action.spec.writes);
+        self.window.set_action_form_result("".into());
+        self.window.set_action_form_failed(false);
+        self.window.set_action_form_fields(ModelRc::new(VecModel::from(
+            fields
+                .into_iter()
+                .map(|field| ActionField {
+                    name: field.name.into(),
+                    label: field.label.into(),
+                    hint: field.hint.into(),
+                    value: "".into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        self.window.set_action_form_open(true);
+    }
+
+    fn action_form_edited(&self, index: usize, text: String) {
+        if let Some((_, values)) = self.form.borrow_mut().as_mut() {
+            if let Some(value) = values.get_mut(index) {
+                value.1 = text;
+            }
+        }
+    }
+
+    /// Preview or run the action the form is open on, and show what it said
+    /// in the form. The form stays open: after a preview the next step is
+    /// Run, and after a run the result is there to read.
+    fn action_form_submitted(&self, dry_run: bool) {
+        let Some((id, values)) = self.form.borrow().clone() else {
+            return;
+        };
+        if !self.flush() {
+            return;
+        }
+        let result = self.workspace.borrow_mut().run_action_with(id, &values, dry_run);
+        match result {
+            Ok(value) => {
+                let heading = if dry_run { "Preview (nothing was written)" } else { "Done" };
+                self.window
+                    .set_action_form_result(format!("{heading}\n{}", workspace::describe_result(&value)).into());
+                self.window.set_action_form_failed(false);
+                if !dry_run {
+                    self.refresh_lists();
+                    self.model.notify.reset();
+                    self.show_row(self.window.get_current_row().max(0) as usize);
+                }
+            }
+            Err(message) => {
+                self.window.set_action_form_result(message.into());
+                self.window.set_action_form_failed(true);
+            }
+        }
+    }
+
     /// Run a registry action from the palette or the Actions menu, and show
-    /// what it did (or why it did not, and what to do next) as a toast.
-    fn run_registry_action(&self, id: &str) {
+    /// what it did (or why it did not, and what to do next) as a toast. An
+    /// action that needs more than the open project and file opens the
+    /// action form instead.
+    fn run_registry_action(&self, id: &'static str) {
+        if !Workspace::form_fields(id).is_empty() {
+            self.open_action_form(id);
+            return;
+        }
         if !self.flush() {
             return;
         }
@@ -542,7 +631,25 @@ fn write_snapshot(window: &AppWindow, path: &std::path::Path) -> Result<(), Box<
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let options = options();
+    let mut options = options();
+    if let Some(dir) = options.selftest.clone() {
+        let unknown = selftest::unknown_journeys(&options.journeys);
+        if !unknown.is_empty() {
+            eprintln!("housecat-slint: no self-test journey named {}", unknown.join(", "));
+            std::process::exit(2);
+        }
+        // A self-test only ever sees the scratch database it makes here.
+        match selftest::prepare(&dir) {
+            Ok(db) => options.db = Some(db),
+            Err(message) => {
+                eprintln!("housecat-slint: self-test refused: {message}");
+                std::process::exit(2);
+            }
+        }
+        options.open_project = None;
+        options.hold = None;
+        options.confirm_with = None;
+    }
     let db = housecat_core::init::initialize_database(options.db.clone())
         .map_err(|error| format!("opening the database: {error}"))?;
     let workspace = Rc::new(RefCell::new(Workspace::new(std::sync::Arc::new(db))?));
@@ -568,6 +675,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dark: Cell::new(options.dark),
         pending: RefCell::new(None),
         autosave: slint::Timer::default(),
+        form: RefCell::new(None),
+        selftest_flag: Cell::new(false),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -592,6 +701,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_target_edited(move |text| {
         if let Some(app) = weak.upgrade() {
             app.typed(text.to_string());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_action_form_edited(move |index, text| {
+        if let Some(app) = weak.upgrade() {
+            app.action_form_edited(index.max(0) as usize, text.to_string());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_action_form_submitted(move |dry_run| {
+        if let Some(app) = weak.upgrade() {
+            app.action_form_submitted(dry_run);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_action_form_closed(move || {
+        if let Some(app) = weak.upgrade() {
+            *app.form.borrow_mut() = None;
         }
     });
     let weak = Rc::downgrade(&app);
@@ -651,6 +778,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = slint::quit_event_loop();
         });
     }
+    let selftest_failed = Rc::new(Cell::new(false));
+    if let Some(dir) = options.selftest.clone() {
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        selftest::run(app.clone(), dir, options.journeys.clone(), selftest_failed.clone());
+    }
     slint::run_event_loop()?;
+    if selftest_failed.get() {
+        std::process::exit(1);
+    }
     Ok(())
 }
