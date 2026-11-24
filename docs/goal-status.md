@@ -839,6 +839,83 @@ review" for lines a reimport flagged. Windows, debug build: 44 steps, 6 of 6
 journeys passed, twice after the last change; Slint crate tests 9 passed.
 Not run for this branch: the IME, NVDA and real-key checks.
 
+## H-29: back up and restore on another machine
+
+Branch `core/archive-byron-tables`. Before this, H-29 did not work for any
+project with files, through any front end. Three separate faults, all in core:
+
+- **No import recorded a file's source.** The archive requires every project
+  file to have a current source generation in the asset store, and only tests
+  created one. `project backup` of a project with an imported `.txt` stopped
+  with `asset_snapshot_unavailable ... adopt it before a complete backup`.
+  Now `file_io::import_file` (every format, the preserved-DOCX route
+  included) and `byron_kit::import_kit` insert the file row and adopt its
+  bytes in one transaction (`AssetProducers::add_file_with_source`), and a
+  reimport records the bytes it reconciled in its own transaction
+  (`assets::record_file_source_in_tx`): unchanged bytes write nothing,
+  changed bytes become a new generation and the old one is kept as history.
+  The store is the one beside the database, derived in the service, so the
+  desktop, the CLI and MCP do the same thing without knowing about it.
+- **Projects imported before that** have no chain. `backup_project_v3` adopts
+  them first, from the project's own copy of each file (project path plus
+  `relative_path`), in `assets::adopt_unrecorded_file_sources`. It runs at
+  backup and not when the database is opened: only a backup needs it, and it
+  reads every file of the project, which opening a database must not depend
+  on. Nothing recorded what the bytes were on the day of the import, so the
+  copy is adopted as it stands now and the adopt event claims no more than
+  that. A file that cannot be read stops the backup with its name, its path
+  and what to do (put it back, or import it again).
+- **Restore was refused by every adapter.** The desktop, the CLI and MCP all
+  pass the database's own directory as the restore root, and the restore
+  requires a root that does not exist, so each failed with "restore
+  destination must not exist". `restore_project_v3` now reads that directory
+  as "beside the database" and restores into `projects/<project-id>` there.
+  The adapters are unchanged.
+- **Byron kits** are carried: the archive of a project with kit rows has four
+  more table members (`byron_kits`, `byron_segment_chunks`,
+  `byron_kit_records`, `byron_notes`), 39 instead of 35, and they go through
+  the same validation, collision plan, journal and rollback as every other
+  project-owned table. `refuse_byron_kit_content` is gone. The format number
+  stays 3: a build from before this sends anything that is not format 3 to
+  the format-2 reader, which calls it a corrupt manifest, whereas a format-3
+  archive with 39 tables is refused by that build with "manifest lists 39
+  tables, the codec has 35". A project without kit rows is written with the
+  35 tables as before. `is_successor_archive` now sends every format from 3
+  up to the successor reader, so a future format is refused by number.
+- The kit folder is not archived. After a restore elsewhere everything works
+  from the database except `byron diff`, which says the folder is not on this
+  machine; `byron relocate-kit <kit-id> <folder>` points the kit at a
+  hash-checked copy. `docs/byron-integration.md`, "Backup and restore".
+- One change inside the asset producers: `OwnerContext::open` reconciled the
+  owner's chain after taking the project lease, and the reconciliation takes
+  the same lease, so any producer on an owner whose row had been edited
+  outside the producers failed with `LeaseHeld`. A reimport is the first
+  production caller to reach it. The chain is now reconciled first.
+- Tests: `services/archive_sources_tests.rs` (5: import of txt, json, xliff
+  and docx, a translated segment, backup, restore into a fresh database and
+  store, comparing files, segments, targets, statuses and the restored source
+  bytes; a legacy-shaped database; a legacy file missing from disk; a
+  reimport; a failed import), `services/archive_kits_tests.rs` (8: round
+  trip of every kit row, restore without the kit folder, collisions, soft
+  references, 17 tampered archives, the 35-table archive, a future format,
+  crash recovery and rollback), two codec tests, and
+  `crates/housecat-headless/tests/cli_backup_restore.rs` (the built binary:
+  `project create`, `file import`, `segment update-target`, `project backup`,
+  `project restore` into a second database). No test calls an asset producer
+  to make a backup possible.
+- Not done: `ProjectRepository::delete_file` deletes the row without ending
+  the file's chain (no front end calls it). No registry action for
+  `relocate-kit`. The restore root is chosen in core for the three adapters;
+  none of them lets the user pick one.
+
+Gates on `2604f9a`, Windows:
+
+| Command | Result |
+|---|---|
+| `cargo test -p housecat-core --no-fail-fast` | not run on its own after the merge; the workspace run below includes it (lib 1317 passed, 1 failed; its eight integration suites 73 passed, 0 failed). Before the merge, inside the workspace run on `de3a9b6`: 1380 passed, 0 failed |
+| `cargo clippy -p housecat-core --all-targets` | exit 0, 108 warnings, none in lines this branch added |
+| `cargo test --workspace --no-fail-fast` | 1582 passed, 4 failed, at low priority on a machine at 94 to 100% CPU: `a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves` (a 100 ms head start between two threads) and the three `mcp_stdio` tests (30 s response timeout). The same built binaries at normal priority: `mcp_stdio` 3 passed in 1.9 s, the lease test 10 passed of 10. Before the merge, on `de3a9b6`: 1573 passed, 0 failed |
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted
@@ -848,9 +925,9 @@ Not run for this branch: the IME, NVDA and real-key checks.
   started.
 - #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel
   does not show the new reply flags.
-- H-29 follow-up: the project archive refuses a project that holds a Byron
-  kit because it does not carry the Byron tables. Carry them in the archive;
-  scheduled after the MCP kit tools.
+- H-29: `ProjectRepository::delete_file` does not end the file's asset
+  chain; nothing calls it yet, and whatever does must go through
+  `assets::delete_owner_in_tx`. `relocate-kit` has no registry action.
 - The 34 MCP tools still written by hand (no dry runs, no `next`).
 - The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
