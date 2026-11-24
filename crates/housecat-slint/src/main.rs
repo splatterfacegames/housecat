@@ -16,7 +16,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
-use tools_frontend_slint::marks::{self, MarkColors};
+use housecat_core::core::{missing_protected, protected_spans, ProtectedKind};
+use tools_frontend_slint::marks::{self, Mark, MarkColors, MarkKind};
 use tools_frontend_slint::toasts::ToastManager;
 use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
 use workspace::{RowStatus, Workspace};
@@ -88,6 +89,22 @@ fn options() -> Options {
     options
 }
 
+/// The tags and placeholders of `text` as marks. In the editor they are
+/// atomic, so one cannot be half-deleted or typed into.
+fn tag_marks(text: &str, atomic: bool) -> Vec<Mark> {
+    protected_spans(text)
+        .into_iter()
+        .map(|span| {
+            let label = match span.kind {
+                ProtectedKind::Tag => format!("Tag {}", span.text),
+                ProtectedKind::Placeholder => format!("Placeholder {}", span.text),
+            };
+            let mark = Mark::new(span.start..span.end, MarkKind::Tag, span.text).labelled(label);
+            if atomic { mark.atomic() } else { mark }
+        })
+        .collect()
+}
+
 fn badge(status: RowStatus) -> SegmentStatus {
     match status {
         RowStatus::Untranslated => SegmentStatus::Untranslated,
@@ -119,7 +136,7 @@ impl Model for SegmentModel {
         Some(SegmentRow {
             number: segment.index as i32 + 1,
             status: badge(RowStatus::of(segment)),
-            source: marks::styled(&segment.source, &[], &self.colors.get()),
+            source: marks::styled(&segment.source, &tag_marks(&segment.source, false), &self.colors.get()),
             source_plain: segment.source.as_str().into(),
             target: segment.target.as_str().into(),
             locked: segment.locked,
@@ -267,12 +284,65 @@ impl App {
             .unwrap_or_default();
         drop(workspace);
         self.window
-            .set_source_marks(marks::styled(&source, &[], &self.colors()));
-        self.window.set_source_text(source.into());
+            .set_source_marks(marks::styled(&source, &tag_marks(&source, false), &self.colors()));
+        self.window.set_source_text(source.as_str().into());
         self.window.set_target_read_only(locked);
+        // The marks first: they must be current for the text they protect.
+        self.refresh_tags(&source, &target);
         self.window.set_target_text(target.into());
         self.announce_row(row);
         self.refresh_status();
+    }
+
+    /// Mark the target's tags and placeholders and count them against the
+    /// source's. Called whenever either text changes.
+    fn refresh_tags(&self, source: &str, target: &str) {
+        let marks = tag_marks(target, true);
+        self.window.set_target_decorations(tools_frontend_slint::editor_marks!(&marks));
+        let wanted = protected_spans(source).len();
+        let missing = missing_protected(source, target).len();
+        let extra = missing_protected(target, source).len();
+        let counter = match (wanted, extra) {
+            (0, 0) => String::new(),
+            (_, 0) => format!("Tags {} of {wanted}", wanted - missing),
+            (_, extra) => format!("Tags {} of {wanted}, {extra} not in the source", wanted - missing),
+        };
+        self.window.set_tag_counter(counter.into());
+        self.window.set_tags_complete(missing == 0 && extra == 0);
+    }
+
+    /// The source text of the current row.
+    fn current_source(&self) -> String {
+        let row = self.window.get_current_row().max(0) as usize;
+        self.workspace.borrow().segments.get(row).map(|segment| segment.source.clone()).unwrap_or_default()
+    }
+
+    /// Insert, at the caret, the next of the source's tags and placeholders
+    /// the target does not have yet.
+    fn insert_next_tag(&self) {
+        if self.window.get_target_read_only() {
+            return;
+        }
+        let source = self.current_source();
+        let target = self.window.get_target_text().to_string();
+        match missing_protected(&source, &target).into_iter().next() {
+            Some(next) => {
+                self.window.invoke_focus_target();
+                self.window.invoke_insert_in_target(next.text.into());
+            }
+            None if protected_spans(&source).is_empty() => drop(self.toasts.info("The source has no tags or placeholders.")),
+            None => drop(self.toasts.info("Every tag and placeholder of the source is already in the target.")),
+        }
+    }
+
+    /// Replace the target with the source text, as one undoable edit.
+    fn copy_source(&self) {
+        if self.window.get_target_read_only() {
+            return;
+        }
+        let source = self.current_source();
+        self.window.invoke_focus_target();
+        self.window.invoke_replace_target(source.into());
     }
 
     /// Tell a screen reader what the current row is: its number, its status
@@ -325,6 +395,7 @@ impl App {
 
     fn typed(self: &Rc<Self>, text: String) {
         let row = self.window.get_current_row().max(0) as usize;
+        self.refresh_tags(&self.current_source(), &text);
         *self.pending.borrow_mut() = Some((row, text));
         let weak = Rc::downgrade(self);
         self.autosave
@@ -556,6 +627,20 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             Box::new(App::confirm),
         ),
         action(
+            "segment.insert-tag",
+            "Insert the next tag or placeholder from the source",
+            "F9",
+            "Segment",
+            Box::new(App::insert_next_tag),
+        ),
+        action(
+            "segment.copy-source",
+            "Copy the source into the target",
+            "Ctrl Insert",
+            "Segment",
+            Box::new(App::copy_source),
+        ),
+        action(
             "segment.next",
             "Next segment",
             "Alt Down",
@@ -609,7 +694,13 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             menu(
                 "segment",
                 "Segment",
-                &["segment.confirm", "segment.next", "segment.previous"],
+                &[
+                    "segment.confirm",
+                    "segment.insert-tag",
+                    "segment.copy-source",
+                    "segment.next",
+                    "segment.previous",
+                ],
             ),
             menu("actions", "Actions", &registry_items),
         ],
