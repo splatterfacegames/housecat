@@ -1474,7 +1474,10 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
         let Some(current) = versions.current(table, owner_uuid, kind)? else {
             return Err(ArchiveError::AssetSnapshotUnavailable(match owner_kind {
                 OwnerKind::File => format!(
-                    "project file {owner_id} has no recorded source; import the file into the project again, then run the backup again"
+                    "project file {owner_id} has no recorded source. {}",
+                    missing_source_remedy(
+                        files.iter().find(|file| text_of(file, "id") == Some(owner_id.as_str())).and_then(|file| text_of(file, "format")).unwrap_or_default()
+                    )
                 ),
                 OwnerKind::Card => format!(
                     "{table} {owner_id} has no adopted current {} generation; adopt it before a complete backup",
@@ -1947,6 +1950,18 @@ enum OwnerKind {
     Card,
 }
 
+/// What a user can do when a file's source cannot be recorded for a backup.
+/// Importing the file again reconciles it and records its bytes, except for
+/// a preserved Word document, whose reimport is refused: there the only
+/// remedy is the original file back where the project expects it.
+fn missing_source_remedy(format: &str) -> &'static str {
+    if format == "docx" {
+        "Put the original document back at that path, then run the backup again; a Word document cannot be imported over itself, so there is no other way to supply it"
+    } else {
+        "Put the file back at that path, or import it into the project again, then run the backup again"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupReceipt {
     pub snapshot_id: Uuid,
@@ -1975,11 +1990,12 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
     })?;
     if let Some(missing) = backfill.unrecorded.first() {
         return Err(ArchiveError::AssetSnapshotUnavailable(format!(
-            "the source of project file {:?} ({}) was never recorded and cannot be recorded now from {} ({}). Put the file back there, or import it into the project again, then run the backup again",
+            "the source of project file {:?} ({}) was never recorded and cannot be recorded now from {} ({}). {}",
             missing.filename,
             missing.file_id,
             missing.path.display(),
-            missing.reason
+            missing.reason,
+            missing_source_remedy(&missing.format)
         )));
     }
     let mut conn = db.get()?;
@@ -3003,30 +3019,59 @@ pub fn is_successor_archive(archive: &Path) -> ArchiveResult<bool> {
 }
 
 /// Where a restored project's files go when the caller names the database's
-/// own directory as the destination.
+/// own directory as the destination, or `None` when the caller named a root
+/// of its own.
 ///
 /// That directory can never be a project root: it holds the database, the
 /// asset store and the restore staging, and a restore requires a root that
 /// does not exist yet. Every adapter (desktop, CLI, MCP) passes it, meaning
 /// "beside the database", and before this rule each of them was refused with
-/// "restore destination must not exist". The project gets its own directory
-/// there, named by its id so two restored projects never share one.
-fn restore_root_for(db: &Database, destination_root: &Path, project_id: Uuid) -> PathBuf {
+/// "restore destination must not exist". The project gets a directory of its
+/// own under `projects/`, named by its id.
+///
+/// The root is absolute whatever the database path was given as, because it
+/// is stored in `projects.path` and in the journal and must mean the same
+/// place from any working directory.
+///
+/// A directory already at that name is never an error and never touched. If
+/// the project is still in the database, the collision plan says so, which
+/// is the real cause. If it is not (the project was deleted; its folder
+/// stays, as a deleted project's folder always does), the restore takes the
+/// next free name, `<id>-2`, `<id>-3`, ... Nothing is deleted to make room:
+/// once a restore is activated its folder is the user's, with whatever they
+/// have since saved in it, and nothing on disk proves otherwise.
+fn derived_restore_root(db: &Database, destination_root: &Path, project_id: Uuid) -> ArchiveResult<Option<PathBuf>> {
     let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     };
-    match db.path().parent() {
-        Some(data_dir) if same(data_dir, destination_root) => data_dir.join("projects").join(project_id.to_string()),
-        _ => destination_root.to_path_buf(),
+    let Some(data_dir) = db.path().parent().filter(|data_dir| same(data_dir, destination_root)) else {
+        return Ok(None);
+    };
+    // An empty parent is the current directory (`--db name.sqlite3`).
+    let data_dir = if data_dir.as_os_str().is_empty() { Path::new(".") } else { data_dir };
+    let projects = std::path::absolute(data_dir)?.join("projects");
+    let first = projects.join(project_id.to_string());
+    if !first.exists() {
+        return Ok(Some(first));
     }
+    for n in 2..=9999 {
+        let candidate = projects.join(format!("{project_id}-{n}"));
+        if !candidate.exists() {
+            return Ok(Some(candidate));
+        }
+    }
+    Err(invalid(format!("no free restore directory for {project_id} under {}", projects.display())))
 }
 
 pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, destination_root: &Path) -> ArchiveResult<RestoreReceipt> {
     let read = read_archive(archive, &ARCHIVE_LIMITS)?;
     validate_archive_semantics(&read)?;
     let p = read.manifest.project_id;
-    let destination_root = &restore_root_for(db, destination_root, p);
+    let destination_root = &match derived_restore_root(db, destination_root, p)? {
+        Some(derived) => derived,
+        None => destination_root.to_path_buf(),
+    };
     if destination_root.exists() {
         return Err(invalid("restore destination must not exist"));
     }

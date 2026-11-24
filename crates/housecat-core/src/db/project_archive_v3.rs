@@ -1842,6 +1842,22 @@ pub fn read_archive(path: &Path, limits: &ArchiveLimits) -> ArchiveV3Result<Read
     if zip.len() > limits.max_members {
         return Err(limit("member count", format!("{} members exceed {}", zip.len(), limits.max_members)));
     }
+    // The format is checked before any member name is judged: an archive of
+    // another format is refused as that, not as a format-3 archive with
+    // names this format does not admit. Only the format is read here; a
+    // manifest that cannot be read at all is reported by the full parse
+    // below, after the name rules, as before.
+    if zip.file_names().any(|name| name == MANIFEST_MEMBER) {
+        if let Ok(bytes) = read_entry_bounded(&mut zip, MANIFEST_MEMBER, limits.max_manifest_bytes, limits) {
+            if let Ok(object) = serde_json::from_slice::<StrictObject>(&bytes) {
+                if let Some(format) = object.0.get("format").and_then(serde_json::Value::as_u64) {
+                    if format != u64::from(ARCHIVE_FORMAT) {
+                        return Err(ArchiveV3Error::UnsupportedFormat(u32::try_from(format).unwrap_or(u32::MAX)));
+                    }
+                }
+            }
+        }
+    }
     let mut exact = HashSet::new();
     let mut folded = HashSet::new();
     let mut names = Vec::new();

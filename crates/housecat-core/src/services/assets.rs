@@ -528,8 +528,11 @@ pub enum SourceRecorded {
 /// source generation anchored by its chain. A new or never-recorded file is
 /// adopted with these bytes (`adopt` records the bytes as they are now and
 /// invents no predecessor); a file whose source changed gets a new
-/// generation through `replace`, never a second adopt; unchanged bytes write
-/// nothing. Bytes staged here are the caller's to discard if its transaction
+/// generation through `replace`, never a second adopt; unchanged bytes add
+/// no generation and stage nothing. (The chain may still gain an `update`
+/// event here: a reimport changes the file row's statistics and
+/// modification time, and opening the owner reconciles the chain to the
+/// live row.) Bytes staged here are the caller's to discard if its transaction
 /// does not commit.
 pub fn record_file_source_in_tx(
     tx: &Connection,
@@ -568,6 +571,9 @@ pub fn record_file_source_in_tx(
 pub struct UnrecordedSource {
     pub file_id: Uuid,
     pub filename: String,
+    /// The stored format (`docx`, `txt`, ...), which decides what the user
+    /// can do about it: a preserved DOCX cannot be imported over itself.
+    pub format: String,
     /// Where the project says the file is.
     pub path: std::path::PathBuf,
     pub reason: String,
@@ -597,7 +603,7 @@ pub fn adopt_unrecorded_file_sources(
     store: &AssetStore,
     project_id: Uuid,
 ) -> ArchiveStoreResult<SourceBackfill> {
-    let candidates: Vec<(String, String, String)>;
+    let candidates: Vec<(String, String, String, String)>;
     let root: Option<String>;
     {
         let conn = db.get().map_err(|error| validation(error.to_string()))?;
@@ -605,7 +611,7 @@ pub fn adopt_unrecorded_file_sources(
             .query_row("SELECT path FROM projects WHERE id = ?", [project_id.to_string()], |row| row.get(0))
             .optional()?;
         let mut statement = conn.prepare(
-            "SELECT f.id, f.filename, f.relative_path FROM project_files f
+            "SELECT f.id, f.filename, f.relative_path, f.format FROM project_files f
              WHERE f.project_id = ?1
                AND NOT EXISTS (SELECT 1 FROM asset_owner_events e
                                WHERE e.owner_table = 'project_files' AND e.owner_row_id = f.id)
@@ -614,7 +620,7 @@ pub fn adopt_unrecorded_file_sources(
              ORDER BY f.id",
         )?;
         candidates = statement
-            .query_map([project_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map([project_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
             .collect::<Result<_, _>>()?;
     }
     let mut report = SourceBackfill::default();
@@ -622,11 +628,12 @@ pub fn adopt_unrecorded_file_sources(
         return Ok(report);
     };
     let producers = AssetProducers::new(db, store);
-    for (id, filename, relative_path) in candidates {
+    for (id, filename, relative_path, format) in candidates {
         let path = std::path::Path::new(&root).join(&relative_path);
         let unrecorded = |file_id: Uuid, reason: String| UnrecordedSource {
             file_id,
             filename: filename.clone(),
+            format: format.clone(),
             path: path.clone(),
             reason,
         };
@@ -989,21 +996,14 @@ impl<'a> OwnerContext<'a> {
             )));
         };
         let project_id = row.project_id()?;
-        // The owner's own chain is reconciled before this context takes the
-        // project's lease. `reconcile_chain` takes and releases that same
-        // lease itself when the live row has moved on from the chain's last
-        // event, and the lease is an exclusive file lock: taken here first,
-        // the reconciliation was refused as `LeaseHeld` by its own caller.
-        // Both run inside the caller's one IMMEDIATE transaction, so nothing
-        // can change between them.
+        let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+        let current = AssetVersionRepository::new(tx).current(owner.table.as_str(), owner.id, owner.table.asset_kind())?;
         let has_chain = events.latest(project_id, owner.table, owner.id)?.is_some();
         let before = if has_chain {
-            reconcile_chain(tx, store, project_id, owner, ProjectWitness::Direct { project_id }, None)?
+            reconcile_chain(tx, store, project_id, owner, ProjectWitness::Direct { project_id }, None, Some(&lease))?
         } else {
             captured
         };
-        let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
-        let current = AssetVersionRepository::new(tx).current(owner.table.as_str(), owner.id, owner.table.asset_kind())?;
         let mut linked = Vec::new();
         if owner.table == OwnerTable::CharacterCards {
             for project in events.linked_projects(owner.id)? {
@@ -1013,7 +1013,7 @@ impl<'a> OwnerContext<'a> {
                 let membership = events.capture_membership(project, owner.id)?;
                 let has_chain = events.latest(project, owner.table, owner.id)?.is_some();
                 if has_chain {
-                    reconcile_chain(tx, store, project, owner, shared_witness(project, owner.id, true, true), Some(membership))?;
+                    reconcile_chain(tx, store, project, owner, shared_witness(project, owner.id, true, true), Some(membership), Some(&lease))?;
                 }
                 linked.push(LinkedProject { project_id: project, membership, has_chain });
             }
@@ -1133,6 +1133,7 @@ fn reconcile_chain(
     owner: OwnerRef,
     witness: ProjectWitness,
     membership: Option<CapturedMembership>,
+    held: Option<&AssetCatalogLease<'_>>,
 ) -> ArchiveStoreResult<CapturedOwnerRow> {
     let events = AssetOwnerEventRepository::new(tx);
     let live = events.capture_owner_row(owner.table, owner.id)?;
@@ -1145,9 +1146,21 @@ fn reconcile_chain(
     if latest.action == EventAction::Delete {
         return Err(validation("the owner chain ended with a delete event"));
     }
-    let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+    // The lease is an exclusive file lock, so it is taken once. A caller
+    // that already holds this project's lease passes it in; taking it again
+    // here was refused as `LeaseHeld` by the caller's own hold, which made
+    // every producer fail on an owner whose row had been edited outside the
+    // producers. A lease held for another project is not this chain's.
+    let own;
+    let lease = match held {
+        Some(lease) if lease.owner_project_id() == project_id => lease,
+        _ => {
+            own = AssetCatalogLease::acquire(tx, store, project_id)?;
+            &own
+        }
+    };
     events.append(
-        &lease,
+        lease,
         NewOwnerEvent {
             project_id,
             owner_table: owner.table,
@@ -1225,7 +1238,7 @@ pub(crate) fn transfer_card_in_tx(
         )?;
         captured
     } else {
-        reconcile_chain(tx, store, to_project, owner, shared_witness, Some(membership))?
+        reconcile_chain(tx, store, to_project, owner, shared_witness, Some(membership), Some(&lease))?
     };
     tx.execute(
         "UPDATE character_cards SET project_id = ? WHERE id = ?",
@@ -1369,7 +1382,7 @@ pub(crate) fn revoke_share_in_tx(
         )?;
         captured
     } else {
-        reconcile_chain(tx, store, project_id, owner, linked_witness, Some(membership))?
+        reconcile_chain(tx, store, project_id, owner, linked_witness, Some(membership), Some(&lease))?
     };
     tx.execute(
         "DELETE FROM project_character_cards WHERE project_id = ? AND character_card_id = ?",

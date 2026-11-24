@@ -327,6 +327,21 @@ fn the_table_count_is_35_or_39_and_an_unknown_format_is_named() {
     tamper(&valid, &future, false, |members| extend(members, &KIT_TABLES, 4));
     assert_eq!(read_error(&future), "unsupported archive format 4: this reader serves format 3 only");
     assert_eq!(peek_format(&future).unwrap(), 4);
+
+    // And before any member name is judged: a later format may name its
+    // members in ways this one does not admit, and is still a later format,
+    // not an invalid format-3 archive.
+    let odd = dir.path().join("future-odd-names.housecat");
+    tamper(&valid, &odd, false, |members| {
+        extend(members, &KIT_TABLES, 4);
+        members.push(("CON".into(), b"x".to_vec()));
+        members.push(("tables\\x.json".into(), b"x".to_vec()));
+    });
+    assert_eq!(read_error(&odd), "unsupported archive format 4: this reader serves format 3 only");
+    // The same names in a format-3 archive are refused as names.
+    let odd_three = dir.path().join("odd-names.housecat");
+    tamper(&valid, &odd_three, false, |members| members.push(("CON".into(), b"x".to_vec())));
+    assert!(read_error(&odd_three).starts_with("invalid format-3 archive: member \"CON\""));
 }
 
 // ---------------------------------------------------------------------------

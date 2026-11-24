@@ -10,11 +10,17 @@ use serde_json::Value;
 
 struct Cli {
     db: PathBuf,
+    /// The working directory, when `db` is relative to it.
+    cwd: Option<PathBuf>,
 }
 
 impl Cli {
     fn run(&self, args: &[&str]) -> (bool, String, String) {
-        let output = Command::new(env!("CARGO_BIN_EXE_housecat-headless"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_housecat-headless"));
+        if let Some(cwd) = &self.cwd {
+            command.current_dir(cwd);
+        }
+        let output = command
             .arg("--db")
             .arg(&self.db)
             .args(args)
@@ -65,7 +71,7 @@ fn segments(cli: &Cli, project_id: &str) -> Vec<(String, String, String, String)
 fn cli_backs_a_project_with_files_up_and_restores_it_into_a_second_database() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    let cli = Cli { db: first.path().join("data").join("first.sqlite3") };
+    let cli = Cli { db: first.path().join("data").join("first.sqlite3"), cwd: None };
     std::fs::create_dir_all(cli.db.parent().unwrap()).unwrap();
 
     let incoming = first.path().join("incoming");
@@ -95,11 +101,27 @@ fn cli_backs_a_project_with_files_up_and_restores_it_into_a_second_database() {
     assert!(archive.is_file());
 
     // The second machine: its own directory and database, the archive only.
-    let other = Cli { db: second.path().join("data").join("second.sqlite3") };
-    std::fs::create_dir_all(other.db.parent().unwrap()).unwrap();
+    // The database is named relative to the working directory, as a user
+    // would type it.
+    let data = second.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let other = Cli { db: PathBuf::from("second.sqlite3"), cwd: Some(data.clone()) };
     let restored = other.json(&["project", "restore", text(&archive)]);
     assert_eq!(restored["project_id"], project_id.as_str());
     assert_eq!(segments(&other, &project_id), before);
+
+    // The project's folder is recorded as an absolute path, so it means the
+    // same place from any working directory.
+    let listed = other.json(&["project", "get", &project_id]);
+    let recorded = PathBuf::from(listed["path"].as_str().expect("project path"));
+    assert!(recorded.is_absolute(), "{}", recorded.display());
+    assert_eq!(recorded.canonicalize().unwrap(), data.join("projects").join(&project_id).canonicalize().unwrap());
+
+    // Restoring the same archive again says what is actually wrong.
+    let (ok, _, stderr) = other.run(&["project", "restore", text(&archive)]);
+    assert!(!ok);
+    assert!(stderr.contains(&format!("collision: projects {project_id} already exists")), "{stderr}");
+    assert!(!stderr.contains("must not exist"), "{stderr}");
 
     // The restored project has its source files, byte for byte, in a
     // directory of its own beside the second database.

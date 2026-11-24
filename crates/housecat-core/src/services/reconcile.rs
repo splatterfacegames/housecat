@@ -175,6 +175,11 @@ pub enum ReconcileError {
     #[error("recording the updated source failed: {0}")]
     SourceRecord(#[from] crate::db::archive_store::ArchiveStoreError),
 
+    /// The file was not the same before and after it was parsed. Nothing is
+    /// written.
+    #[error("{0} changed while it was being read; reimport it once it is no longer being written")]
+    SourceChanged(PathBuf),
+
     /// The file the project recorded is not on disk. Nothing is written; the
     /// stored segments are the only copy and they are left alone.
     #[error("the imported file is unavailable at {0}")]
@@ -213,6 +218,7 @@ impl ReconcileError {
             Self::ProjectNotFound(_) => "project_not_found",
             Self::SourceUnavailable(_) => "source_unavailable",
             Self::SourceRecord(_) => "source_record_failed",
+            Self::SourceChanged(_) => "source_changed",
             Self::DocxEpoch(_) => "docx_reimport_unavailable",
             Self::DocxInconsistent(_) => "inconsistent",
             Self::OperationIdReused(_) => "operation_id_reused",
@@ -447,8 +453,14 @@ pub(crate) fn reconcile_file_with_failpoint(
     if !source_path.exists() {
         return Err(ReconcileError::SourceUnavailable(source_path));
     }
+    // The parser reads the path itself. The bytes recorded as the file's
+    // source are read before the parse and again after it, and only when
+    // both reads agree are they known to be what was parsed.
     let source_bytes = std::fs::read(&source_path).map_err(|_| ReconcileError::SourceUnavailable(source_path.clone()))?;
     let parsed = parse_file_by_format(&source_path, file.format)?;
+    if std::fs::read(&source_path).map_err(|_| ReconcileError::SourceUnavailable(source_path.clone()))? != source_bytes {
+        return Err(ReconcileError::SourceChanged(source_path));
+    }
     let source_digest = digest_of(&parsed);
 
     let request_json = serde_json::to_string(&CanonicalReconcileRequest {
@@ -506,7 +518,7 @@ pub(crate) fn reconcile_file_with_failpoint(
 
     // The bytes just reconciled become the file's current source generation
     // in the same transaction: a changed file gets a new generation and the
-    // old one is retained, an unchanged one writes nothing, and a file
+    // old one is retained, an unchanged one adds no generation, and a file
     // imported before sources were recorded is adopted here. Staged bytes
     // are discarded if the transaction does not commit. A preview records
     // nothing: staging writes to the asset store, which a rolled-back

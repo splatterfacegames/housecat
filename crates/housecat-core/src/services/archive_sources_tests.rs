@@ -217,6 +217,22 @@ fn a_legacy_file_that_is_gone_from_disk_fails_the_backup_by_name_with_what_to_do
     assert!(!error.contains("adopt"), "{error}");
     assert!(!destination.exists());
 
+    // A preserved Word document cannot be imported over itself, so the
+    // message for one does not say to.
+    let word = machine();
+    let word_project = create_project(&word);
+    let docx = import(&word, word_project, "letter.docx", SOURCE_GRAPH_DOCX, OutsidePlacement::CopyIntoProject);
+    {
+        let conn = word.db.get().unwrap();
+        conn.execute("DELETE FROM asset_owner_events", []).unwrap();
+        conn.execute("DELETE FROM asset_versions WHERE owner_table = 'project_files'", []).unwrap();
+    }
+    std::fs::remove_file(word.dir.path().join("project").join("letter.docx")).unwrap();
+    let error = err_string(backup_project_v3(&word.db, &word.store, word_project, &word.dir.path().join("word.housecat")));
+    assert!(error.starts_with("asset_snapshot_unavailable:") && error.contains(&docx.to_string()), "{error}");
+    assert!(error.contains("Put the original document back at that path"), "{error}");
+    assert!(error.contains("cannot be imported over itself") && !error.contains("import it into the project again"), "{error}");
+
     // Reimporting the file is the remedy the message names.
     import(&source, project, "strings.json", JSON.as_bytes(), OutsidePlacement::CopyIntoProject);
     backup(&source, project, "back.housecat");
@@ -229,7 +245,9 @@ fn a_reimport_gives_the_file_a_new_generation_and_the_backup_carries_the_new_sou
     let txt = import(&source, project, "story.txt", TXT.as_bytes(), OutsidePlacement::CopyIntoProject);
     translate_first_segment(&source.db, txt, "物語の最初の行。");
 
-    // The same bytes again: reconciled, and nothing new in the catalog.
+    // The same bytes again: reconciled, and no new generation. (The chain
+    // does gain an `update` event: the reimport touched the file row's
+    // modification time, and the chain is reconciled to the live row.)
     let again = file_io::import_file(
         &source.db,
         project,
@@ -290,4 +308,77 @@ fn a_failed_import_leaves_no_file_row_and_no_source_behind() {
     assert!(file_io::import_file(&source.db, project, &path, OutsidePlacement::CopyIntoProject, "test:import").is_err());
     assert!(ProjectRepository::new(&source.db).list_files(&project).unwrap().is_empty());
     assert_eq!(chain_rows(&source.db), (0, 0));
+}
+
+#[test]
+fn an_import_whose_source_cannot_be_recorded_stores_nothing_and_removes_its_copy() {
+    let source = machine();
+    let project = create_project(&source);
+    let incoming = source.dir.path().join("incoming");
+    std::fs::create_dir_all(&incoming).unwrap();
+    let path = incoming.join("story.txt");
+    std::fs::write(&path, TXT).unwrap();
+
+    // Another writer holds the project's catalog lease for the whole import.
+    let mut holder = source.db.get().unwrap();
+    let tx = holder.transaction().unwrap();
+    let lease = crate::db::archive_store::AssetCatalogLease::acquire(&tx, &source.store, project).unwrap();
+    let error = file_io::import_file(&source.db, project, &path, OutsidePlacement::CopyIntoProject, "test:import").unwrap_err();
+    drop(lease);
+    drop(tx);
+    drop(holder);
+
+    assert!(matches!(error, file_io::FileIoError::RecordSource(_)), "{error:?}");
+    assert!(error.to_string().contains("was not imported"), "{error}");
+    assert!(ProjectRepository::new(&source.db).list_files(&project).unwrap().is_empty());
+    assert_eq!(chain_rows(&source.db), (0, 0));
+    assert!(!source.dir.path().join("project").join("story.txt").exists(), "the copy it placed is removed");
+    assert_eq!(std::fs::read(&path).unwrap(), TXT.as_bytes(), "the original is untouched");
+
+    // With the lease free the same import goes through.
+    import(&source, project, "story.txt", TXT.as_bytes(), OutsidePlacement::CopyIntoProject);
+    assert_eq!(std::fs::read(source.dir.path().join("project").join("story.txt")).unwrap(), TXT.as_bytes());
+}
+
+/// Every adapter names the database's own directory as the restore root.
+#[test]
+fn a_restore_beside_the_database_reports_the_real_cause_twice_and_is_not_blocked_by_an_old_folder() {
+    let source = machine();
+    let project = create_project(&source);
+    let txt = import(&source, project, "story.txt", TXT.as_bytes(), OutsidePlacement::CopyIntoProject);
+    translate_first_segment(&source.db, txt, "物語の最初の行。");
+    let before = view(&source.db, project);
+    let archive = backup(&source, project, "p.housecat");
+
+    let destination = machine();
+    let data_dir = destination.dir.path();
+    let receipt = restore_project_v3(&destination.db, &destination.store, &archive, data_dir).unwrap();
+    assert_eq!(receipt.project_id, project);
+    let first_root = data_dir.join("projects").join(project.to_string());
+    let stored_root = ProjectRepository::new(&destination.db).get_project(&project).unwrap().unwrap().path;
+    assert!(stored_root.is_absolute());
+    assert_eq!(stored_root.canonicalize().unwrap(), first_root.canonicalize().unwrap());
+    assert_eq!(view(&destination.db, project), before);
+
+    // Again, the same way: the project is there, and that is what is said.
+    let error = err_string(restore_project_v3(&destination.db, &destination.store, &archive, data_dir));
+    assert_eq!(error, format!("collision: projects {project} already exists"));
+    let leftovers: Vec<String> = std::fs::read_dir(data_dir.join("projects")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(leftovers, [project.to_string()], "the refused restore left no second folder");
+
+    // The project is deleted; its folder stays, as a deleted project's does,
+    // with something the user saved in it.
+    std::fs::write(first_root.join("my-export.txt"), "mine").unwrap();
+    ProjectRepository::new(&destination.db).delete_project(&project).unwrap();
+    assert!(first_root.is_dir());
+
+    // Restoring the archive again is not refused for the folder, and the
+    // folder is not touched: the restore takes the next free name.
+    restore_project_v3(&destination.db, &destination.store, &archive, data_dir).unwrap();
+    let second_root = data_dir.join("projects").join(format!("{project}-2"));
+    let stored = ProjectRepository::new(&destination.db).get_project(&project).unwrap().unwrap().path;
+    assert_eq!(stored.canonicalize().unwrap(), second_root.canonicalize().unwrap());
+    assert_eq!(view(&destination.db, project), before);
+    assert_eq!(source_files(&destination.db, project)["story.txt"], TXT.as_bytes());
+    assert_eq!(std::fs::read_to_string(first_root.join("my-export.txt")).unwrap(), "mine");
 }
