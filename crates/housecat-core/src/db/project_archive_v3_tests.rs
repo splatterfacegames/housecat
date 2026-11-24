@@ -242,6 +242,93 @@ fn the_registered_column_sets_are_exactly_the_declared_schema_columns() {
     }
 }
 
+/// The kit tables are held to `SCHEMA_SQL` the same way, and they only ever
+/// follow the 35 tables: the inventory without kits is unchanged.
+#[test]
+fn the_kit_tables_are_registered_against_the_schema_and_only_extend_the_inventory() {
+    let schema = declared_schema().unwrap();
+    for name in KIT_TABLES {
+        let codec = table_codec(name).unwrap();
+        let declared: Vec<String> = schema
+            .tables()
+            .find(|(t, _, _)| *t == name)
+            .map(|(_, columns, _)| columns.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_else(|| panic!("{name} not declared"));
+        let mut registered: Vec<String> = codec.columns.iter().map(|c| c.name.to_string()).collect();
+        let mut declared_sorted = declared.clone();
+        registered.sort();
+        declared_sorted.sort();
+        assert_eq!(registered, declared_sorted, "{name}: the registered field set drifted from SCHEMA_SQL");
+        for column in codec.columns {
+            let declared = schema.column(name, column.name).unwrap();
+            let definition = declared.definition.to_ascii_uppercase();
+            let not_null = definition.contains("NOT NULL") || definition.contains("PRIMARY KEY");
+            assert_eq!(!column.nullable, not_null, "{name}.{}: nullability", column.name);
+            assert_eq!(column.kind, ColumnKind::Text, "{name}.{}", column.name);
+        }
+        assert!(!CONTENT_TABLES.contains(&name) && !TABLE_ORDER.contains(&name), "{name} is not one of the 35");
+    }
+    assert_eq!(table_inventory(35), Some(&TABLE_ORDER[..]));
+    assert_eq!(table_inventory(39), Some(&TABLE_ORDER_KITS[..]));
+    assert_eq!(TABLE_ORDER_KITS[..35], TABLE_ORDER);
+    assert_eq!(TABLE_ORDER_KITS[35..], KIT_TABLES);
+    for tables in [0, 34, 36, 37, 38, 40] {
+        assert_eq!(table_inventory(tables), None, "{tables} tables");
+    }
+}
+
+/// Exactly two inventories read. Anything between or beyond is refused, and
+/// a format this build has no reader for is refused by its number.
+#[test]
+fn the_table_count_is_35_or_39_and_an_unknown_format_is_named() {
+    let dir = tempdir().unwrap();
+    let (valid, _) = valid_archive(dir.path());
+    fn extend(members: &mut Vec<(String, Vec<u8>)>, tables: &[&str], format: u32) {
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&members.iter().find(|(n, _)| n == MANIFEST_MEMBER).unwrap().1).unwrap();
+        manifest["format"] = serde_json::json!(format);
+        for table in tables {
+            let bytes = format!("{{\"name\":\"{table}\",\"rows\":[]}}").into_bytes();
+            manifest["tables"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": table, "member": format!("{table}.json"), "rows": 0, "bytes": bytes.len(), "sha256": digest(&bytes),
+            }));
+            members.push((format!("{table}.json"), bytes));
+        }
+        set_member(members, MANIFEST_MEMBER, serde_json::to_vec(&manifest).unwrap());
+    }
+
+    // 35 tables: no kit table is read. 39: all four are, here empty.
+    let plain = read_archive(&valid, &ARCHIVE_LIMITS).unwrap();
+    assert!(KIT_TABLES.iter().all(|table| !plain.tables.contains_key(*table)));
+    let with_kits = dir.path().join("kits.housecat");
+    tamper(&valid, &with_kits, false, |members| extend(members, &KIT_TABLES, 3));
+    let read = read_archive(&with_kits, &ARCHIVE_LIMITS).unwrap();
+    assert_eq!((read.manifest.format, read.manifest.tables.len()), (3, 39));
+    for table in KIT_TABLES {
+        assert!(read.tables[table].is_empty());
+    }
+
+    // Some of the kit tables, or the four in another order.
+    let partial = dir.path().join("partial.housecat");
+    tamper(&valid, &partial, false, |members| extend(members, &KIT_TABLES[..2], 3));
+    assert_eq!(
+        read_error(&partial),
+        "invalid format-3 archive: manifest lists 37 tables, the codec has 35 (or 39 with the Byron kit tables)"
+    );
+    let reordered = dir.path().join("reordered.housecat");
+    tamper(&valid, &reordered, false, |members| {
+        extend(members, &["byron_kits", "byron_kit_records", "byron_segment_chunks", "byron_notes"], 3)
+    });
+    assert!(read_error(&reordered).contains("where \"byron_segment_chunks\" is expected (fixed order)"));
+
+    // A later format: refused by number before any member is read. This is
+    // what a reader says to an archive written by a newer build.
+    let future = dir.path().join("future.housecat");
+    tamper(&valid, &future, false, |members| extend(members, &KIT_TABLES, 4));
+    assert_eq!(read_error(&future), "unsupported archive format 4: this reader serves format 3 only");
+    assert_eq!(peek_format(&future).unwrap(), 4);
+}
+
 // ---------------------------------------------------------------------------
 // Row value codec
 // ---------------------------------------------------------------------------

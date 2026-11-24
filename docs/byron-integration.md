@@ -100,6 +100,53 @@ immutable in HouseCat: to change one, delete it and add another. A note on a
 fact carries the fingerprint of the fact as the kit delivered it, so Byron can
 tell whether the author has edited the fact since.
 
+## Backup and restore
+
+A project archive (`housecat-headless project backup`) carries a project's
+kits: the rows of `byron_kits`, `byron_segment_chunks`, `byron_kit_records`
+and `byron_notes`, with the segments, glossary, characters and phase
+boundaries the import made. Restored into another database, `byron kits`,
+`segments`, `records`, `notes`, `snapshot`, `note-add` and `export-returns`
+give what they gave before the backup; a returns file exported after the
+restore is byte for byte the one exported before it.
+
+The archive is format 3 with four more table members (39 instead of 35). A
+project with no kit rows is written with the 35 tables it always had, so a
+build from before this change still restores it. The same build refuses an
+archive that carries kits with "manifest lists 39 tables, the codec has 35"
+and restores nothing.
+
+The kit folder is not in the archive. Byron is its only writer and it is not
+HouseCat's to copy around. `byron_kits.kit_path` is restored as it was: the
+place the kit was read from, on the machine that imported it. So after a
+restore on another machine:
+
+- Everything above works from the database alone.
+- `byron diff` has to read the kit as it was imported. With no folder at
+  `kit_path` it fails with "the kit folder ... is not on this machine" and
+  names the fix. It does not report a changed kit.
+- `housecat-headless byron relocate-kit <kit-id> <folder>` points the kit at
+  a copy of the folder. The copy must hash to the `tree_sha256` stored at
+  import, or it is refused and nothing changes. The folder is only read.
+- Importing the same kit folder into the restored project is refused as
+  already imported, as it would have been before the backup.
+
+Two columns are references without a foreign key: `byron_kits.glossary_id`
+and `byron_notes.segment_id`. If the glossary was deleted, or the segment a
+note was written on is gone, the id names nothing and the row is archived as
+it stands. A restore is refused as a collision when the destination database
+holds a glossary or segment with that id which the archive does not carry,
+because the kit or note would then point at another project's data. A kit
+glossary that still exists travels with the kit even if the project has
+unlinked it. (A deleted glossary that the project's settings still name
+stops the backup with `archive_dependency_unavailable`, as it did before
+kits were carried.)
+
+A project is archived only when each of its files has an adopted source
+generation, kit scenes included. `import-kit` does not adopt them, and no
+importer in the product does yet; until one does, the backup of a project
+with files stops with `asset_snapshot_unavailable`.
+
 ## Windows line endings
 
 Chunk ids depend on prose bytes. Do not keep a kit under a git checkout with

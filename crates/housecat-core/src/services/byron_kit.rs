@@ -80,6 +80,15 @@ pub enum ByronKitError {
         stored: String,
         current: String,
     },
+    /// The folder a kit was imported from is not where `kit_path` says. That
+    /// is the ordinary state of a project restored from an archive on another
+    /// machine, so it is its own error and never reported as a changed kit.
+    #[error("the kit folder {path} is not on this machine, and a kit diff has to read the kit as it was imported. Bindings, records, notes and the returns export work without it. Point the kit at an unchanged copy with `housecat-headless byron relocate-kit {kit_id} <folder>`; the copy is checked against the imported hash {stored}")]
+    KitFolderMissing {
+        kit_id: Uuid,
+        path: String,
+        stored: String,
+    },
     #[error("refusing to write {0}: it is inside a Byron folder, and Byron is the only writer of .byron data")]
     DestinationInsideByron(String),
     #[error("{kind} {id} is not in the imported kit")]
@@ -959,6 +968,17 @@ pub fn is_delivered(status: SegmentStatus) -> bool {
 pub fn diff_kit(db: &Database, kit_id: Uuid, new_kit_path: &Path) -> Result<KitDiffReport> {
     let imported = get_kit(db, kit_id)?;
     let old_path = PathBuf::from(&imported.kit_path);
+    // The diff is the one reader of the imported folder after import. A
+    // project archive carries the kit's rows, not the folder, so on another
+    // machine `kit_path` names nothing: say that, rather than fail listing it
+    // or call it a changed kit.
+    if !old_path.is_dir() {
+        return Err(ByronKitError::KitFolderMissing {
+            kit_id,
+            path: imported.kit_path.clone(),
+            stored: imported.tree_sha256.clone(),
+        });
+    }
     let current = tree_sha256(&old_path)?;
     if current != imported.tree_sha256 {
         return Err(ByronKitError::ImportedKitChanged {
@@ -1041,6 +1061,52 @@ pub fn diff_kit(db: &Database, kit_id: Uuid, new_kit_path: &Path) -> Result<KitD
         new_chunks_without_segment,
     })
 }
+
+/// Point an imported kit at another copy of the same kit folder.
+///
+/// `kit_path` is where the kit was read at import. After a restore on another
+/// machine, or after the folder moved, nothing is there and [`diff_kit`]
+/// cannot read the old kit. This records a new location, and only for a
+/// folder whose tree hash equals the one stored at import: the bindings were
+/// made against exactly those bytes, so nothing else may stand in for them.
+/// The folder is only read. Returns the kit as it now stands.
+pub fn relocate_kit(db: &Database, kit_id: Uuid, folder: &Path) -> Result<ImportedKit> {
+    let imported = get_kit(db, kit_id)?;
+    if !folder.is_dir() {
+        return Err(ByronKitError::KitFolderMissing {
+            kit_id,
+            path: folder.display().to_string(),
+            stored: imported.tree_sha256,
+        });
+    }
+    let current = tree_sha256(folder)?;
+    if current != imported.tree_sha256 {
+        return Err(ByronKitError::ImportedKitChanged {
+            path: folder.display().to_string(),
+            stored: imported.tree_sha256,
+            current,
+        });
+    }
+    let root = absolute_path(folder);
+    let conn = db.get()?;
+    conn.execute(
+        "UPDATE byron_kits SET kit_path = ?2 WHERE id = ?1",
+        params![kit_id.to_string(), root.to_string_lossy()],
+    )?;
+    drop(conn);
+    get_kit(db, kit_id)
+}
+
+/// Whether `text` is a story position Byron can order. The project archive
+/// checks archived chunk rows with this, so a restored kit never holds a
+/// position [`list_kit_segments`] would then refuse to sort.
+pub(crate) fn is_story_position(text: &str) -> bool {
+    Position::parse(text).is_ok()
+}
+
+/// The longest note Byron's translator-returns format admits, for the
+/// project archive's check of archived notes.
+pub(crate) const MAX_NOTE_BYTES: usize = byron_formats::returns::MAX_NOTE_BYTES;
 
 // ============================================================
 // Translator notes and returns
