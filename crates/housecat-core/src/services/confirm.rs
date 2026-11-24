@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::tm_repo::{self, ProjectTmLink};
-use crate::db::{Database, DbError, SegmentRepository};
+use crate::db::{Commit, Database, DbError, SegmentRepository};
 use crate::models::{
     ActorId, ApplyOutcome, EditSegmentRequestV2, FieldChange, OperationId, RevisionToken,
     SegmentPatchV2, SegmentSnapshotV2, SegmentStatus, TargetChangeV2, TmType, VoiceScope,
@@ -284,7 +284,19 @@ pub fn confirm_segment(
     db: &Database,
     request: &ConfirmRequest,
 ) -> Result<ConfirmReceipt, ConfirmError> {
-    confirm_segment_with_failpoint(db, request, None)
+    confirm_segment_with_failpoint(db, request, None, Commit::Write)
+}
+
+/// [`confirm_segment`], kept or rolled back. With [`Commit::RollBack`] the
+/// status change and the TM write run on the real transaction, which is then
+/// dropped: the receipt says what the confirm would do, every refusal is the
+/// one the real confirm would give, and the operation id is not consumed.
+pub fn confirm_segment_with(
+    db: &Database,
+    request: &ConfirmRequest,
+    commit: Commit,
+) -> Result<ConfirmReceipt, ConfirmError> {
+    confirm_segment_with_failpoint(db, request, None, commit)
 }
 
 /// Test seam: runs inside the transaction, after the status change and the TM
@@ -298,6 +310,7 @@ pub(crate) fn confirm_segment_with_failpoint(
     db: &Database,
     request: &ConfirmRequest,
     before_commit: Option<FailPoint<'_>>,
+    commit: Commit,
 ) -> Result<ConfirmReceipt, ConfirmError> {
     // The voice scope must be resolved before the transaction opens:
     // `voice::scope_for_segment` takes a fresh pooled connection, which a
@@ -350,7 +363,7 @@ pub(crate) fn confirm_segment_with_failpoint(
         draft_key: None,
     };
 
-    let outcome = match edit::apply_edit_v2_with_participant(db, &edit, Some(&participant)) {
+    let outcome = match edit::apply_edit_v2_with(db, &edit, Some(&participant), commit) {
         Ok(outcome) => outcome,
         Err(EditServiceError::Participant(message)) => {
             // The transaction is already rolled back; hand back the real error.

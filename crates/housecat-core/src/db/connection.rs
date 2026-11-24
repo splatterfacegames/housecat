@@ -378,3 +378,43 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 }
+
+/// What a service does with its transaction once every check has passed and
+/// every row is written.
+///
+/// A preview is the real operation rolled back: the same reads, the same
+/// refusals and the same writes on the same transaction, which is then
+/// dropped instead of committed. That is what makes a dry run exact rather
+/// than a second copy of the service's checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Commit {
+    /// Keep the writes.
+    #[default]
+    Write,
+    /// Roll the transaction back: nothing is kept, the result says what
+    /// would have been.
+    RollBack,
+}
+
+impl Commit {
+    /// `RollBack` for a dry run, `Write` otherwise.
+    pub fn for_dry_run(dry_run: bool) -> Self {
+        if dry_run {
+            Self::RollBack
+        } else {
+            Self::Write
+        }
+    }
+
+    pub fn is_preview(self) -> bool {
+        self == Self::RollBack
+    }
+
+    /// End `tx` the way this says.
+    pub fn finish(self, tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        match self {
+            Self::Write => tx.commit(),
+            Self::RollBack => tx.rollback(),
+        }
+    }
+}
