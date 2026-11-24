@@ -912,7 +912,7 @@ Gates on `2604f9a`, Windows:
 
 | Command | Result |
 |---|---|
-| `cargo test -p housecat-core --no-fail-fast` | not run on its own after the merge; the workspace run below includes it (lib 1317 passed, 1 failed; its eight integration suites 73 passed, 0 failed). Before the merge, inside the workspace run on `de3a9b6`: 1380 passed, 0 failed |
+| `cargo test -p housecat-core --no-fail-fast` | not run on its own after the merge; the workspace run below includes it (lib 1317 passed, 1 failed; its eight integration suites 74 passed, 0 failed). Before the merge, inside the workspace run on `de3a9b6`: 1380 passed, 0 failed |
 | `cargo clippy -p housecat-core --all-targets` | exit 0, 108 warnings, none in lines this branch added |
 | `cargo test --workspace --no-fail-fast` | 1582 passed, 4 failed, at low priority on a machine at 94 to 100% CPU: `a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves` (a 100 ms head start between two threads) and the three `mcp_stdio` tests (30 s response timeout). The same built binaries at normal priority: `mcp_stdio` 3 passed in 1.9 s, the lease test 10 passed of 10. Before the merge, on `de3a9b6`: 1573 passed, 0 failed |
 
