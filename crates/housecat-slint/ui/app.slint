@@ -68,6 +68,12 @@ export component AppWindow inherits WorkspaceShell {
     out property <bool> target-focused: target.has-focus;
     /// For the self-test's diagnostics: whether the grid has the keyboard.
     out property <bool> grid-focused: grid-keys.has-focus;
+    /// For the self-test's diagnostics: the last key the target editor or the
+    /// grid was handed (so one the shell's shortcuts did not take), and
+    /// whether Control was held on it as the window saw it.
+    out property <string> last-key-text;
+    out property <bool> last-key-control;
+    out property <int> last-key-count;
     /// The tags and placeholders in the target, as atomic marks: the caret
     /// steps over each and Backspace removes it whole.
     in property <[EditorMark]> target-decorations;
@@ -206,6 +212,9 @@ export component AppWindow inherits WorkspaceShell {
                 accessible-label: "Segment grid";
                 accessible-description: "Arrow keys move between segments, Enter edits the target";
                 key-pressed(event) => {
+                    root.last-key-text = event.text;
+                    root.last-key-control = event.modifiers.control;
+                    root.last-key-count += 1;
                     if (event.text == Key.DownArrow) { root.select-row(root.current-row + 1); return accept; }
                     if (event.text == Key.UpArrow) { root.select-row(root.current-row - 1); return accept; }
                     if (event.text == Key.PageDown) { root.select-row(min(root.segments.length - 1, root.current-row + root.page-rows)); return accept; }
@@ -298,6 +307,9 @@ export component AppWindow inherits WorkspaceShell {
                 decorations: root.target-decorations;
                 edited(text) => { root.target-edited(text); }
                 key-pressed(event) => {
+                    root.last-key-text = event.text;
+                    root.last-key-control = event.modifiers.control;
+                    root.last-key-count += 1;
                     if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
                     reject
                 }

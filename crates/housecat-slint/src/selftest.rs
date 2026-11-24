@@ -1627,13 +1627,38 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
                 Ok(detail) => (true, detail),
                 Err(message) => (false, message.trim_start_matches(WAIT).to_string()),
             };
+            // On a failure, say what the window last handed to the editor or
+            // the grid. A chord the shell's shortcuts took never gets there;
+            // one that arrived with Control not set did, and shows here as
+            // "control no". That tells a dropped shortcut from a modifier the
+            // window stopped believing was held.
+            let key_note = if passed {
+                String::new()
+            } else {
+                let text = app.window.get_last_key_text();
+                let codes: Vec<String> = text.chars().map(|c| format!("U+{:04X}", c as u32)).collect();
+                format!(
+                    " [last key handed to the editor or grid: {} (control {}), {} so far; focus: {}]",
+                    if codes.is_empty() { "none".to_string() } else { codes.join(" ") },
+                    if app.window.get_last_key_control() { "yes" } else { "no" },
+                    app.window.get_last_key_count(),
+                    if app.window.get_target_focused() {
+                        "target editor"
+                    } else if app.window.get_grid_focused() {
+                        "grid"
+                    } else {
+                        "neither the editor nor the grid"
+                    },
+                )
+            };
             run.lines.push(format!(
-                "{:02} {} {} {}: {}{}",
+                "{:02} {} {} {}: {}{}{}",
                 index + 1,
                 if passed { "ok  " } else { "FAIL" },
                 step.journey,
                 step.name,
                 detail,
+                key_note,
                 shot_note
             ));
             run.results.push((step.journey, passed));
