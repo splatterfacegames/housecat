@@ -95,7 +95,7 @@ const STEPS: &[Step] = &[
     step("H-04", "the string table opens and one string is translated", translate_one_string),
     step("H-04", "Ctrl+K opens the command palette", open_palette),
     step("H-04", "typing finds the export command", find_export_command),
-    step("H-04", "Down and Enter open the export form, asking only for where to write", open_export_form),
+    step("H-04", "Enter opens the export form, asking only for where to write", open_export_form),
     step("H-04", "the path is typed and a preview writes nothing", preview_export),
     step("H-04", "Enter in the form writes the file", run_export),
     step("H-04", "the delivered file differs from the source only by the translation", delivered_bytes),
@@ -448,7 +448,6 @@ fn open_export_form(app: &App, dir: &Path) -> Result<String, String> {
         // Once only: the palette needs a tick to list the match before Enter
         // can choose it, and a retry must not press Enter into the form.
         if !app.selftest_flag.replace(true) {
-            press(app, Key::DownArrow);
             press(app, Key::Return);
         }
         if !app.window.get_action_form_open() {

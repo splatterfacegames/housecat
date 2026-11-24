@@ -619,18 +619,35 @@ Evidence, Windows, debug build: the full self-test passed 4 of 4 journeys
 (26 steps) in 8 of 9 runs after the resume, and journey H-08 alone passed in
 33 of 34 further runs.
 
-**An intermittent failure that is not explained.** Twice in about 45 runs,
-H-08 step 7 failed: the text typed into the editor arrived, but the Ctrl+S
-that follows did not save (the line stayed "Unsaved"). An earlier failure at
-step 8, before the pause, was the same thing seen one step later. Step 7 now
-checks for it directly and its message reports the shell's modal depth,
-whether the palette is open and whether the editor has the focus; it has not
-recurred since that was added, so the cause is still unknown. Both failures
-happened while other lanes were building or running real-input checks on
-this machine. The suspicion is that the window lost the foreground mid-run,
-but that is not shown. If the shell can drop a shortcut with the window in
-front, a translator's Ctrl+S or Ctrl+Enter could be ignored, so this stays
-open until it is caught with the diagnostics.
+**The intermittent failure, and what it turned out to be.** Before the
+checks below existed, H-08 failed twice in about 45 runs at step 7: typed
+text arrived, but the Ctrl+S after it did not save. Step 7 now checks for
+that and reports which element has the keyboard. Then the full self-test was
+run 40 times in a row while other lanes were building and running real-input
+checks: 38 passed, and the 2 failures were both at step 3, "the target editor
+lost focus", 450 ms after Enter had put the focus there. The screenshot of
+one shows no focus ring anywhere in the window: it had stopped being the
+active window (another lane's window took the foreground), and in Slint no
+element reports focus in an inactive window. With injected keys, typing still
+reaches the editor in that state and the shell's shortcuts do not, which is
+the earlier Ctrl+S symptom. The Ctrl+S failure itself did not recur after the
+diagnostics were added, so its cause is inferred from these runs rather than
+caught in the act.
+
+What follows from that: a person cannot type into an inactive window, so this
+is not a defect a translator can meet; it is the self-test being disturbed on
+a shared desktop, made visible by how the shell routes shortcuts. jethaForge
+has a change in progress for shortcuts when nothing has the focus
+(jethac/slint#84) and does not yet know whether it covers an inactive window.
+No retry was added to the self-test. On a desktop where nothing else takes
+the foreground, and under xvfb in CI, there is nothing to take it.
+
+**Re-pinned again to jethaForge `86fa16e`** (Modal closes on Escape from a
+focused field; palette Enter runs the first match). The Escape workaround in
+the action form and the extra Down in the self-test's palette step are
+removed, and the self-test passed 4 of 4 journeys three times on that pin.
+The 30 ms timer that focuses the form's first field stays until jethaForge's
+`Modal.content-takes-focus` lands.
 
 ### Sub-agents
 

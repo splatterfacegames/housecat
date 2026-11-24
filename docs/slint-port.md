@@ -288,7 +288,7 @@ and the exported JSON carrying the markup whole.
 What counts as a tag or a placeholder is decided in one place,
 `housecat_core::core::protected_spans`, from the patterns the QA rules use,
 so the editor protects exactly what QA later checks. In the target editor
-each is an atomic mark (jethaForge `7c98cd5`): the caret cannot rest inside
+each is an atomic mark (jethaForge `7c98cd5` and later): the caret cannot rest inside
 one, a selection takes all of it or none, Backspace and Delete remove it
 whole as one undo step. The source pane and the grid mark them too. Beside
 the Target title a counter says how many of the source's the target has

@@ -357,18 +357,9 @@ export component AppWindow inherits WorkspaceShell {
                 root.action-form-closed();
             }
         }
-        // The shell's Modal closes on Escape only while its own scope has
-        // the focus; once a field inside has it, Escape goes nowhere. This
-        // scope is an ancestor of the fields, so it sees the key first.
+        // A plain scope: the fields inside take the keyboard, and the shell's
+        // Modal handles Escape for them (jethaForge 86fa16e).
         FocusScope {
-            capture-key-pressed(event) => {
-                if (event.text == Key.Escape) {
-                    root.action-form-open = false;
-                    root.action-form-closed();
-                    return accept;
-                }
-                reject
-            }
             VerticalLayout {
                 spacing: 12px;
                 Paragraph {

@@ -21,7 +21,7 @@ png = "0.18"
 # jethaForge's Slint shell, pinned by rev (jethaForge main after PR #66).
 # The slint line must match the one
 # in that crate's Cargo.toml exactly: same fork, same rev, same features.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "7c98cd5ccaa7cbaffb09a8d0edd5308c681780cf" }
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "86fa16e313abe5f909233d9e20df231d67a0d618" }
 slint = { git = "https://github.com/jethac/slint.git", rev = "3818b09095564898074a97957694f32e17803914", default-features = false, features = [
   "std",
   "compat-1-2",
