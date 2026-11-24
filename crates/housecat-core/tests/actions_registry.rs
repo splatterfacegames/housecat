@@ -987,7 +987,7 @@ fn segment_edits_have_dry_runs_and_replay_their_receipt() {
     let missing = run(
         w,
         "segment_edit_v2",
-        json!({ "segment_id": Uuid::new_v4(), "operation_id": Uuid::new_v4(), "expected_revision": 0, "patch": { "target": "keep" }, "dry_run": true }),
+        json!({ "segment_id": Uuid::new_v4(), "operation_id": Uuid::new_v4(), "expected_revision": 0, "patch": { "target": "unset" }, "dry_run": true }),
     )
     .unwrap_err();
     assert!(missing.next.contains("segment_list"), "{missing}");
