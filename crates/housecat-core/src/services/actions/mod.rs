@@ -34,6 +34,7 @@
 //! ends; they move here one journey at a time.
 
 mod batch;
+mod cards;
 mod character;
 mod file;
 mod glossary;
@@ -74,6 +75,7 @@ const AREAS: &[&[Action]] = &[
     prompt::ACTIONS,
     character::ACTIONS,
     workspace::ACTIONS,
+    cards::ACTIONS,
 ];
 
 static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| AREAS.concat());

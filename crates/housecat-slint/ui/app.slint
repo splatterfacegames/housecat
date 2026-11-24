@@ -6,6 +6,9 @@
 // ProseEditor for the active segment's target.
 import { ListView } from "std-widgets.slint";
 import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark } from "@jethaforge";
+import { ListEntry, PaneTitle, EntryList } from "parts.slint";
+import { CharactersView, CardFields, DifferenceView } from "characters.slint";
+export { ListEntry, CardFields, DifferenceView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
@@ -26,11 +29,6 @@ export struct ActionField {
     value: string,
 }
 
-export struct ListEntry {
-    title: string,
-    detail: string,
-}
-
 /// A field of the action form. The first one takes the keyboard once the
 /// dialog is on screen: a popup's content cannot be focused while it is still
 /// being created, so this waits one timer tick.
@@ -44,72 +42,6 @@ component FormField inherits TextField {
             root.grabbed = true;
             root.focus-input();
         }
-    }
-}
-
-component PaneTitle inherits Rectangle {
-    in property <string> text;
-    in property <string> hint;
-    /// A short state shown after the title (the tag counter).
-    in property <string> note;
-    in property <bool> note-good;
-    height: 26px;
-    background: Theme.color.surface;
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 10px;
-        Label { text: root.text; font-size: 11px; font-weight: 650; }
-        if root.note != "": Label {
-            text: root.note;
-            font-size: 11px;
-            color: root.note-good ? Theme.color.success : Theme.color.warning;
-            accessible-role: AccessibleRole.text;
-            accessible-label: root.note;
-        }
-        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
-    }
-}
-
-component EntryList inherits Rectangle {
-    in property <[ListEntry]> entries;
-    in property <int> current: -1;
-    in property <string> empty-text;
-    in property <string> list-label;
-    callback chosen(index: int);
-
-    ListView {
-        width: parent.width;
-        height: parent.height;
-        accessible-label: root.list-label;
-        for entry[index] in root.entries: Rectangle {
-            height: 40px;
-            background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
-            accessible-role: list-item;
-            accessible-label: entry.title + ", " + entry.detail;
-            accessible-item-index: index;
-            accessible-item-selectable: true;
-            accessible-item-selected: index == root.current;
-            accessible-action-default => { root.chosen(index); }
-            touch := TouchArea { clicked => { root.chosen(index); } }
-            VerticalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                alignment: center;
-                spacing: 2px;
-                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
-                Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-            }
-        }
-    }
-    if root.entries.length == 0: Paragraph {
-        x: 10px;
-        y: 10px;
-        width: parent.width - 20px;
-        text: root.empty-text;
-        font-size: 11px;
-        color: Theme.color.text-muted;
     }
 }
 
@@ -136,6 +68,12 @@ export component AppWindow inherits WorkspaceShell {
     out property <bool> target-focused: target.has-focus;
     /// For the self-test's diagnostics: whether the grid has the keyboard.
     out property <bool> grid-focused: grid-keys.has-focus;
+    /// For the self-test's diagnostics: the last key the target editor or the
+    /// grid was handed (so one the shell's shortcuts did not take), and
+    /// whether Control was held on it as the window saw it.
+    out property <string> last-key-text;
+    out property <bool> last-key-control;
+    out property <int> last-key-count;
     /// The tags and placeholders in the target, as atomic marks: the caret
     /// steps over each and Backspace removes it whole.
     in property <[EditorMark]> target-decorations;
@@ -160,6 +98,44 @@ export component AppWindow inherits WorkspaceShell {
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
+
+    // The Characters view (ui/characters.slint, journey H-19). Everything
+    // in it is filled from the registry's card actions.
+    in property <bool> characters-open;
+    in property <[ListEntry]> cards;
+    in property <int> current-card: -1;
+    in property <string> card-title;
+    in property <string> card-revision;
+    in-out property <CardFields> card-fields;
+    in-out property <string> card-save-note;
+    in property <string> card-save-label: "Save";
+    in property <string> card-save-result;
+    in property <bool> card-save-failed;
+    in property <[ListEntry]> card-revisions;
+    in property <int> current-card-revision: -1;
+    in property <string> card-compare-label;
+    in property <string> card-compare-title;
+    in property <[DifferenceView]> card-differences;
+    in-out property <string> card-export-path;
+    in property <string> card-kept;
+    in property <string> card-export-result;
+    in property <bool> card-export-failed;
+    /// Which control of the Characters view has the keyboard (see
+    /// `CharactersView.focus-name`).
+    out property <string> characters-focus: characters.focus-name;
+    callback card-chosen(index: int);
+    callback card-new();
+    callback card-import();
+    callback card-save();
+    callback card-revision-chosen(index: int);
+    callback card-compare();
+    callback card-export(format: string);
+    callback characters-close();
+    public function focus-cards() { characters.focus-cards(); }
+    public function focus-card-name() { characters.focus-name-field(); }
+    public function focus-card-note() { characters.focus-note(); }
+    public function focus-card-revisions() { characters.focus-revisions(); }
+    public function focus-card-export() { characters.focus-export-path(); }
 
     callback project-chosen(index: int);
     callback file-chosen(index: int);
@@ -193,6 +169,11 @@ export component AppWindow inherits WorkspaceShell {
     private property <length> row-height: 32px;
     private property <int> page-rows: max(1, floor(grid.visible-height / self.row-height) - 1);
 
+    // The translation view. It stays in the tree while the Characters view
+    // is shown over it (hidden, so it takes neither the pointer nor Tab); its
+    // contents keep their indentation so this wrapper is the only change.
+    Rectangle {
+    visible: !root.characters-open;
     HorizontalLayout {
         // Projects and files.
         VerticalLayout {
@@ -231,6 +212,9 @@ export component AppWindow inherits WorkspaceShell {
                 accessible-label: "Segment grid";
                 accessible-description: "Arrow keys move between segments, Enter edits the target";
                 key-pressed(event) => {
+                    root.last-key-text = event.text;
+                    root.last-key-control = event.modifiers.control;
+                    root.last-key-count += 1;
                     if (event.text == Key.DownArrow) { root.select-row(root.current-row + 1); return accept; }
                     if (event.text == Key.UpArrow) { root.select-row(root.current-row - 1); return accept; }
                     if (event.text == Key.PageDown) { root.select-row(min(root.segments.length - 1, root.current-row + root.page-rows)); return accept; }
@@ -323,11 +307,47 @@ export component AppWindow inherits WorkspaceShell {
                 decorations: root.target-decorations;
                 edited(text) => { root.target-edited(text); }
                 key-pressed(event) => {
+                    root.last-key-text = event.text;
+                    root.last-key-control = event.modifiers.control;
+                    root.last-key-count += 1;
                     if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
                     reject
                 }
             }
         }
+    }
+
+    }
+
+    characters := CharactersView {
+        visible: root.characters-open;
+        project-open: root.current-project >= 0;
+        cards: root.cards;
+        current-card: root.current-card;
+        card-title: root.card-title;
+        card-revision: root.card-revision;
+        fields <=> root.card-fields;
+        save-note <=> root.card-save-note;
+        save-label: root.card-save-label;
+        save-result: root.card-save-result;
+        save-failed: root.card-save-failed;
+        revisions: root.card-revisions;
+        current-revision: root.current-card-revision;
+        compare-label: root.card-compare-label;
+        compare-title: root.card-compare-title;
+        differences: root.card-differences;
+        export-path <=> root.card-export-path;
+        kept: root.card-kept;
+        export-result: root.card-export-result;
+        export-failed: root.card-export-failed;
+        card-chosen(index) => { root.card-chosen(index); }
+        new-card => { root.card-new(); }
+        import-card => { root.card-import(); }
+        save-requested => { root.card-save(); }
+        revision-chosen(index) => { root.card-revision-chosen(index); }
+        compare-requested => { root.card-compare(); }
+        export-requested(format) => { root.card-export(format); }
+        close-requested => { root.characters-close(); }
     }
 
     Modal {

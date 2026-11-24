@@ -31,3 +31,4 @@ pub mod voice;
 pub mod workspace_snapshot;
 pub mod batch_edit;
 pub mod byron_kit;
+pub mod cards;

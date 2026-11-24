@@ -78,6 +78,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-09", "Don't let me break tags and placeholders"),
     ("H-03", "Bring the game's text files in"),
     ("H-05", "Update the source without losing my work"),
+    ("H-19", "Keep a card for each character"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -128,6 +129,26 @@ const STEPS: &[Step] = &[
     step("H-05", "typing finds the restore command", find_restore_command),
     step("H-05", "Enter restores what was set aside", run_restore),
     step("H-05", "the removed line is back with its translation and status", restored_line_is_whole),
+    step("H-19", "Ctrl+Shift+C opens the Characters view on the project's cards", open_characters),
+    step("H-19", "Ctrl+K opens the command palette over the view", open_palette_in_view),
+    step("H-19", "typing finds the card import command", find_card_import_command),
+    step("H-19", "Enter opens the import form, asking only for the file", open_card_import_form),
+    step("H-19", "a SillyTavern V2 card comes in by its typed path, with what HouseCat does not use", import_json_card),
+    step("H-19", "Escape closes the form and the card list has the keyboard", close_card_form),
+    step("H-19", "exported before any edit, the card is the imported file byte for byte", export_untouched_card),
+    step("H-19", "Enter opens the card and Tab reaches Personality, which is edited by keys", edit_personality),
+    step("H-19", "Tab walks the other fields to the save note; Enter there saves", save_with_a_note),
+    step("H-19", "the save is revision 2 with its note, in the list and in the database", revision_two_is_stored),
+    step("H-19", "saving again with nothing changed makes no revision", saving_nothing_makes_no_revision),
+    step("H-19", "Enter on a revision compares it with the one before: one field differs", compare_shows_the_edit),
+    step("H-19", "the edited card exports as the imported file with only that value changed", export_edited_card),
+    step("H-19", "Tab from the card list reaches Import card, and Enter opens the import form", open_import_from_the_button),
+    step("H-19", "a PNG card comes in by its typed path, with its image as the avatar", import_png_card),
+    step("H-19", "Escape closes the form and the view stays", close_card_form_from_the_button),
+    step("H-19", "the keyboard is back on Import card: Shift+Tab twice is the card list", focus_returned_to_the_button),
+    step("H-19", "exported before any edit, the PNG card is the imported file byte for byte", export_untouched_png),
+    step("H-19", "an edited PNG card keeps every image chunk and carries the edit", export_edited_png),
+    step("H-19", "Escape is refused while a card has unsaved edits, then returns to the translation", escape_returns_to_translation),
 ];
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
@@ -925,6 +946,569 @@ fn restored_line_is_whole(app: &App, _dir: &Path) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
+// H-19: keep a card for each character
+// ---------------------------------------------------------------------------
+
+/// A V2 card as SillyTavern writes one: the fields repeated at the top level
+/// for V1 readers, four-space indentation, and things HouseCat has no field
+/// for: `extensions`, a `character_book`, unknown keys in and beside `data`,
+/// an escape and a number written the long way.
+const MIKA_CARD: &str = r#"{
+    "name": "Mika",
+    "description": "Second-year. Sora's oldest friend.",
+    "personality": "Brash, quick, teases Sora.",
+    "mes_example": "<START>\n{{char}}: 考えすぎだって！",
+    "fav": false,
+    "talkativeness": "0.5",
+    "spec": "chara_card_v2",
+    "spec_version": "2.0",
+    "data": {
+        "name": "Mika",
+        "description": "Second-year. Sora's oldest friend.",
+        "personality": "Brash, quick, teases Sora.",
+        "mes_example": "<START>\n{{char}}: 考えすぎだって！",
+        "creator_notes": "café scenes only",
+        "tags": ["lantern-street", "lead"],
+        "extensions": {
+            "depth_prompt": { "depth": 4, "prompt": "Stay terse.", "role": "system" },
+            "world": "Lantern Street"
+        },
+        "character_book": {
+            "name": "Lantern Street",
+            "entries": [
+                { "keys": ["Sora"], "content": "Mika's oldest friend.", "enabled": true, "insertion_order": 100 },
+                { "keys": ["festival"], "content": "Held on the last night of summer.", "enabled": true, "insertion_order": 1.0e2 }
+            ]
+        },
+        "x_studio_build": 7,
+        "nickname": null
+    }
+}
+"#;
+const MIKA_PERSONALITY: &str = "Brash, quick, teases Sora.";
+const MIKA_ADDED: &str = " Avoids keigo, uses じゃん.";
+const MIKA_NOTE: &str = "Added: avoids keigo, uses じゃん.";
+/// The card inside the PNG fixture.
+const SORA_CARD: &str = r#"{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"Sora","description":"Quiet first-year.","personality":"Soft-spoken, drops sentence endings.","extensions":{"depth_prompt":{"depth":2,"prompt":"Trail off."}},"x_studio_build":7}}"#;
+const SORA_ADDED: &str = " Reads on the roof.";
+
+fn cards_dir(dir: &Path) -> PathBuf {
+    dir.join("cards")
+}
+
+/// Hold Control and Shift, press `key`, release all three.
+fn control_shift(app: &App, key: &str) {
+    let control: SharedString = Key::Control.into();
+    let shift: SharedString = Key::Shift.into();
+    key_event(app, control.clone(), true);
+    key_event(app, shift.clone(), true);
+    key_event(app, key.into(), true);
+    key_event(app, key.into(), false);
+    key_event(app, shift, false);
+    key_event(app, control, false);
+}
+
+fn view_focus(app: &App) -> String {
+    app.window.get_characters_focus().to_string()
+}
+
+/// Press Tab until the view's control called `wanted` has the keyboard, at
+/// most `limit` times. Returns the named controls passed on the way,
+/// `wanted` included; a stop with no name (a button) is recorded as "".
+fn tab_to(app: &App, wanted: &str, limit: usize) -> Result<Vec<String>, String> {
+    let mut passed = Vec::new();
+    for _ in 0..limit {
+        press(app, Key::Tab);
+        passed.push(view_focus(app));
+        if passed.last().is_some_and(|name| name == wanted) {
+            return Ok(passed);
+        }
+    }
+    Err(format!("{limit} Tab presses did not reach {wanted}; they passed {passed:?}"))
+}
+
+/// The self-test project's cards as the database holds them.
+fn stored_cards(app: &App) -> Result<Vec<housecat_core::models::CharacterCard>, String> {
+    let workspace = app.workspace.borrow();
+    let project = workspace.current_project().ok_or("no project is open")?;
+    housecat_core::db::CharacterCardRepository::new(&workspace.database())
+        .list_cards(&project.id)
+        .map_err(|error| error.to_string())
+}
+
+fn stored_card(app: &App, name: &str) -> Result<housecat_core::models::CharacterCard, String> {
+    stored_cards(app)?
+        .into_iter()
+        .find(|card| card.data.name == name)
+        .ok_or_else(|| format!("no card named {name} is stored"))
+}
+
+fn stored_revisions(app: &App, name: &str) -> Result<Vec<(u32, Option<String>)>, String> {
+    let card = stored_card(app, name)?;
+    Ok(housecat_core::db::CharacterCardRepository::new(&database(app))
+        .list_revisions(&card.id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|revision| (revision.revision, revision.note))
+        .collect())
+}
+
+/// Focus the export field by its shortcut, replace what is in it with `path`
+/// and press Enter. Returns what the view said.
+fn export_by_keys(app: &App, path: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "e");
+    check(view_focus(app) == "export-path", format!("Ctrl+E left the keyboard on {:?}", view_focus(app)))?;
+    chord(app, Key::Control, "a");
+    type_text(app, &path.to_string_lossy());
+    check(
+        app.window.get_card_export_path() == path.to_string_lossy().as_ref(),
+        format!("the export field holds {:?}", app.window.get_card_export_path()),
+    )?;
+    press(app, Key::Return);
+    let said = app.window.get_card_export_result().to_string();
+    check(!app.window.get_card_export_failed(), format!("the export was refused: {said}"))?;
+    check(path.is_file(), format!("no file was written; the view says {said:?}"))?;
+    Ok(said)
+}
+
+fn open_characters(app: &App, _dir: &Path) -> Result<String, String> {
+    // Leave the target editor first, as a person would.
+    press(app, Key::Escape);
+    check(!app.window.get_characters_open(), "the Characters view was open before it was asked for")?;
+    control_shift(app, "C");
+    check(app.window.get_characters_open(), "Ctrl+Shift+C did not open the Characters view")?;
+    check(app.window.get_cards().row_count() == 0, "a project with no cards lists some")?;
+    check(stored_cards(app)?.is_empty(), "the database already holds cards")?;
+    check(view_focus(app) == "cards", format!("the keyboard is on {:?}, expected the card list", view_focus(app)))?;
+    Ok("an empty card list with the keyboard on it".into())
+}
+
+fn open_palette_in_view(app: &App, _dir: &Path) -> Result<String, String> {
+    // No Escape first: in this view Escape goes back to the translation.
+    chord(app, Key::Control, "k");
+    Ok("Ctrl+K".into())
+}
+
+fn find_card_import_command(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a character card");
+    Ok("typed the command's name".into())
+}
+
+fn open_card_import_form(app: &App, dir: &Path) -> Result<String, String> {
+    form_opens(app, "Import a character card")?;
+    let fields: Vec<String> =
+        app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    check(fields == ["path"], format!("the form asks for {fields:?}"))?;
+    std::fs::create_dir_all(cards_dir(dir)).map_err(|error| error.to_string())?;
+    std::fs::write(cards_dir(dir).join("mika.json"), MIKA_CARD).map_err(|error| error.to_string())?;
+    Ok("one field: path (the open project is not asked for)".into())
+}
+
+fn import_json_card(app: &App, dir: &Path) -> Result<String, String> {
+    type_text(app, &cards_dir(dir).join("mika.json").to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the import was refused: {said}"))?;
+    check(said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let card = stored_card(app, "Mika")?;
+    check(card.revision == 1, format!("the imported card is at revision {}", card.revision))?;
+    check(card.data.personality == MIKA_PERSONALITY, format!("stored personality {:?}", card.data.personality))?;
+    check(card.data.creator_notes == "café scenes only", format!("stored notes {:?}", card.data.creator_notes))?;
+    check(
+        card.data.extensions.contains_key("depth_prompt") && card.data.extra.contains_key("character_book"),
+        "the extensions or the character book were not stored",
+    )?;
+    check(app.window.get_characters_open(), "the Characters view is not showing after the import")?;
+    check(app.card_names() == ["Mika"], format!("the view lists {:?}", app.card_names()))?;
+    let row = app.window.get_cards().row_data(0).ok_or("no card row")?;
+    check(row.detail == "r1 · imported from JSON", format!("the card row says {:?}", row.detail))?;
+    check(app.window.get_card_fields().personality == MIKA_PERSONALITY, "the editor does not show the card")?;
+    let kept = app.window.get_card_kept().to_string();
+    check(
+        kept == "extensions.depth_prompt · extensions.world · character_book (2 entries) · 2 unknown keys",
+        format!("the view says it keeps {kept:?}"),
+    )?;
+    Ok(format!("Mika, r1; kept as imported: {kept}"))
+}
+
+fn close_card_form(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_characters_open(), "closing the form also closed the Characters view")?;
+    if view_focus(app) != "cards" {
+        return Err(format!("{WAIT}the keyboard is on {:?}, not the card list", view_focus(app)));
+    }
+    Ok("Escape; the view stays, with the keyboard on the card list".into())
+}
+
+/// The form was opened from the Import card button, so closing it gives the
+/// keyboard back to that button, not to the list.
+fn close_card_form_from_the_button(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_characters_open(), "closing the form also closed the Characters view")?;
+    Ok("Escape".into())
+}
+
+fn focus_returned_to_the_button(app: &App, _dir: &Path) -> Result<String, String> {
+    check(view_focus(app).is_empty(), format!("the keyboard is on {:?}, expected a button", view_focus(app)))?;
+    press(app, Key::Backtab);
+    check(view_focus(app).is_empty(), format!("one Shift+Tab landed on {:?}, expected New card", view_focus(app)))?;
+    press(app, Key::Backtab);
+    check(view_focus(app) == "cards", format!("two Shift+Tabs landed on {:?}, expected the card list", view_focus(app)))?;
+    Ok("Shift+Tab, Shift+Tab: New card, then the card list".into())
+}
+
+fn export_untouched_card(app: &App, dir: &Path) -> Result<String, String> {
+    let out = cards_dir(dir).join("mika-untouched.json");
+    let said = export_by_keys(app, &out)?;
+    let written = std::fs::read(&out).map_err(|error| error.to_string())?;
+    check(
+        written == MIKA_CARD.as_bytes(),
+        format!("the export is not the imported file ({} bytes against {})", written.len(), MIKA_CARD.len()),
+    )?;
+    let source = std::fs::read(cards_dir(dir).join("mika.json")).map_err(|error| error.to_string())?;
+    check(source == MIKA_CARD.as_bytes(), "the import or the export changed the source file")?;
+    check(said.contains("byte for byte"), format!("the view says {said:?}"))?;
+    Ok(format!("{} bytes, identical to the source; the view says: {said}", written.len()))
+}
+
+fn edit_personality(app: &App, _dir: &Path) -> Result<String, String> {
+    control_shift(app, "C");
+    check(view_focus(app) == "cards", format!("Ctrl+Shift+C left the keyboard on {:?}", view_focus(app)))?;
+    press(app, Key::Return);
+    check(view_focus(app) == "name", format!("Enter on the card left the keyboard on {:?}", view_focus(app)))?;
+    let passed = tab_to(app, "personality", 6)?;
+    check(passed == ["tags", "description", "personality"], format!("Tab from Name passed {passed:?}"))?;
+    chord(app, Key::Control, Key::End);
+    type_text(app, MIKA_ADDED);
+    let shown = app.window.get_card_fields().personality.to_string();
+    check(shown == format!("{MIKA_PERSONALITY}{MIKA_ADDED}"), format!("the field holds {shown:?}"))?;
+    let card = stored_card(app, "Mika")?;
+    check(card.revision == 1 && card.data.personality == MIKA_PERSONALITY, "the edit was stored before it was saved")?;
+    Ok("Enter, Tab ×3, Ctrl+End, then the sentence typed".into())
+}
+
+fn save_with_a_note(app: &App, _dir: &Path) -> Result<String, String> {
+    let passed = tab_to(app, "note", 14)?;
+    let expected = [
+        "mes_example",
+        "creator_notes",
+        "scenario",
+        "first_mes",
+        "system_prompt",
+        "post_history_instructions",
+        "creator",
+        "character_version",
+        "note",
+    ];
+    check(passed == expected, format!("Tab from Personality passed {passed:?}"))?;
+    check(app.window.get_card_save_label() == "Save as r2", format!("the button says {:?}", app.window.get_card_save_label()))?;
+    type_text(app, MIKA_NOTE);
+    check(app.window.get_card_save_note() == MIKA_NOTE, format!("the note field holds {:?}", app.window.get_card_save_note()))?;
+    press(app, Key::Return);
+    let said = app.window.get_card_save_result().to_string();
+    check(!app.window.get_card_save_failed(), format!("the save was refused: {said}"))?;
+    check(said.starts_with("Saved as r2"), format!("the view says {said:?}"))?;
+    Ok(format!("{} Tab stops, the note typed, Enter: {said}", passed.len()))
+}
+
+fn revision_two_is_stored(app: &App, _dir: &Path) -> Result<String, String> {
+    let card = stored_card(app, "Mika")?;
+    check(card.revision == 2, format!("the card is at revision {}", card.revision))?;
+    check(
+        card.data.personality == format!("{MIKA_PERSONALITY}{MIKA_ADDED}"),
+        format!("stored personality {:?}", card.data.personality),
+    )?;
+    check(
+        card.data.extensions.contains_key("depth_prompt")
+            && card.data.extra.get("x_studio_build") == Some(&serde_json::json!(7))
+            && card.data.tags == ["lantern-street", "lead"],
+        "the save lost a field it was not asked to change",
+    )?;
+    let revisions = stored_revisions(app, "Mika")?;
+    check(
+        revisions == [(2, Some(MIKA_NOTE.to_string())), (1, None)],
+        format!("the stored revisions are {revisions:?}"),
+    )?;
+    let listed: Vec<String> = app.window.get_card_revisions().iter().map(|entry| entry.title.to_string()).collect();
+    check(
+        listed == [format!("r2  {MIKA_NOTE}"), "r1  First revision".to_string()],
+        format!("the revision list shows {listed:?}"),
+    )?;
+    check(app.window.get_card_revision() == "r2", format!("the title says {:?}", app.window.get_card_revision()))?;
+    check(app.window.get_card_save_label() == "Save as r3", format!("the button says {:?}", app.window.get_card_save_label()))?;
+    check(app.window.get_card_save_note().is_empty(), "the note field was not cleared")?;
+    let row = app.window.get_cards().row_data(0).ok_or("no card row")?;
+    check(row.detail == "r2 · imported from JSON", format!("the card row says {:?}", row.detail))?;
+    Ok(format!("r2 \"{MIKA_NOTE}\" above r1; every other field as imported"))
+}
+
+fn saving_nothing_makes_no_revision(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "s");
+    let said = app.window.get_card_save_result().to_string();
+    check(said.starts_with("Nothing has changed since r2"), format!("the view says {said:?}"))?;
+    let revisions = stored_revisions(app, "Mika")?;
+    check(revisions.len() == 2, format!("{} revisions after saving nothing", revisions.len()))?;
+    Ok(format!("Ctrl+S: {said}"))
+}
+
+fn compare_shows_the_edit(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "r");
+    check(view_focus(app) == "revisions", format!("Ctrl+R left the keyboard on {:?}", view_focus(app)))?;
+    check(app.window.get_current_card_revision() == 0, "the newest revision is not the one selected")?;
+    check(
+        app.window.get_card_compare_label() == "Compare r1 and r2",
+        format!("the button says {:?}", app.window.get_card_compare_label()),
+    )?;
+    // Down and back up: the selection moves by keys, and r1 has nothing before it.
+    press(app, Key::DownArrow);
+    check(app.window.get_current_card_revision() == 1, "Down did not move to r1")?;
+    check(app.window.get_card_compare_label().is_empty(), "r1 offers a compare with nothing")?;
+    press(app, Key::UpArrow);
+    press(app, Key::Return);
+    let rows: Vec<(String, String, String)> = app
+        .window
+        .get_card_differences()
+        .iter()
+        .map(|row| (row.field.to_string(), row.before.to_string(), row.after.to_string()))
+        .collect();
+    check(
+        rows == [("personality".to_string(), MIKA_PERSONALITY.to_string(), format!("{MIKA_PERSONALITY}{MIKA_ADDED}"))],
+        format!("the compare shows {rows:?}"),
+    )?;
+    let title = app.window.get_card_compare_title().to_string();
+    check(title == "r1 → r2: 1 field differs", format!("the compare is titled {title:?}"))?;
+    Ok(format!("{title}: personality"))
+}
+
+fn export_edited_card(app: &App, dir: &Path) -> Result<String, String> {
+    let out = cards_dir(dir).join("mika-edited.json");
+    let said = export_by_keys(app, &out)?;
+    let written = std::fs::read_to_string(&out).map_err(|error| error.to_string())?;
+    // The imported text with the one value replaced, in `data` and in its
+    // top-level copy. Everything else is the other tool's bytes.
+    let was = format!("\"{MIKA_PERSONALITY}\"");
+    let now = format!("\"{MIKA_PERSONALITY}{MIKA_ADDED}\"");
+    check(MIKA_CARD.matches(&was).count() == 2, "the fixture does not hold the value twice")?;
+    check(
+        written == MIKA_CARD.replace(&was, &now),
+        format!("the edited export is not the source with one value replaced:\n{written}"),
+    )?;
+    // The same, as values: only `personality` differs, and nothing HouseCat
+    // does not know was dropped or added.
+    let source: serde_json::Value = serde_json::from_str(MIKA_CARD).map_err(|error| error.to_string())?;
+    let exported: serde_json::Value = serde_json::from_str(&written).map_err(|error| error.to_string())?;
+    let mut expected = source.clone();
+    expected["personality"] = serde_json::json!(format!("{MIKA_PERSONALITY}{MIKA_ADDED}"));
+    expected["data"]["personality"] = expected["personality"].clone();
+    check(exported == expected, "the edited export differs from the source in more than the edited field")?;
+    for kept in ["extensions", "character_book", "x_studio_build", "nickname"] {
+        check(exported["data"].get(kept) == source["data"].get(kept), format!("{kept} was not kept"))?;
+    }
+    check(
+        exported["fav"] == source["fav"] && exported["talkativeness"] == source["talkativeness"],
+        "a top-level key was not kept",
+    )?;
+    check(!written.contains("housecat"), "HouseCat's own record leaked into the export")?;
+    check(said.contains("only the edited fields changed"), format!("the view says {said:?}"))?;
+    Ok(format!("{} bytes: the source with \"personality\" replaced in both places; {said}", written.len()))
+}
+
+/// A card PNG: a real 2×2 image with a comment chunk, and the card embedded
+/// by the same core function a PNG export uses.
+fn write_png_card(path: &Path) -> Result<Vec<u8>, String> {
+    let mut plain = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut plain, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .add_text_chunk("Comment".to_string(), "painted in a hurry".to_string())
+            .map_err(|error| error.to_string())?;
+        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+        writer
+            .write_image_data(&[200, 80, 60, 255, 60, 200, 80, 255, 80, 60, 200, 255, 20, 20, 20, 255])
+            .map_err(|error| error.to_string())?;
+    }
+    let card = housecat_core::parser::parse_card_json(SORA_CARD).map_err(|error| error.to_string())?;
+    let bytes = housecat_core::parser::embed_card_in_png(&plain, &card).map_err(|error| error.to_string())?;
+    std::fs::write(path, &bytes).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+/// The chunks of a PNG that are not a character card: type and data.
+fn image_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut at = 8;
+    while at + 12 <= png.len() {
+        let length = u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as usize;
+        if at + 12 + length > png.len() {
+            break;
+        }
+        let kind = String::from_utf8_lossy(&png[at + 4..at + 8]).to_string();
+        let data = png[at + 8..at + 8 + length].to_vec();
+        if !(kind == "tEXt" && (data.starts_with(b"chara\0") || data.starts_with(b"ccv3\0"))) {
+            found.push((kind, data));
+        }
+        at += 12 + length;
+    }
+    found
+}
+
+/// Tab from the card list to the Import card button and press Enter. The
+/// path is typed in the next step, once the form's field has the keyboard.
+fn open_import_from_the_button(app: &App, dir: &Path) -> Result<String, String> {
+    let source = cards_dir(dir).join("sora.png");
+    if !app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            write_png_card(&source)?;
+            control_shift(app, "C");
+            check(view_focus(app) == "cards", format!("the keyboard is on {:?}", view_focus(app)))?;
+            // New card, then Import card: two stops after the list.
+            press(app, Key::Tab);
+            press(app, Key::Tab);
+            check(
+                view_focus(app).is_empty(),
+                format!("two Tabs from the list landed on {:?}, expected a button", view_focus(app)),
+            )?;
+            press(app, Key::Return);
+        }
+        if !app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the import form has not opened"));
+        }
+    }
+    if !app.selftest_flag.replace(false) {
+        return Err("the import form was open before Import card was pressed".into());
+    }
+    check(
+        app.window.get_action_form_title() == "Import a character card",
+        format!("Enter on the second button opened {:?}", app.window.get_action_form_title()),
+    )?;
+    Ok("Tab, Tab, Enter: the import form".into())
+}
+
+fn import_png_card(app: &App, dir: &Path) -> Result<String, String> {
+    let source = cards_dir(dir).join("sora.png");
+    type_text(app, &source.to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the import was refused: {said}"))?;
+    check(said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let card = stored_card(app, "Sora")?;
+    check(card.revision == 1, format!("the PNG card is at revision {}", card.revision))?;
+    check(
+        card.avatar_path.as_deref() == Some(source.to_string_lossy().as_ref()),
+        format!("the card's avatar is {:?}", card.avatar_path),
+    )?;
+    check(card.data.extra.contains_key("x_studio_build"), "the PNG card's unknown key was not stored")?;
+    check(app.card_names() == ["Mika", "Sora"], format!("the view lists {:?}", app.card_names()))?;
+    check(app.window.get_card_title() == "Sora", format!("the editor shows {:?}", app.window.get_card_title()))?;
+    let row = app.window.get_cards().row_data(1).ok_or("no second card row")?;
+    check(row.detail == "r1 · imported from PNG", format!("the card row says {:?}", row.detail))?;
+    Ok("the path typed, Enter: Sora, r1, its file as the avatar".into())
+}
+
+fn export_untouched_png(app: &App, dir: &Path) -> Result<String, String> {
+    let out = cards_dir(dir).join("sora-untouched.png");
+    let said = export_by_keys(app, &out)?;
+    let source = std::fs::read(cards_dir(dir).join("sora.png")).map_err(|error| error.to_string())?;
+    let written = std::fs::read(&out).map_err(|error| error.to_string())?;
+    check(
+        written == source,
+        format!("the PNG export is not the imported file ({} bytes against {})", written.len(), source.len()),
+    )?;
+    check(said.contains("byte for byte"), format!("the view says {said:?}"))?;
+    Ok(format!("{} bytes, identical to the source", written.len()))
+}
+
+fn export_edited_png(app: &App, dir: &Path) -> Result<String, String> {
+    control_shift(app, "C");
+    press(app, Key::Return);
+    let passed = tab_to(app, "description", 4)?;
+    check(passed == ["tags", "description"], format!("Tab from Name passed {passed:?}"))?;
+    chord(app, Key::Control, Key::End);
+    type_text(app, SORA_ADDED);
+    chord(app, Key::Control, "s");
+    let saved = app.window.get_card_save_result().to_string();
+    check(!app.window.get_card_save_failed() && saved.starts_with("Saved as r2"), format!("the view says {saved:?}"))?;
+    let revisions = stored_revisions(app, "Sora")?;
+    check(revisions == [(2, None), (1, None)], format!("the stored revisions are {revisions:?}"))?;
+
+    let out = cards_dir(dir).join("sora-edited.png");
+    let said = export_by_keys(app, &out)?;
+    let source = std::fs::read(cards_dir(dir).join("sora.png")).map_err(|error| error.to_string())?;
+    let written = std::fs::read(&out).map_err(|error| error.to_string())?;
+    check(written != source, "the edited PNG is the unedited file")?;
+    let kept = image_chunks(&written);
+    check(kept == image_chunks(&source), "a chunk that is not the card changed")?;
+    let kinds: Vec<&str> = kept.iter().map(|(kind, _)| kind.as_str()).collect();
+    check(
+        kinds.first() == Some(&"IHDR") && kinds.contains(&"IDAT") && kinds.contains(&"tEXt") && kinds.last() == Some(&"IEND"),
+        format!("the image chunks are {kinds:?}"),
+    )?;
+    let held = housecat_core::parser::extract_card_from_png(&written).map_err(|error| error.to_string())?;
+    check(
+        held.description == format!("Quiet first-year.{SORA_ADDED}"),
+        format!("the PNG holds description {:?}", held.description),
+    )?;
+    check(
+        held.personality == "Soft-spoken, drops sentence endings."
+            && held.extensions.get("depth_prompt").and_then(|prompt| prompt.get("prompt"))
+                == Some(&serde_json::json!("Trail off."))
+            && held.extra.get("x_studio_build") == Some(&serde_json::json!(7))
+            && !held.extensions.contains_key("housecat"),
+        "the PNG's card lost a field, or carries HouseCat's own record",
+    )?;
+    Ok(format!(
+        "chunks {} kept byte for byte; the card inside has the edit and its unknown fields; {said}",
+        kinds.join(" ")
+    ))
+}
+
+fn escape_returns_to_translation(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_characters_open() {
+        if !app.selftest_flag.replace(true) {
+            control_shift(app, "C");
+            press(app, Key::Return);
+            check(view_focus(app) == "name", format!("the keyboard is on {:?}", view_focus(app)))?;
+            press(app, Key::End);
+            type_text(app, "x");
+            press(app, Key::Escape);
+            check(app.window.get_characters_open(), "Escape left the view with an unsaved edit")?;
+            let said = app.window.get_card_save_result().to_string();
+            check(app.window.get_card_save_failed() && said.contains("not saved"), format!("the view says {said:?}"))?;
+            press(app, Key::Backspace);
+            press(app, Key::Escape);
+        }
+        if app.window.get_characters_open() {
+            return Err(format!("{WAIT}the Characters view is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    let card = stored_card(app, "Sora")?;
+    check(card.revision == 2 && card.data.name == "Sora", "the refused Escape or the undone edit changed the card")?;
+    if !app.window.get_grid_focused() {
+        return Err(format!("{WAIT}the segment grid does not have the keyboard"));
+    }
+    Ok("refused with one unsaved letter; after Backspace, Escape goes back to the grid".into())
+}
+
+// ---------------------------------------------------------------------------
 // The runner
 // ---------------------------------------------------------------------------
 
@@ -1043,13 +1627,38 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
                 Ok(detail) => (true, detail),
                 Err(message) => (false, message.trim_start_matches(WAIT).to_string()),
             };
+            // On a failure, say what the window last handed to the editor or
+            // the grid. A chord the shell's shortcuts took never gets there;
+            // one that arrived with Control not set did, and shows here as
+            // "control no". That tells a dropped shortcut from a modifier the
+            // window stopped believing was held.
+            let key_note = if passed {
+                String::new()
+            } else {
+                let text = app.window.get_last_key_text();
+                let codes: Vec<String> = text.chars().map(|c| format!("U+{:04X}", c as u32)).collect();
+                format!(
+                    " [last key handed to the editor or grid: {} (control {}), {} so far; focus: {}]",
+                    if codes.is_empty() { "none".to_string() } else { codes.join(" ") },
+                    if app.window.get_last_key_control() { "yes" } else { "no" },
+                    app.window.get_last_key_count(),
+                    if app.window.get_target_focused() {
+                        "target editor"
+                    } else if app.window.get_grid_focused() {
+                        "grid"
+                    } else {
+                        "neither the editor nor the grid"
+                    },
+                )
+            };
             run.lines.push(format!(
-                "{:02} {} {} {}: {}{}",
+                "{:02} {} {} {}: {}{}{}",
                 index + 1,
                 if passed { "ok  " } else { "FAIL" },
                 step.journey,
                 step.name,
                 detail,
+                key_note,
                 shot_note
             ));
             run.results.push((step.journey, passed));

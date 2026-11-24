@@ -1,0 +1,74 @@
+// Pieces the translation view and the Characters view share.
+import { ListView } from "std-widgets.slint";
+import { Theme, Label, Paragraph } from "@jethaforge";
+
+export struct ListEntry {
+    title: string,
+    detail: string,
+}
+
+export component PaneTitle inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    /// A short state shown after the title (the tag counter).
+    in property <string> note;
+    in property <bool> note-good;
+    height: 26px;
+    background: Theme.color.surface;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Label { text: root.text; font-size: 11px; font-weight: 650; }
+        if root.note != "": Label {
+            text: root.note;
+            font-size: 11px;
+            color: root.note-good ? Theme.color.success : Theme.color.warning;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.note;
+        }
+        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
+    }
+}
+
+export component EntryList inherits Rectangle {
+    in property <[ListEntry]> entries;
+    in property <int> current: -1;
+    in property <string> empty-text;
+    in property <string> list-label;
+    callback chosen(index: int);
+
+    ListView {
+        width: parent.width;
+        height: parent.height;
+        accessible-label: root.list-label;
+        for entry[index] in root.entries: Rectangle {
+            height: 40px;
+            background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
+            accessible-role: list-item;
+            accessible-label: entry.title + ", " + entry.detail;
+            accessible-item-index: index;
+            accessible-item-selectable: true;
+            accessible-item-selected: index == root.current;
+            accessible-action-default => { root.chosen(index); }
+            touch := TouchArea { clicked => { root.chosen(index); } }
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+                spacing: 2px;
+                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
+                Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+            }
+        }
+    }
+    if root.entries.length == 0: Paragraph {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        text: root.empty-text;
+        font-size: 11px;
+        color: Theme.color.text-muted;
+    }
+}

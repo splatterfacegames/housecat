@@ -17,62 +17,12 @@ use crate::models::{
     ReworkStatus, SpeakerMapping, StaleSegment, VoiceConsistencyResult, VoiceVerdict,
 };
 use crate::mt::{ollama, serialize_prompt_reference, INERT_REFERENCE_POLICY};
-use crate::parser::{
-    embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardError,
-    CardSpec,
-};
+use crate::parser::CardSpec;
+use crate::services::cards::{self, ExportFormat, ExportMode, Store};
 
 use super::AppState;
 
-/// Result of saving a card: the saved card plus how many lines it leaves behind.
-///
-/// `stale_segment_count` is informational — the frontend offers the user the
-/// choice of queueing those lines and does nothing otherwise.  A `None` count
-/// means the card was saved but the optional stale-line lookup was unavailable.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SaveCardResult {
-    pub card: CharacterCard,
-    pub stale_segment_count: Option<u32>,
-}
-
-/// Build the save response after the durable card transaction has committed.
-///
-/// Stale-line enumeration is derived, informational data.  A failure while
-/// reading it must not turn a committed card save into a persistence error.
-fn save_result_with_stale_count<E>(
-    card: CharacterCard,
-    stale_segments: Result<Vec<StaleSegment>, E>,
-) -> SaveCardResult {
-    let stale_segment_count = match stale_segments {
-        Ok(segments) => Some(segments.len() as u32),
-        Err(_) => {
-            log::warn!("character_card_save post_commit derived_stale_segments=unavailable");
-            None
-        }
-    };
-
-    SaveCardResult {
-        card,
-        stale_segment_count,
-    }
-}
-
-/// Save the card transaction first, then best-effort the derived stale-line
-/// diagnostic.  The durable save error remains fatal; a derived read failure
-/// is represented by `stale_segment_count: None` in the committed response.
-fn save_character_card_inner(
-    repo: &CharacterCardRepository<'_>,
-    project_id: &Uuid,
-    card_id: &Uuid,
-    data: &CharacterCardData,
-    avatar_path: Option<&str>,
-    note: Option<&str>,
-) -> crate::db::DbResult<SaveCardResult> {
-    let card = repo.save_card_for_project(project_id, card_id, data, avatar_path, note)?;
-    let stale_segments = repo.list_stale_segments_for_project(project_id, card_id);
-
-    Ok(save_result_with_stale_count(card, stale_segments))
-}
+pub use crate::services::cards::SaveCardResult;
 
 #[tauri::command]
 pub async fn list_character_cards(
@@ -130,9 +80,8 @@ pub async fn save_character_card(
         return Err("A character card needs a name".to_string());
     }
 
-    let repo = CharacterCardRepository::new(&state.db);
-    save_character_card_inner(
-        &repo,
+    cards::save_card(
+        &state.db,
         &project_id,
         &card_id,
         &data,
@@ -187,28 +136,11 @@ pub async fn import_character_card(
     path: String,
 ) -> Result<CharacterCard, String> {
     let project_id = parse_id(&project_id)?;
-    let path = PathBuf::from(&path);
-    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {path:?}: {e}"))?;
-
-    let data = if is_png(&bytes) {
-        extract_card_from_png(&bytes).map_err(|e| e.to_string())?
-    } else {
-        let text = String::from_utf8(bytes)
-            .map_err(|_| "Card files must be UTF-8 JSON or a PNG card".to_string())?;
-        parse_card_json(&text).map_err(|e| e.to_string())?
-    };
-
-    let mut card = CharacterCard::new(project_id, data.name.clone());
-    card.data = data;
-    // A PNG card is its own portrait, so the imported file doubles as the avatar.
-    if is_png_path(&path) {
-        card.avatar_path = Some(path.to_string_lossy().to_string());
-    }
-
-    CharacterCardRepository::new(&state.db)
-        .create_card(&card)
-        .map_err(|e| e.to_string())?;
-    Ok(card)
+    // Every import makes a new card here, as it always has; the registry's
+    // `card_import` is the one that recognises a file it has seen.
+    cards::import_card(&state.db, &project_id, &PathBuf::from(&path), false, Store::Write)
+        .map(|outcome| outcome.card)
+        .map_err(|e| e.to_string())
 }
 
 /// Export a card as SillyTavern JSON, or as a PNG when the card has an avatar
@@ -249,26 +181,12 @@ fn write_card_export(
     destination: &Path,
     spec: CardSpec,
 ) -> Result<(), String> {
-    if is_png_path(destination) {
-        let avatar = card.avatar_path.as_ref().ok_or_else(|| {
-            "This card has no avatar image, so it can only be exported as JSON".to_string()
-        })?;
-        let image = std::fs::read(avatar)
-            .map_err(|e| format!("Could not read the avatar at {avatar}: {e}"))?;
-        let out = embed_card_in_png(&image, &card.data).map_err(|e| match e {
-            CardError::NotPng => {
-                format!(
-                    "The avatar at {avatar} is not a PNG, so the card can only be exported as JSON"
-                )
-            }
-            other => other.to_string(),
-        })?;
-        std::fs::write(destination, out).map_err(|e| e.to_string())?;
-    } else {
-        let json = to_card_json(&card.data, spec).map_err(|e| e.to_string())?;
-        std::fs::write(destination, json).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    // The React app's export always writes HouseCat's own layout with the
+    // spec asked for; `card_export` in the registry is the one that keeps
+    // the imported bytes.
+    let rendered = cards::render_export(card, ExportFormat::for_path(destination), ExportMode::Rewrite(spec))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(destination, rendered.bytes).map_err(|e| e.to_string())
 }
 
 /// A card's avatar as a data URL.
@@ -544,15 +462,11 @@ fn image_mime(path: &Path) -> Result<&'static str, String> {
     }
 }
 
-fn is_png_path(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::{CharacterCardRepository, Database};
+    use crate::parser::{extract_card_from_png, parse_card_json};
 
     fn command_save_fixture() -> (Database, Uuid, CharacterCard) {
         let db = Database::in_memory().unwrap();
@@ -572,14 +486,6 @@ mod tests {
         repo.set_speaker_link(&project_id, "INES", Some(&card.id))
             .unwrap();
         (db, project_id, card)
-    }
-
-    #[test]
-    fn png_paths_are_detected_case_insensitively() {
-        assert!(is_png_path(&PathBuf::from("/tmp/ines.PNG")));
-        assert!(is_png_path(&PathBuf::from("/tmp/ines.png")));
-        assert!(!is_png_path(&PathBuf::from("/tmp/ines.json")));
-        assert!(!is_png_path(&PathBuf::from("/tmp/ines")));
     }
 
     #[test]
@@ -626,8 +532,8 @@ mod tests {
             ..Default::default()
         };
 
-        let result = save_character_card_inner(
-            &repo,
+        let result = cards::save_card(
+            &db,
             &project_id,
             &card.id,
             &edited,
@@ -646,14 +552,13 @@ mod tests {
     #[test]
     fn command_save_reports_an_available_empty_stale_result() {
         let (db, project_id, card) = command_save_fixture();
-        let repo = CharacterCardRepository::new(&db);
         let edited = CharacterCardData {
             name: "Saved card".to_string(),
             ..Default::default()
         };
 
         let result =
-            save_character_card_inner(&repo, &project_id, &card.id, &edited, None, None).unwrap();
+            cards::save_card(&db, &project_id, &card.id, &edited, None, None).unwrap();
 
         assert_eq!(result.stale_segment_count, Some(0));
         assert_eq!(result.card.revision, 2);
@@ -672,7 +577,7 @@ mod tests {
             .execute_batch("DROP TABLE character_card_revisions")
             .unwrap();
 
-        let result = save_character_card_inner(&repo, &project_id, &card.id, &edited, None, None);
+        let result = cards::save_card(&db, &project_id, &card.id, &edited, None, None);
 
         assert!(result.is_err());
         assert_eq!(repo.get_card(&card.id).unwrap().unwrap().revision, 1);

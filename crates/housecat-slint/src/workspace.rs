@@ -327,6 +327,15 @@ impl Workspace {
         Ok(result)
     }
 
+    /// Run a registry action with exactly these arguments, as this shell.
+    /// For a screen that supplies every argument itself (the Characters
+    /// view); nothing is filled in from what is open and nothing is reloaded.
+    pub fn action(&self, id: &str, arguments: serde_json::Value) -> Result<serde_json::Value, String> {
+        let arguments = arguments.as_object().cloned().unwrap_or_default();
+        housecat_core::services::actions::run(&self.db, id, &arguments, ACTOR)
+            .map_err(|failure| format!("{} {}", failure.error, failure.next))
+    }
+
     /// Read the open project's files and the open file's segments again.
     fn reload_open(&mut self) -> Result<(), String> {
         let Some(project) = self.current_project().map(|project| project.id) else {
@@ -722,6 +731,32 @@ mod tests {
         for id in ["segment_edit_v2", "segment_update", "segment_confirm", "segment_batch_v2"] {
             assert!(!ids.contains(&id), "{id} takes an operation id; it is not a palette entry");
         }
+    }
+
+    /// The Characters view supplies every argument of a card action itself.
+    #[test]
+    fn a_screen_can_run_a_registry_action_with_its_own_arguments() {
+        let fixture = fixture(&["おはよう。"]);
+        let workspace = opened(&fixture);
+        let project = workspace.current_project().unwrap().id;
+        let ids: Vec<&str> = Workspace::palette_actions().iter().map(|spec| spec.id).collect();
+        assert!(ids.contains(&"card_create") && ids.contains(&"card_import"), "{ids:?}");
+        assert!(!ids.contains(&"card_save") && !ids.contains(&"card_export"), "a card id is not typed by hand");
+        let import: Vec<&str> = Workspace::form_fields("card_import").iter().map(|field| field.name).collect();
+        assert_eq!(import, ["path"], "the open project is not asked for");
+
+        let made = workspace
+            .action("card_create", serde_json::json!({ "project_id": project, "name": "Mika" }))
+            .unwrap();
+        assert_eq!(made["revision"], 1);
+        let saved = workspace
+            .action("card_save", serde_json::json!({ "card_id": made["id"], "personality": "Brash.", "note": "first" }))
+            .unwrap();
+        assert_eq!(saved["revision"], 2);
+        assert_eq!(saved["changed_fields"], serde_json::json!(["personality"]));
+        let refused = workspace.action("card_save", serde_json::json!({ "card_id": made["id"], "name": "" })).unwrap_err();
+        assert!(refused.contains("`name`"), "{refused}");
+        assert_eq!(workspace.segments.len(), 1, "the grid's segments are untouched");
     }
 
     #[test]

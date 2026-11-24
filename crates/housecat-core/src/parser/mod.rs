@@ -20,6 +20,7 @@ pub mod xlsx;
 pub mod csv;
 pub mod script;
 pub mod sillytavern;
+pub mod json_splice;
 pub mod html;
 pub mod common;
 #[cfg(test)]

@@ -7,6 +7,7 @@
 //! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
 //! It decides nothing about translation data.
 
+mod characters;
 mod selftest;
 mod workspace;
 
@@ -165,6 +166,8 @@ struct App {
     /// The registry action the action form is open on, and what has been
     /// typed into each of its fields.
     form: RefCell<Option<(&'static str, Vec<(String, String)>)>>,
+    /// What the Characters view is showing.
+    characters: RefCell<characters::Characters>,
     /// Used only by the self-test: whether a step that waits has already
     /// pressed its key, so a retry does not press it again.
     selftest_flag: Cell<bool>,
@@ -511,6 +514,10 @@ impl App {
                     self.refresh_lists();
                     self.model.notify.reset();
                     self.show_row(self.window.get_current_row().max(0) as usize);
+                    // A card made or imported is shown where cards live.
+                    if id.starts_with("card_") {
+                        self.card_action_ran(&value);
+                    }
                 }
             }
             Err(message) => {
@@ -577,9 +584,10 @@ impl App {
 fn commands(app: &Rc<App>) -> Rc<Commands> {
     let action = |id: &str, label: &str, shortcut: &str, group: &str, run: Box<dyn Fn(&App)>| {
         let app = Rc::downgrade(app);
-        Action::new(id, label)
-            .shortcut(shortcut)
-            .group(group)
+        let described = Action::new(id, label).group(group);
+        // An empty shortcut means the command has none.
+        let described = if shortcut.is_empty() { described } else { described.shortcut(shortcut) };
+        described
             .on_invoke(move || {
                 if let Some(app) = app.upgrade() {
                     run(&app);
@@ -600,7 +608,12 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             "Ctrl S",
             "File",
             Box::new(|app| {
-                app.flush();
+                // In the Characters view the thing to save is the card.
+                if app.window.get_characters_open() {
+                    app.save_card();
+                } else {
+                    app.flush();
+                }
             }),
         ),
         action(
@@ -665,6 +678,53 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     .invoke_select_row(app.window.get_current_row() - 1)
             }),
         ),
+        action(
+            "characters.open",
+            "Characters: a card for each character",
+            "Ctrl Shift C",
+            "Characters",
+            Box::new(App::open_characters),
+        ),
+        action(
+            "characters.revisions",
+            "Go to the card's revisions",
+            "Ctrl R",
+            "Characters",
+            Box::new(|app| {
+                if app.window.get_characters_open() {
+                    app.window.invoke_focus_card_revisions();
+                }
+            }),
+        ),
+        action(
+            "characters.export",
+            "Export the card",
+            "Ctrl E",
+            "Characters",
+            Box::new(|app| {
+                if app.window.get_characters_open() {
+                    app.window.invoke_focus_card_export();
+                }
+            }),
+        ),
+        action(
+            "characters.discard",
+            "Discard changes to the card",
+            "",
+            "Characters",
+            Box::new(|app| {
+                if app.window.get_characters_open() {
+                    app.discard_card_changes();
+                }
+            }),
+        ),
+        action(
+            "characters.close",
+            "Back to the translation",
+            "",
+            "Characters",
+            Box::new(App::close_characters),
+        ),
     ];
     // Every registry action the window can supply the arguments for is a
     // command: in the palette (Ctrl+K) and under the Actions menu. Nothing
@@ -705,6 +765,20 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     "segment.copy-source",
                     "segment.next",
                     "segment.previous",
+                ],
+            ),
+            menu(
+                "characters",
+                "Characters",
+                &[
+                    "characters.open",
+                    "action.card_create",
+                    "action.card_import",
+                    "file.save",
+                    "characters.revisions",
+                    "characters.export",
+                    "characters.discard",
+                    "characters.close",
                 ],
             ),
             menu("actions", "Actions", &registry_items),
@@ -772,6 +846,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pending: RefCell::new(None),
         autosave: slint::Timer::default(),
         form: RefCell::new(None),
+        characters: RefCell::new(characters::Characters::default()),
         selftest_flag: Cell::new(false),
     });
     let window = &app.window;
@@ -815,6 +890,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_action_form_closed(move || {
         if let Some(app) = weak.upgrade() {
             *app.form.borrow_mut() = None;
+            // The form was opened from a view that may now be hidden.
+            if app.window.get_characters_open() {
+                app.window.invoke_focus_cards();
+            }
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.choose_card(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_new(move || {
+        if let Some(app) = weak.upgrade() {
+            app.open_action_form("card_create");
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_import(move || {
+        if let Some(app) = weak.upgrade() {
+            app.open_action_form("card_import");
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_save(move || {
+        if let Some(app) = weak.upgrade() {
+            app.save_card();
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_revision_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.choose_revision(Some(index.max(0) as usize));
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_compare(move || {
+        if let Some(app) = weak.upgrade() {
+            app.compare_revisions();
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_card_export(move |format| {
+        if let Some(app) = weak.upgrade() {
+            app.export_card(format.as_str());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_characters_close(move || {
+        if let Some(app) = weak.upgrade() {
+            app.close_characters();
         }
     });
     let weak = Rc::downgrade(&app);
