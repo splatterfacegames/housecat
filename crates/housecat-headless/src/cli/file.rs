@@ -15,7 +15,7 @@ use housecat_core::parser::{
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser,
 };
-use housecat_core::services::file_io::{self, ImportOutcome, OutsidePlacement};
+use housecat_core::services::file_io::{self, OutsidePlacement};
 use housecat_core::services::{tmx_io, voice};
 
 use super::Runtime;
@@ -209,49 +209,7 @@ pub(crate) fn reconcile(
     file_io::reimport_file(db, file_id, actor).map_err(|error| error.to_string())
 }
 
-/// What `file reimport` prints and the MCP `file_reimport` tool returns: the
-/// reconciliation receipt, plus a `notice` when worked segments were set
-/// aside, saying how many and how to restore them.
-pub(crate) fn reimport_json(
-    receipt: &housecat_core::services::reconcile::ReconcileReceipt,
-) -> serde_json::Result<serde_json::Value> {
-    let mut value = serde_json::to_value(receipt)?;
-    if let (Some(notice), Some(object)) = (file_io::set_aside_notice(receipt), value.as_object_mut()) {
-        object.insert("notice".to_string(), serde_json::Value::String(notice));
-    }
-    Ok(value)
-}
-
-/// What `file import` prints, and what the MCP `file_import` tool returns.
-///
-/// A new file reports its id, name, segment count and source language, as it
-/// always has. A `.docx` reports the preserved service's receipt. A path the
-/// project already held reports the same four keys plus the reconciliation
-/// receipt under `reconciled`, so a caller can see that nothing was replaced.
-pub(crate) fn import_outcome_json(outcome: &ImportOutcome) -> serde_json::Result<serde_json::Value> {
-    match outcome {
-        ImportOutcome::PreservedDocx(receipt) => serde_json::to_value(receipt),
-        ImportOutcome::New(imported) => {
-            if let Some(warning) = &imported.speaker_resolution_warning {
-                // stderr: stdout is the JSON result (and the MCP transport).
-                eprintln!("Warning: speaker alias resolution failed after import: {warning}");
-            }
-            Ok(serde_json::json!({
-                "file_id": imported.file.id.to_string(),
-                "filename": imported.file.filename,
-                "segment_count": imported.segments.len(),
-                "source_lang": imported.source_lang,
-            }))
-        }
-        ImportOutcome::Reconciled(receipt) => Ok(serde_json::json!({
-            "file_id": receipt.file_id.to_string(),
-            "filename": receipt.filename,
-            "segment_count": receipt.segment_count,
-            "source_lang": receipt.source_lang,
-            "reconciled": reimport_json(receipt)?,
-        })),
-    }
-}
+pub(crate) use housecat_core::services::file_io::{import_outcome_json, reimport_json};
 
 impl FileArgs {
     pub async fn run(&self, rt: &Runtime) -> anyhow::Result<()> {

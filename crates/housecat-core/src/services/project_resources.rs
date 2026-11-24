@@ -44,7 +44,7 @@ use uuid::Uuid;
 
 use crate::db::glossary_repo::{self, ProjectGlossaryLink};
 use crate::db::tm_repo::{self, ProjectTmLink};
-use crate::db::{Database, DbError};
+use crate::db::{Commit, Database, DbError};
 
 /// Errors from changing which memories a project has.
 #[derive(Debug, thiserror::Error)]
@@ -159,6 +159,20 @@ pub fn link_tm(
     priority: Option<i32>,
     read_only: bool,
 ) -> Result<Vec<ProjectTmLink>> {
+    link_tm_with(db, project_id, tm_id, priority, read_only, Commit::Write)
+}
+
+/// [`link_tm`], kept or rolled back: with [`Commit::RollBack`] the same
+/// checks and writes run and the transaction is dropped, so the links
+/// returned are the ones the call would leave.
+pub fn link_tm_with(
+    db: &Database,
+    project_id: &Uuid,
+    tm_id: &Uuid,
+    priority: Option<i32>,
+    read_only: bool,
+    commit: Commit,
+) -> Result<Vec<ProjectTmLink>> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_project(&tx, project_id)?;
@@ -184,13 +198,20 @@ pub fn link_tm(
         ],
     )?;
     let links = sync_mirror(&tx, project_id)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(links)
 }
 
 /// Unlink a memory from a project. The memory itself is untouched: unlinking
 /// is a statement about this project, not about the translator's corpus.
 pub fn unlink_tm(db: &Database, project_id: &Uuid, tm_id: &Uuid) -> Result<Vec<ProjectTmLink>> {
+    unlink_tm_with(db, project_id, tm_id, Commit::Write)
+}
+
+/// [`unlink_tm`], kept or rolled back: with [`Commit::RollBack`] the same
+/// checks and writes run and the transaction is dropped, so the links
+/// returned are the ones the call would leave.
+pub fn unlink_tm_with(db: &Database, project_id: &Uuid, tm_id: &Uuid, commit: Commit) -> Result<Vec<ProjectTmLink>> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_project(&tx, project_id)?;
@@ -205,7 +226,7 @@ pub fn unlink_tm(db: &Database, project_id: &Uuid, tm_id: &Uuid) -> Result<Vec<P
         });
     }
     let links = sync_mirror(&tx, project_id)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(links)
 }
 
@@ -217,6 +238,20 @@ pub fn set_tm_link(
     tm_id: &Uuid,
     priority: Option<i32>,
     read_only: Option<bool>,
+) -> Result<Vec<ProjectTmLink>> {
+    set_tm_link_with(db, project_id, tm_id, priority, read_only, Commit::Write)
+}
+
+/// [`set_tm_link`], kept or rolled back: with [`Commit::RollBack`] the same
+/// checks and writes run and the transaction is dropped, so the links
+/// returned are the ones the call would leave.
+pub fn set_tm_link_with(
+    db: &Database,
+    project_id: &Uuid,
+    tm_id: &Uuid,
+    priority: Option<i32>,
+    read_only: Option<bool>,
+    commit: Commit,
 ) -> Result<Vec<ProjectTmLink>> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -238,7 +273,7 @@ pub fn set_tm_link(
         ],
     )?;
     let links = sync_mirror(&tx, project_id)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(links)
 }
 
@@ -356,6 +391,19 @@ pub fn link_glossary(
     glossary_id: &Uuid,
     priority: Option<i32>,
 ) -> Result<Vec<ProjectGlossaryLink>> {
+    link_glossary_with(db, project_id, glossary_id, priority, Commit::Write)
+}
+
+/// [`link_glossary`], kept or rolled back: with [`Commit::RollBack`] the same
+/// checks and writes run and the transaction is dropped, so the links
+/// returned are the ones the call would leave.
+pub fn link_glossary_with(
+    db: &Database,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+    priority: Option<i32>,
+    commit: Commit,
+) -> Result<Vec<ProjectGlossaryLink>> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_project(&tx, project_id)?;
@@ -376,7 +424,7 @@ pub fn link_glossary(
         rusqlite::params![project_id.to_string(), glossary_id.to_string(), priority],
     )?;
     let links = sync_glossary_mirror(&tx, project_id)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(links)
 }
 
@@ -386,6 +434,18 @@ pub fn unlink_glossary(
     db: &Database,
     project_id: &Uuid,
     glossary_id: &Uuid,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    unlink_glossary_with(db, project_id, glossary_id, Commit::Write)
+}
+
+/// [`unlink_glossary`], kept or rolled back: with [`Commit::RollBack`] the same
+/// checks and writes run and the transaction is dropped, so the links
+/// returned are the ones the call would leave.
+pub fn unlink_glossary_with(
+    db: &Database,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+    commit: Commit,
 ) -> Result<Vec<ProjectGlossaryLink>> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -401,7 +461,7 @@ pub fn unlink_glossary(
         });
     }
     let links = sync_glossary_mirror(&tx, project_id)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(links)
 }
 
@@ -415,6 +475,19 @@ pub fn set_glossary_link_priority(
     project_id: &Uuid,
     glossary_id: &Uuid,
     priority: i32,
+) -> Result<Vec<ProjectGlossaryLink>> {
+    set_glossary_link_priority_with(db, project_id, glossary_id, priority, Commit::Write)
+}
+
+/// [`set_glossary_link_priority`], kept or rolled back: with [`Commit::RollBack`] the same
+/// checks and writes run and the transaction is dropped, so the links
+/// returned are the ones the call would leave.
+pub fn set_glossary_link_priority_with(
+    db: &Database,
+    project_id: &Uuid,
+    glossary_id: &Uuid,
+    priority: i32,
+    commit: Commit,
 ) -> Result<Vec<ProjectGlossaryLink>> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -431,7 +504,7 @@ pub fn set_glossary_link_priority(
         rusqlite::params![project_id.to_string(), glossary_id.to_string(), priority],
     )?;
     let links = sync_glossary_mirror(&tx, project_id)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(links)
 }
 

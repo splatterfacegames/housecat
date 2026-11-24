@@ -173,51 +173,9 @@ impl<'a> GlossaryRepository<'a> {
 
         let mut conn = self.db.get()?;
         let tx = conn.transaction()?;
-
-        {
-            let mut stmt = tx.prepare(
-                r#"
-                INSERT INTO glossary_entries
-                (id, glossary_id, source_term, target_term, pos, status, source_definition, target_definition,
-                 source_example, target_example, forbidden_terms, source_synonyms, target_synonyms,
-                 subject, notes, case_sensitive, exact_match, created_at, modified_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                "#,
-            )?;
-
-            for entry in entries {
-                stmt.execute(params![
-                    entry.id.to_string(),
-                    entry.glossary_id.to_string(),
-                    entry.source_term,
-                    entry.target_term,
-                    entry.pos.map(|p| pos_to_str(&p)),
-                    status_to_str(&entry.status),
-                    entry.source_definition,
-                    entry.target_definition,
-                    entry.source_example,
-                    entry.target_example,
-                    serde_json::to_string(&entry.forbidden_terms).ok(),
-                    serde_json::to_string(&entry.source_synonyms).ok(),
-                    serde_json::to_string(&entry.target_synonyms).ok(),
-                    entry.subject,
-                    entry.notes,
-                    entry.case_sensitive,
-                    entry.exact_match,
-                    entry.created_at.to_rfc3339(),
-                    entry.modified_at.to_rfc3339(),
-                ])?;
-            }
-        }
-
-        let glossary_id = entries[0].glossary_id.to_string();
-        tx.execute(
-            "UPDATE glossaries SET entry_count = entry_count + ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
-            params![entries.len() as i64, glossary_id],
-        )?;
-
+        let inserted = insert_entries(&tx, entries)?;
         tx.commit()?;
-        Ok(entries.len())
+        Ok(inserted)
     }
 
     /// Get entry by ID
@@ -420,6 +378,104 @@ pub struct ProjectGlossaryLink {
     /// the foreign key is enforced, and reported by name downstream when it
     /// is not.
     pub name: Option<String>,
+}
+
+/// Insert `entries` (all of one glossary) on the caller's connection and bump
+/// the glossary's entry count. [`GlossaryRepository::bulk_add_entries`] is
+/// this wrapped in a transaction of its own; a service that owns a
+/// transaction, and may roll it back, calls this directly.
+pub fn insert_entries(conn: &rusqlite::Connection, entries: &[GlossaryEntry]) -> DbResult<usize> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            r#"
+            INSERT INTO glossary_entries
+            (id, glossary_id, source_term, target_term, pos, status, source_definition, target_definition,
+             source_example, target_example, forbidden_terms, source_synonyms, target_synonyms,
+             subject, notes, case_sensitive, exact_match, created_at, modified_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "#,
+        )?;
+
+        for entry in entries {
+            stmt.execute(params![
+                entry.id.to_string(),
+                entry.glossary_id.to_string(),
+                entry.source_term,
+                entry.target_term,
+                entry.pos.map(|p| pos_to_str(&p)),
+                status_to_str(&entry.status),
+                entry.source_definition,
+                entry.target_definition,
+                entry.source_example,
+                entry.target_example,
+                serde_json::to_string(&entry.forbidden_terms).ok(),
+                serde_json::to_string(&entry.source_synonyms).ok(),
+                serde_json::to_string(&entry.target_synonyms).ok(),
+                entry.subject,
+                entry.notes,
+                entry.case_sensitive,
+                entry.exact_match,
+                entry.created_at.to_rfc3339(),
+                entry.modified_at.to_rfc3339(),
+            ])?;
+        }
+    }
+
+    let glossary_id = entries[0].glossary_id.to_string();
+    conn.execute(
+        "UPDATE glossaries SET entry_count = entry_count + ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+        params![entries.len() as i64, glossary_id],
+    )?;
+
+    Ok(entries.len())
+}
+
+/// What makes two glossary entries the same entry for an import that skips
+/// what the glossary already holds: both terms and every descriptive field
+/// an import carries, as stored.
+pub type EntryKey = [Option<String>; 10];
+
+/// The [`EntryKey`] of an entry about to be inserted.
+pub fn entry_key(entry: &GlossaryEntry) -> EntryKey {
+    [
+        Some(entry.source_term.clone()),
+        Some(entry.target_term.clone()),
+        entry.pos.map(|pos| pos_to_str(&pos).to_string()),
+        entry.source_definition.clone(),
+        entry.target_definition.clone(),
+        entry.subject.clone(),
+        entry.notes.clone(),
+        serde_json::to_string(&entry.source_synonyms).ok(),
+        serde_json::to_string(&entry.target_synonyms).ok(),
+        serde_json::to_string(&entry.forbidden_terms).ok(),
+    ]
+}
+
+/// The [`EntryKey`] of every entry `glossary_id` holds, on the caller's
+/// connection.
+pub fn stored_entry_keys(
+    conn: &rusqlite::Connection,
+    glossary_id: &Uuid,
+) -> DbResult<std::collections::HashSet<EntryKey>> {
+    let mut stmt = conn.prepare(
+        "SELECT source_term, target_term, pos, source_definition, target_definition, subject,
+                notes, source_synonyms, target_synonyms, forbidden_terms
+         FROM glossary_entries WHERE glossary_id = ?",
+    )?;
+    let keys = stmt
+        .query_map([glossary_id.to_string()], |row| {
+            let mut key: EntryKey = Default::default();
+            for (index, cell) in key.iter_mut().enumerate() {
+                *cell = row.get(index)?;
+            }
+            Ok(key)
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(keys)
 }
 
 /// Every glossary linked to `project_id`, in priority order, on the given

@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::db::archive_store::ProvenanceClassification;
 use crate::db::{
-    Database, DbError, NewOperation, NewOperationChange, NewOperationChangeV2, OperationRepoError,
+    Commit, Database, DbError, NewOperation, NewOperationChange, NewOperationChangeV2, OperationRepoError,
     OperationRepository, RevisionSourceType, StoredOperation,
 };
 use crate::services::assets::{record_operation_provenance_in_tx, OperationIdentity};
@@ -101,6 +101,18 @@ pub fn apply_edit(
     db: &Database,
     request: &EditSegmentRequest,
 ) -> Result<ApplyOutcome<EditReceipt>, EditServiceError> {
+    apply_edit_with(db, request, Commit::Write)
+}
+
+/// [`apply_edit`], kept or rolled back. With [`Commit::RollBack`] the edit
+/// runs exactly as it would, the outcome says what it would have done, and
+/// nothing stays: no segment change, no journal row, and the operation id is
+/// not consumed.
+pub fn apply_edit_with(
+    db: &Database,
+    request: &EditSegmentRequest,
+    commit: Commit,
+) -> Result<ApplyOutcome<EditReceipt>, EditServiceError> {
     let request_json = canonical_edit_request_json(request)?;
     let request_sha256 = sha256(&request_json);
 
@@ -124,7 +136,7 @@ pub fn apply_edit(
                 "operation ID is already bound to a different canonical request",
             )
         };
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
     let scope = ProvenanceScope::for_segment(&tx, request.segment_id)?;
@@ -143,7 +155,7 @@ pub fn apply_edit(
             &outcome,
             &scope,
         )?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -161,7 +173,7 @@ pub fn apply_edit(
             &outcome,
             &scope,
         )?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     };
 
@@ -181,7 +193,7 @@ pub fn apply_edit(
             &outcome,
             &scope,
         )?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -206,7 +218,7 @@ pub fn apply_edit(
             &outcome,
             &scope,
         )?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -225,7 +237,7 @@ pub fn apply_edit(
                 &outcome,
                 &scope,
             )?;
-            tx.commit()?;
+            commit.finish(tx)?;
             return Ok(outcome);
         }
     }
@@ -253,7 +265,7 @@ pub fn apply_edit(
             &scope,
         )?;
         acknowledge_applied_draft(&repo, request, &request_json, &before)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -274,7 +286,7 @@ pub fn apply_edit(
             &outcome,
             &scope,
         )?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     };
     after.revision = RevisionToken(next_revision);
@@ -296,7 +308,7 @@ pub fn apply_edit(
             &outcome,
             &scope,
         )?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -337,7 +349,7 @@ pub fn apply_edit(
     }
     record_applied_match_usage(&tx, &request.patch.match_info)?;
     acknowledge_applied_draft(&repo, request, &request_json, &after)?;
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(outcome)
 }
 
@@ -922,7 +934,20 @@ pub fn apply_edit_v2_with_participant(
     request: &EditSegmentRequestV2,
     participant: Option<EditParticipant<'_>>,
 ) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
-    apply_edit_v2_inner(db, request, None, participant)
+    apply_edit_v2_inner(db, request, None, participant, Commit::Write)
+}
+
+/// [`apply_edit_v2_with_participant`], kept or rolled back. With
+/// [`Commit::RollBack`] the edit and its participant run exactly as they
+/// would and the transaction is then dropped: the outcome says what would
+/// have happened and the operation id is not consumed.
+pub fn apply_edit_v2_with(
+    db: &Database,
+    request: &EditSegmentRequestV2,
+    participant: Option<EditParticipant<'_>>,
+    commit: Commit,
+) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
+    apply_edit_v2_inner(db, request, None, participant, commit)
 }
 
 pub fn canonical_edit_request_json_v2(
@@ -946,7 +971,7 @@ fn apply_edit_v2_with_failpoint(
     request: &EditSegmentRequestV2,
     after_cas: Option<FailPoint<'_>>,
 ) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
-    apply_edit_v2_inner(db, request, after_cas, None)
+    apply_edit_v2_inner(db, request, after_cas, None, Commit::Write)
 }
 
 fn apply_edit_v2_inner(
@@ -954,6 +979,7 @@ fn apply_edit_v2_inner(
     request: &EditSegmentRequestV2,
     after_cas: Option<FailPoint<'_>>,
     participant: Option<EditParticipant<'_>>,
+    commit: Commit,
 ) -> Result<ApplyOutcome<EditReceiptV2>, EditServiceError> {
     let request_json = canonical_edit_request_json_v2(request)?;
     let request_sha256 = sha256(&request_json);
@@ -981,7 +1007,7 @@ fn apply_edit_v2_inner(
                 "operation ID is already bound to a different canonical request",
             )
         };
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -1005,7 +1031,7 @@ fn apply_edit_v2_inner(
     if let Some((code, message)) = validate_request_v2(request) {
         let outcome = rejected(code, message);
         record(&outcome)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -1013,7 +1039,7 @@ fn apply_edit_v2_inner(
     let Some(before) = repo.load_segment_snapshot_v2(request.segment_id)? else {
         let outcome = rejected("not_found", "segment does not exist");
         record(&outcome)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     };
 
@@ -1022,7 +1048,7 @@ fn apply_edit_v2_inner(
             entity_ids: vec![request.segment_id],
         };
         record(&outcome)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -1036,7 +1062,7 @@ fn apply_edit_v2_inner(
             "locked segments reject target, status, and match changes",
         );
         record(&outcome)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -1044,7 +1070,7 @@ fn apply_edit_v2_inner(
         if let Some(message) = validate_voice_assignment(&tx, voice)? {
             let outcome = rejected("invalid_voice_assignment", message);
             record(&outcome)?;
-            tx.commit()?;
+            commit.finish(tx)?;
             return Ok(outcome);
         }
     }
@@ -1069,7 +1095,7 @@ fn apply_edit_v2_inner(
         if let Some(participant) = participant {
             participant(&tx, &before)?;
         }
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     }
 
@@ -1079,7 +1105,7 @@ fn apply_edit_v2_inner(
             "segment revision cannot be incremented",
         );
         record(&outcome)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return Ok(outcome);
     };
     after.revision = RevisionToken(next_revision);
@@ -1134,7 +1160,7 @@ fn apply_edit_v2_inner(
     if let Some(participant) = participant {
         participant(&tx, &after)?;
     }
-    tx.commit()?;
+    commit.finish(tx)?;
     Ok(outcome)
 }
 

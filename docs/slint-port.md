@@ -276,7 +276,48 @@ back files the engine still loads: translate one string of a nested JSON
 string table, find "Export this file" in the palette by typing, type the
 destination into the action form, preview writes nothing, Enter writes, and
 the delivered bytes are the source's with that one value replaced). Each
-later slice adds its journey here.
+later slice adds its journey here. **H-09** (don't let me break tags and
+placeholders) is the fourth: the "Tags 0 of 3" counter, F9 inserting `<b>`,
+`{key}` and `</b>` in source order, the caret stepping over a tag, Backspace
+removing one whole and Ctrl+Z restoring it, QA finding nothing on the
+confirmed line, QA flagging a line that lost `{count}` until F9 puts it back,
+and the exported JSON carrying the markup whole.
+
+**H-03** (bring the game's text files in) and **H-05** (update the source
+without losing my work) are the fifth and sixth. H-03: "Import a file" from
+the palette, the path typed into the action form, for a gettext file, a
+subtitle file and an XLIFF file in turn, each checked against the database
+string for string, and a missing file refused with its next step. H-05: two
+lines of the XLIFF file translated and confirmed in the window, the file
+rewritten on disk (one line removed, one reworded, one added), "Reimport a
+file" from the palette, then: the reworded line keeps its translation and is
+flagged, the untouched line is untouched, the removed line is set aside; and
+"Restore segments set aside by reimport" brings it back with its translation
+and status.
+
+The form opens only for an action that cannot run without something the
+window does not know. An action whose remaining arguments are all optional
+(restore, reimport) runs at once from the palette with its defaults. The
+status bar adds "N to review" when a reimport has flagged lines.
+
+### Tags and placeholders (H-09)
+
+What counts as a tag or a placeholder is decided in one place,
+`housecat_core::core::protected_spans`, from the patterns the QA rules use,
+so the editor protects exactly what QA later checks. In the target editor
+each is an atomic mark (jethaForge `7c98cd5` and later): the caret cannot rest inside
+one, a selection takes all of it or none, Backspace and Delete remove it
+whole as one undo step. The source pane and the grid mark them too. Beside
+the Target title a counter says how many of the source's the target has
+("Tags 2 of 3", green when complete, and it names extras that are not in the
+source). **F9** inserts the next missing one at the caret; **Ctrl+Insert**
+replaces the target with the source as one undoable edit. Ctrl+Alt+Down, the
+other common binding for inserting a tag, is not dispatched by the shell
+(Ctrl+Alt is AltGr on Windows), so it is not used.
+
+Not built: tag chips drawn as chips rather than boxed text, dragging a tag,
+and the QA panel's "Insert {count}" button from the storyboard (that is the
+QA slice, H-16). Tag pairing and order are checked by QA, not by the editor.
 
 On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
 (it waits for the UI harness lock to be free, because the window takes the

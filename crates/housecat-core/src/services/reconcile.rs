@@ -64,7 +64,7 @@ use uuid::Uuid;
 
 use crate::db::operation_repo::status_to_db;
 use crate::db::{
-    Database, DbError, OperationRepoError, OperationRepository, SegmentRepository,
+    Commit, Database, DbError, OperationRepoError, OperationRepository, SegmentRepository,
 };
 use crate::models::{
     ActorId, ApplyOutcome, AttributionSource, FileFormat, MatchInfo, NoteType, OperationId,
@@ -405,7 +405,18 @@ pub fn reconcile_file(
     db: &Database,
     request: &ReconcileRequest,
 ) -> Result<ReconcileReceipt, ReconcileError> {
-    reconcile_file_with_failpoint(db, request, None)
+    reconcile_file_with_failpoint(db, request, None, Commit::Write)
+}
+
+/// [`reconcile_file`], kept or rolled back. With [`Commit::RollBack`] the
+/// whole reconciliation runs on its transaction, which is then dropped: the
+/// receipt says what a reimport would do and nothing is written.
+pub fn reconcile_file_with(
+    db: &Database,
+    request: &ReconcileRequest,
+    commit: Commit,
+) -> Result<ReconcileReceipt, ReconcileError> {
+    reconcile_file_with_failpoint(db, request, None, commit)
 }
 
 /// Test seam: runs inside the transaction, after every write and before the
@@ -416,6 +427,7 @@ pub(crate) fn reconcile_file_with_failpoint(
     db: &Database,
     request: &ReconcileRequest,
     before_commit: Option<FailPoint<'_>>,
+    commit: Commit,
 ) -> Result<ReconcileReceipt, ReconcileError> {
     // Everything that touches the filesystem happens before the transaction
     // opens: an IMMEDIATE lock held across a parse would block every other
@@ -451,7 +463,7 @@ pub(crate) fn reconcile_file_with_failpoint(
             return Err(ReconcileError::OperationIdReused(request.operation_id));
         }
         let outcome: ApplyOutcome<ReconcileReceipt> = serde_json::from_str(&stored.outcome_json)?;
-        tx.commit()?;
+        commit.finish(tx)?;
         return match outcome {
             ApplyOutcome::Applied { value, .. } => Ok(value),
             _ => Err(ReconcileError::OperationIdReused(request.operation_id)),
@@ -489,11 +501,15 @@ pub(crate) fn reconcile_file_with_failpoint(
     // in the same transaction: a changed file gets a new generation and the
     // old one is retained, an unchanged one writes nothing, and a file
     // imported before sources were recorded is adopted here. Staged bytes
-    // are discarded if the transaction does not commit.
+    // are discarded if the transaction does not commit. A preview records
+    // nothing: staging writes to the asset store, which a rolled-back
+    // transaction does not undo.
     let store = crate::db::archive_store::AssetStore::for_database(db);
     let mut staged = crate::services::assets::StagedPaths::default();
     let finished = (|| -> Result<(), ReconcileError> {
-        crate::services::assets::record_file_source_in_tx(&tx, &store, &mut staged, file.id, &source_bytes)?;
+        if !commit.is_preview() {
+            crate::services::assets::record_file_source_in_tx(&tx, &store, &mut staged, file.id, &source_bytes)?;
+        }
         if let Some(failpoint) = before_commit {
             failpoint()?;
         }
@@ -501,7 +517,7 @@ pub(crate) fn reconcile_file_with_failpoint(
     })();
     match finished {
         Ok(()) => {
-            if let Err(error) = tx.commit() {
+            if let Err(error) = commit.finish(tx) {
                 staged.discard(&store, &conn);
                 return Err(error.into());
             }

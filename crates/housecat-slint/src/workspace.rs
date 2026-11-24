@@ -76,6 +76,7 @@ impl std::fmt::Display for EditProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormField {
     pub name: &'static str,
+    pub required: bool,
     pub label: String,
     pub hint: &'static str,
 }
@@ -197,12 +198,54 @@ impl Workspace {
         Ok(())
     }
 
-    /// The registry actions the command palette offers: all of them. One
+    /// The registry actions the command palette offers: every one the
+    /// registry marks for a palette (it leaves out the calls only a program
+    /// makes, such as an edit carrying an operation id and a JSON patch). One
     /// whose arguments the window knows (the open project, the open file)
     /// runs at once; one that needs more (a path, a name) opens the action
     /// form, which asks for exactly those.
     pub fn palette_actions() -> Vec<&'static housecat_core::services::actions::Spec> {
-        housecat_core::services::actions::all().iter().map(|action| &action.spec).collect()
+        housecat_core::services::actions::all()
+            .iter()
+            .map(|action| &action.spec)
+            .filter(|spec| spec.palette)
+            .collect()
+    }
+
+    /// What was typed into an action-form field, as the JSON value its kind
+    /// of parameter takes: a whole number, true or false (also yes and no), a
+    /// list split on commas and whitespace, an object written as JSON. Text
+    /// that is not what the kind wants is sent as the text it is, so the
+    /// registry's own refusal says what is wrong and what to type.
+    pub fn typed_value(
+        kind: housecat_core::services::actions::ParamKind,
+        text: &str,
+    ) -> serde_json::Value {
+        use housecat_core::services::actions::ParamKind;
+        use serde_json::Value;
+
+        let as_typed = || Value::String(text.to_string());
+        match kind {
+            ParamKind::UuidList | ParamKind::TextList => Value::Array(
+                text.split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|item| !item.is_empty())
+                    .map(|item| Value::String(item.to_string()))
+                    .collect(),
+            ),
+            ParamKind::Integer => text.parse::<i64>().map_or_else(|_| as_typed(), Value::from),
+            ParamKind::Boolean => match text.to_ascii_lowercase().as_str() {
+                "true" | "yes" => Value::Bool(true),
+                "false" | "no" => Value::Bool(false),
+                _ => as_typed(),
+            },
+            ParamKind::Object => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(as_typed),
+            // Text, paths and ids go as typed; the registry checks them and
+            // says what is wrong.
+            _ => as_typed(),
+        }
     }
 
     /// What the action form must ask for: every argument of `id` the window
@@ -218,6 +261,7 @@ impl Workspace {
             .filter(|param| param.context.is_none())
             .map(|param| FormField {
                 name: param.name,
+                required: param.required,
                 label: if param.required {
                     param.name.replace('_', " ")
                 } else {
@@ -239,7 +283,7 @@ impl Workspace {
         typed: &[(String, String)],
         dry_run: bool,
     ) -> Result<serde_json::Value, String> {
-        use housecat_core::services::actions::{self, Context, ParamKind};
+        use housecat_core::services::actions::{self, Context};
 
         let action = actions::find(id).ok_or_else(|| format!("There is no action named {id}."))?;
         let mut arguments = serde_json::Map::new();
@@ -266,18 +310,7 @@ impl Workspace {
             else {
                 continue;
             };
-            let value = match param.kind {
-                ParamKind::UuidList => serde_json::Value::Array(
-                    text.split([',', ' ', '\n'])
-                        .filter(|item| !item.is_empty())
-                        .map(|item| serde_json::Value::String(item.to_string()))
-                        .collect(),
-                ),
-                // Text, paths and ids go as typed; the registry checks them
-                // and says what is wrong.
-                _ => serde_json::Value::String(text.to_string()),
-            };
-            arguments.insert(param.name.to_string(), value);
+            arguments.insert(param.name.to_string(), Self::typed_value(param.kind, text));
         }
         if dry_run {
             arguments.insert("dry_run".to_string(), serde_json::Value::Bool(true));
@@ -636,6 +669,51 @@ mod tests {
         assert_eq!(stored.target, "Good morning.");
         // After the reload the same translator can try again and succeed.
         assert_eq!(second.set_target(0, "Morning!"), Ok(true));
+    }
+
+    #[test]
+    fn the_action_form_sends_each_kind_of_argument_as_the_registry_takes_it() {
+        use housecat_core::services::actions::ParamKind;
+        use serde_json::json;
+
+        assert_eq!(Workspace::typed_value(ParamKind::Integer, "20"), json!(20));
+        assert_eq!(Workspace::typed_value(ParamKind::Integer, "-1"), json!(-1));
+        for (typed, value) in [("true", true), ("Yes", true), ("false", false), ("no", false)] {
+            assert_eq!(Workspace::typed_value(ParamKind::Boolean, typed), json!(value), "{typed}");
+        }
+        assert_eq!(Workspace::typed_value(ParamKind::TextList, "a, b\nc"), json!(["a", "b", "c"]));
+        assert_eq!(Workspace::typed_value(ParamKind::UuidList, "x y"), json!(["x", "y"]));
+        assert_eq!(
+            Workspace::typed_value(ParamKind::Object, r#"{"target": {"set": "Hello"}}"#),
+            json!({ "target": { "set": "Hello" } })
+        );
+        assert_eq!(Workspace::typed_value(ParamKind::Text, "20"), json!("20"));
+        assert_eq!(Workspace::typed_value(ParamKind::AnyText, "yes"), json!("yes"));
+        // What does not parse goes as typed, and the registry says why.
+        assert_eq!(Workspace::typed_value(ParamKind::Integer, "many"), json!("many"));
+        assert_eq!(Workspace::typed_value(ParamKind::Boolean, "maybe"), json!("maybe"));
+        assert_eq!(Workspace::typed_value(ParamKind::Object, "[1]"), json!("[1]"));
+
+        // Through a real action: a typed limit reaches the registry as a
+        // number, and one that is not a number is refused in its words.
+        let fixture = fixture(&["おはよう。", "またね。"]);
+        let mut workspace = opened(&fixture);
+        let listed = workspace
+            .run_action_with("segment_list", &[("limit".to_string(), "1".to_string())], false)
+            .unwrap();
+        assert_eq!(listed["count"], 1, "{listed}");
+        assert_eq!(listed["total"], 2);
+        let refused = workspace
+            .run_action_with("segment_list", &[("limit".to_string(), "many".to_string())], false)
+            .unwrap_err();
+        assert!(refused.contains("`limit` must be a whole number"), "{refused}");
+
+        // The calls only a program makes are not in the palette.
+        let ids: Vec<&str> = Workspace::palette_actions().iter().map(|spec| spec.id).collect();
+        assert!(ids.contains(&"segment_list") && ids.contains(&"project_stats"), "{ids:?}");
+        for id in ["segment_edit_v2", "segment_update", "segment_confirm"] {
+            assert!(!ids.contains(&id), "{id} takes an operation id; it is not a palette entry");
+        }
     }
 
     #[test]

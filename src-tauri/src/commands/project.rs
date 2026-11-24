@@ -13,7 +13,6 @@ use housecat_core::services::archive::backup_project_v3;
 // must still restore.
 use crate::db::{project_backup::restore_project_to, restore_project as restore_project_backup};
 use crate::db::{ProjectRepository, SegmentRepository};
-use crate::git::GitRepo;
 use crate::models::{LanguageCode, Project, ProjectFile, ProjectStats};
 
 /// Application state
@@ -32,26 +31,16 @@ pub async fn create_project(
     let source = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
     let target = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
 
-    let project_path = PathBuf::from(&path);
-
-    // Create project directory if it doesn't exist
-    if !project_path.exists() {
-        std::fs::create_dir_all(&project_path)
-            .map_err(|e| format!("Failed to create project directory: {e}"))?;
-    }
-
-    // Initialize git repository if not already a repo
-    if !GitRepo::is_repo(&project_path) {
-        GitRepo::init(&project_path)
-            .map_err(|e| format!("Failed to initialize git repository: {e}"))?;
-    }
-
-    let project = Project::new(name, source, target, project_path);
-
-    let repo = ProjectRepository::new(&state.db);
-    repo.create_project(&project).map_err(|e| e.to_string())?;
-
-    Ok(project)
+    // One implementation for desktop, CLI and MCP: the folder is created if
+    // it is missing and made a git repository if it is not one.
+    housecat_core::services::project::create_project(
+        &state.db,
+        name,
+        source,
+        target,
+        PathBuf::from(&path),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

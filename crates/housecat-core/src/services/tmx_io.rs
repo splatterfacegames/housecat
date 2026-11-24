@@ -10,7 +10,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::db::{Database, DbError, TmRepository};
+use crate::db::{Commit, Database, DbError, TmRepository};
 use crate::models::{LanguageCode, TmType, TranslationUnit, TuMetadata};
 use crate::parser::{ParsedTm, ParsedTu, ParserError, TmMetadata, TmParser, TmxParser};
 use chrono::{DateTime, Utc};
@@ -190,6 +190,84 @@ pub fn import_tmx(
     path: &Path,
     progress: Option<&dyn Fn(ImportProgress)>,
 ) -> Result<usize, TmxIoError> {
+    let options = TmxImportOptions { commit: Commit::Write, skip_existing: true };
+    Ok(import_tmx_with(db, tm_id, path, progress, options)?.imported)
+}
+
+/// How [`import_tmx_with`] treats what it read.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TmxImportOptions {
+    /// Keep the import or roll it back (a preview).
+    pub commit: Commit,
+    /// Leave out a unit the memory already holds with the same languages,
+    /// source, target, context and voice. This is what makes importing the
+    /// same file a second time add nothing. [`import_tmx`], which the
+    /// desktop app, the CLI and the registry action all reach, sets it.
+    pub skip_existing: bool,
+}
+
+/// What [`import_tmx_with`] did, or with a rollback what it would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TmxImportReport {
+    /// Units in the file.
+    pub read: usize,
+    /// Units added to the memory.
+    pub imported: usize,
+    /// Units left out because the memory already held them.
+    pub skipped: usize,
+}
+
+/// What makes two units the same unit for [`TmxImportOptions::skip_existing`].
+type UnitKey = (String, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>);
+
+fn unit_key(unit: &TranslationUnit) -> UnitKey {
+    (
+        unit.source_lang.as_str().to_string(),
+        unit.target_lang.as_str().to_string(),
+        unit.source.clone(),
+        unit.target.clone(),
+        unit.context_prev.clone(),
+        unit.context_next.clone(),
+        unit.voice_character_key.clone(),
+        unit.voice_phase_key.clone(),
+    )
+}
+
+fn stored_unit_keys(
+    conn: &rusqlite::Connection,
+    tm_id: Uuid,
+) -> Result<std::collections::HashSet<UnitKey>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT source_lang, target_lang, source, target, context_prev, context_next,
+                voice_character_key, voice_phase_key
+         FROM translation_units WHERE tm_id = ?",
+    )?;
+    let keys = stmt
+        .query_map([tm_id.to_string()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(keys)
+}
+
+/// [`import_tmx`] with a say in whether the import is kept and whether units
+/// the memory already holds are added again. One transaction either way.
+pub fn import_tmx_with(
+    db: &Database,
+    tm_id: Uuid,
+    path: &Path,
+    progress: Option<&dyn Fn(ImportProgress)>,
+    options: TmxImportOptions,
+) -> Result<TmxImportReport, TmxIoError> {
     let repo = TmRepository::new(db);
     repo.get_tm(&tm_id)?.ok_or(TmxIoError::TmNotFound)?;
 
@@ -249,7 +327,14 @@ pub fn import_tmx(
 
     // One transaction for the entire parsed import: validation or a late
     // insertion failure must not leave a seemingly successful partial memory.
-    repo.bulk_insert_tus(&all_tus)?;
+    let mut conn = db.get()?;
+    let tx = conn.transaction().map_err(DbError::from)?;
+    if options.skip_existing {
+        let stored = stored_unit_keys(&tx, tm_id).map_err(DbError::from)?;
+        all_tus.retain(|unit| !stored.contains(&unit_key(unit)));
+    }
+    let imported = crate::db::tm_repo::insert_tus(&tx, &all_tus)?;
+    options.commit.finish(tx).map_err(DbError::from)?;
 
     report(
         progress,
@@ -257,11 +342,11 @@ pub fn import_tmx(
             processed: total,
             total,
             percentage: 100,
-            message: format!("Import complete: {} units added", total),
+            message: format!("Import complete: {} units added", imported),
         },
     );
 
-    Ok(total)
+    Ok(TmxImportReport { read: total, imported, skipped: total - imported })
 }
 
 /// Export the translation memory `tm_id` to a TMX file at `path`.
