@@ -92,6 +92,21 @@ pub(super) const ACTIONS: &[Action] = &[
         ),
         run: glossary_import_tbx,
     },
+    Action {
+        spec: write(
+            "glossary_export_tbx",
+            "Export a glossary as TBX",
+            "Export a glossary to a local TBX file. Returns `glossary_id`, `exported` (the \
+             absolute path) and `entries`. Exporting again with nothing new rewrites the same \
+             bytes and reports `changed: false`.",
+            "H-15",
+            &[
+                required("glossary_id", ParamKind::Uuid, GLOSSARY),
+                required("output_path", ParamKind::Path, "Path for the local TBX file"),
+            ],
+        ),
+        run: glossary_export_tbx,
+    },
 ];
 
 fn glossary_create(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
@@ -180,5 +195,39 @@ fn glossary_import_tbx(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         "skipped": report.skipped,
         "read": report.read,
         "changed": report.imported > 0,
+    }))
+}
+
+fn glossary_export_tbx(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let glossary_id = args.uuid("glossary_id");
+    let out = args.path("output_path");
+    let before = std::fs::read(&out).ok();
+    let entries =
+        glossary_io::export_tbx_with(db, glossary_id, &out, Commit::for_dry_run(args.dry_run))
+            .map_err(|error| {
+                let next = match &error {
+                    TbxIoError::GlossaryNotFound => NEXT_GLOSSARY,
+                    TbxIoError::Output(_) => {
+                        "Pass as `output_path` a file in a folder that exists and can be written to."
+                    }
+                    _ => NEXT_RETRY,
+                };
+                Failure::new(format!("{error}."), next)
+            })?;
+    if args.dry_run {
+        return Ok(json!({
+            "glossary_id": glossary_id,
+            "exported": out,
+            "entries": entries,
+            "would_export": true,
+            "exists": before.is_some(),
+        }));
+    }
+    let after = std::fs::read(&out).ok();
+    Ok(json!({
+        "glossary_id": glossary_id,
+        "exported": out,
+        "entries": entries,
+        "changed": before != after,
     }))
 }

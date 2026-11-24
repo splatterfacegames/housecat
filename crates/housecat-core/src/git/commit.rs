@@ -43,6 +43,24 @@ impl GitRepo {
         Ok(commit_id.to_string())
     }
 
+    /// Whether a checkpoint taken now would record anything: a file changed,
+    /// added (untracked files count, as [`Self::create_checkpoint`] stages
+    /// everything) or removed since HEAD. Reads only; the index is untouched.
+    pub fn has_checkpointable_changes(&self) -> GitResult<bool> {
+        let mut options = git2::StatusOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .include_ignored(false);
+        let statuses = self.repo.statuses(Some(&mut options))?;
+        Ok(statuses.iter().any(|entry| entry.status() != git2::Status::CURRENT))
+    }
+
+    /// The id of the commit HEAD points at.
+    pub fn head_commit_id(&self) -> GitResult<String> {
+        Ok(self.repo.head()?.peel_to_commit()?.id().to_string())
+    }
+
     /// Get commit history
     pub fn get_history(&self, max_count: Option<usize>) -> GitResult<Vec<CommitInfo>> {
         let mut revwalk = self.repo.revwalk()?;

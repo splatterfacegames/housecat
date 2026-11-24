@@ -1,9 +1,11 @@
 //! Character cards (journey H-19): a card per character, a revision per
 //! save, and an export other card tools read back.
 //!
-//! These sit on the SillyTavern card model (`services::cards`). The
-//! `character_*` tools are the other character model (narrative characters
-//! with voice phases); the two are not merged.
+//! These sit on the SillyTavern card model in the database
+//! (`services::cards`). They are not the `character_*` actions, which read
+//! the older cards kept as files in a project's folder, and not the
+//! narrative characters with voice phases (`services::character`). The
+//! three are not merged.
 
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -28,7 +30,7 @@ pub(super) const ACTIONS: &[Action] = &[
     Action {
         spec: read(
             "card_list",
-            "List character cards",
+            "List SillyTavern character cards",
             "List the character cards a project owns or was given, by name. Returns `count` \
              and `cards`, each with its `id`, `name`, `revision`, `modified_at`, how it came in \
              (`origin`: `json`, `png` or `created`) and `kept` (what it holds that HouseCat \

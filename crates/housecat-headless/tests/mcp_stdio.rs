@@ -132,6 +132,30 @@ const XLIFF_ONE_UNIT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// hung server fails the test instead of hanging CI forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the server may take to answer its first request.
+///
+/// Starting is not a request: before the first reply the process has to be
+/// loaded (a 245 MB debug binary) and a new database created and migrated
+/// from schema 1 to the current one, and three scenarios do that at once. On
+/// a machine at full load, with the test run at below-normal priority, that
+/// alone went past thirty seconds: every scenario in the run died at 30.2 s
+/// waiting for `initialize`, with the servers' "Database initialized" lines
+/// only then arriving on stderr. Requests after that were never the slow
+/// part, so they keep [`REQUEST_TIMEOUT`]; start-up gets its own allowance.
+/// It is still a hard bound: a server that never starts fails the test.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Both limits multiplied by `HOUSECAT_TEST_TIMEOUT_SCALE` (a whole number,
+/// 1 when unset), for a machine known to be slower still.
+fn scaled(limit: Duration) -> Duration {
+    let scale = std::env::var("HOUSECAT_TEST_TIMEOUT_SCALE")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|scale| *scale >= 1)
+        .unwrap_or(1);
+    limit * scale
+}
+
 /// A temp directory removed when the test ends.
 struct TempDir(PathBuf);
 
@@ -158,6 +182,11 @@ struct McpServer {
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
     next_id: i64,
+    /// Whether the server has answered anything yet. Until it has, a wait is
+    /// a wait for it to start.
+    answered: bool,
+    /// What the last request sent was, to name it if its reply never comes.
+    waiting_for: String,
 }
 
 impl McpServer {
@@ -183,6 +212,8 @@ impl McpServer {
             stdin,
             stdout,
             next_id: 0,
+            answered: false,
+            waiting_for: "nothing yet".to_string(),
         }
     }
 
@@ -197,11 +228,25 @@ impl McpServer {
 
     /// Read the next protocol frame, failing loudly on non-JSON output.
     async fn read_frame(&mut self) -> Value {
-        let line = tokio::time::timeout(REQUEST_TIMEOUT, self.stdout.next_line())
-            .await
-            .expect("timed out waiting for a response")
-            .expect("read stdout")
-            .expect("server closed stdout unexpectedly");
+        let limit = scaled(if self.answered { REQUEST_TIMEOUT } else { STARTUP_TIMEOUT });
+        let line = match tokio::time::timeout(limit, self.stdout.next_line()).await {
+            Ok(line) => line,
+            Err(_) => {
+                let state = match self.child.try_wait() {
+                    Ok(Some(status)) => format!("the server has exited ({status})"),
+                    Ok(None) => "the server is still running".to_string(),
+                    Err(error) => format!("the server's state is unknown ({error})"),
+                };
+                panic!(
+                    "timed out after {limit:?} waiting for the reply to {} ({}); {state}",
+                    self.waiting_for,
+                    if self.answered { "a request" } else { "start-up: nothing has been answered yet" },
+                );
+            }
+        }
+        .expect("read stdout")
+        .expect("server closed stdout unexpectedly");
+        self.answered = true;
 
         serde_json::from_str(&line).unwrap_or_else(|e| {
             panic!(
@@ -216,6 +261,10 @@ impl McpServer {
     async fn try_request(&mut self, method: &str, params: Value) -> Result<Value, Value> {
         self.next_id += 1;
         let id = self.next_id;
+        self.waiting_for = match params.get("name").and_then(Value::as_str) {
+            Some(tool) => format!("`{method}` of `{tool}` (request {id})"),
+            None => format!("`{method}` (request {id})"),
+        };
         self.send(json!({
             "jsonrpc": "2.0",
             "id": id,

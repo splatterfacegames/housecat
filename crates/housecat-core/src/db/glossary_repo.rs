@@ -472,6 +472,14 @@ pub fn stored_entry_keys(
             for (index, cell) in key.iter_mut().enumerate() {
                 *cell = row.get(index)?;
             }
+            // The three lists are JSON arrays, and an entry written by an
+            // older path may hold NULL or an empty string where a new one
+            // holds `[]`. They are the same list.
+            for list in &mut key[7..] {
+                if list.as_deref().is_none_or(|raw| raw.trim().is_empty() || raw.trim() == "null") {
+                    *list = Some("[]".to_string());
+                }
+            }
             Ok(key)
         })?
         .collect::<Result<_, _>>()?;

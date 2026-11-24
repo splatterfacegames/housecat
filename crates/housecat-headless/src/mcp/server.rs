@@ -29,7 +29,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use housecat_core::models::ApplyOutcome;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     Implementation, InitializeResult, JsonObject, ListToolsResult, PaginatedRequestParams,
@@ -74,11 +73,6 @@ fn schema(properties: Value, required: &[&str]) -> Arc<JsonObject> {
     Arc::new(map)
 }
 
-/// A schema for a tool that takes no arguments.
-fn no_args() -> Arc<JsonObject> {
-    schema(json!({}), &[])
-}
-
 fn p_str(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
@@ -89,10 +83,6 @@ fn p_int(description: &str) -> Value {
 
 fn p_bool(description: &str) -> Value {
     json!({ "type": "boolean", "description": description })
-}
-
-fn p_str_array(description: &str) -> Value {
-    json!({ "type": "array", "items": { "type": "string" }, "description": description })
 }
 
 /// Description appended to every `project_id` argument that may be omitted.
@@ -145,100 +135,6 @@ fn opt_uuid(params: &JsonObject, key: &str) -> Result<Option<Uuid>, ErrorData> {
         Some(raw) => Ok(Some(Uuid::parse_str(&raw).map_err(invalid)?)),
         None => Ok(None),
     }
-}
-
-/// Read a list of strings, accepting either a JSON array or a comma-separated
-/// string (which is what a model most often produces).
-fn str_list(params: &JsonObject, key: &str) -> Vec<String> {
-    match params.get(key) {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect(),
-        Some(Value::String(raw)) => raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Parse UUIDs strictly: a typo'd ID silently searching fewer TMs than asked
-/// for produces "no match" for text that is in fact present, which is worse
-/// than an error.
-fn parse_uuids(raw: &[String]) -> Result<Vec<Uuid>, ErrorData> {
-    raw.iter()
-        .map(|s| Uuid::parse_str(s).map_err(invalid))
-        .collect()
-}
-
-/// Every MCP-originated write is attributed to this actor, as `segment_update`
-/// does; a caller cannot supply one.
-fn mcp_actor() -> housecat_core::models::ActorId {
-    housecat_core::models::ActorId("mcp:local".into())
-}
-
-/// Decode the whole argument object into a strict request type. Unknown
-/// fields (including `actor_id`) and malformed values are invalid params.
-fn decode_args<T: serde::de::DeserializeOwned>(params: &JsonObject) -> Result<T, ErrorData> {
-    serde_json::from_value(Value::Object(params.clone())).map_err(invalid)
-}
-
-/// The `{operation_id, outcome}` envelope as the tool's value; not-applied
-/// outcomes are structured tool errors, as `segment_update` returns them.
-fn outcome_response(envelope: Value, applied: bool) -> Result<CallToolResponse, ErrorData> {
-    Ok(if applied {
-        CallToolResult::structured(envelope)
-    } else {
-        CallToolResult::structured_error(envelope)
-    }
-    .into())
-}
-
-// Schema-2 argument shapes: the core V2 requests minus `actor_id`, with an
-// optional `project_id` where the session project may stand in.
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpBatchRequestV2 {
-    operation_id: housecat_core::models::OperationId,
-    #[serde(default)]
-    project_id: Option<Uuid>,
-    intent: housecat_core::models::BatchEditIntent,
-    changes: Vec<housecat_core::models::BatchSegmentPatchV2>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpGridRequestV2 {
-    operation_id: housecat_core::models::OperationId,
-    #[serde(default)]
-    project_id: Option<Uuid>,
-    #[serde(default)]
-    scope_file_id: Option<Uuid>,
-    groups: Vec<housecat_core::models::GridPropagationGroupV2>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpUndoRequestV2 {
-    operation_id: housecat_core::models::OperationId,
-    #[serde(default)]
-    project_id: Option<Uuid>,
-    original_operation_id: housecat_core::models::OperationId,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpResumeRequestV2 {
-    operation_id: housecat_core::models::OperationId,
-    #[serde(default)]
-    project_id: Option<Uuid>,
 }
 
 // ---------------------------------------------------------------------------
@@ -296,20 +192,6 @@ impl HousecatMcp {
             }
         }
         Ok(self.session.read().await.project_id)
-    }
-
-    /// Resolve a project directory: an explicit `project_path`, otherwise the
-    /// path of the session project.
-    async fn project_path(&self, params: &JsonObject) -> Result<PathBuf, ErrorData> {
-        if let Some(path) = opt_str(params, "project_path").or_else(|| opt_str(params, "path")) {
-            return Ok(PathBuf::from(path));
-        }
-        let id = self.project_id(params, &["project_id"]).await?;
-        let project = housecat_core::db::ProjectRepository::new(&self.rt.db)
-            .get_project(&id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("Project not found"))?;
-        Ok(PathBuf::from(&project.path))
     }
 
     /// Run an action from the registry. A session project (`project_open`)
@@ -427,172 +309,6 @@ fn hand_written_tools() -> Vec<Tool> {
                 &["project_id"],
             ),
         ),
-        // -- schema 2: explicit target presence ------------------------------
-        Tool::new(
-            "segment_batch_v2",
-            "Propagate a donor's target to recipients with the same source, with explicit \
-             target presence: every change's `patch.target` must be `{\"set\": \"<donor text>\"}` \
-             and `patch.status` `{\"set\": \"draft\"}`. Atomic: a stale revision anywhere \
-             applies nothing and returns a conflict. Receipts carry `target_present` \
-             before and after.",
-            schema(
-                json!({
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID; reuse unchanged when retrying"},
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "intent": {"type": "object", "description":
-                        "`{\"kind\": \"propagation\", \"source_segment_id\", \"source_expected_revision\", \"scope_file_id\": null | uuid}`"},
-                    "changes": {"type": "array", "items": {"type": "object"}, "description":
-                        "`[{segment_id, expected_revision, patch: {target: {set}, status: {set: \"draft\"}}}]`"},
-                }),
-                &["operation_id", "intent", "changes"],
-            ),
-        ),
-        Tool::new(
-            "segment_grid_v2",
-            "Grid propagation with explicit target presence: for each donor group, the \
-             donor must have a present nonempty target and only absent recipients are \
-             filled; a present-empty recipient is protected (changed=false). Donor text \
-             is read live; the request carries identity and expected revisions only. \
-             Receipts carry `target_present`.",
-            schema(
-                json!({
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID; reuse unchanged when retrying"},
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "scope_file_id": p_str("Optional file UUID confining donors and targets"),
-                    "groups": {"type": "array", "items": {"type": "object"}, "description":
-                        "`[{donor_file_id, donor_segment_id, donor_expected_revision, donor_expected_source, targets: [{file_id, segment_id, expected_revision}]}]`"},
-                }),
-                &["operation_id", "groups"],
-            ),
-        ),
-        Tool::new(
-            "segment_undo_v2",
-            "Exactly undo a propagation (schema 1 or 2) by its operation UUID, restoring \
-             each recipient's previous target and presence. Returns a schema-2 receipt \
-             with `target_present` before and after; a recipient edited since is a conflict.",
-            schema(
-                json!({
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID for this undo; reuse unchanged when retrying"},
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "original_operation_id": {"type": "string", "format": "uuid",
-                        "description": "The propagation to undo"},
-                }),
-                &["operation_id", "original_operation_id"],
-            ),
-        ),
-        Tool::new(
-            "segment_resume_v2",
-            "Replay a known batch dispatch (pending or completed) under its stored schema. \
-             The outcome is tagged `{\"schema\": \"v1\" | \"v2\", \"outcome\": ...}`; a v2 \
-             outcome carries target presence in its receipt.",
-            schema(
-                json!({
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "The dispatch to resume"},
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                }),
-                &["operation_id"],
-            ),
-        ),
-        Tool::new(
-            "tm_import_bilingual",
-            "Import a bilingual document (XLIFF, CSV, PO, XLSX, ...) into a translation memory.              One transaction: a failure anywhere leaves the memory exactly as it was. Rows with              no source or no translation are skipped, but still count as neighbours, so imported              units carry context and can reach 101%/102% later.",
-            schema(
-                json!({
-                    "tm_id": p_str("Translation memory UUID"),
-                    "file_path": p_str("Path to the local bilingual document"),
-                }),
-                &["tm_id", "file_path"],
-            ),
-        ),
-        Tool::new(
-            "tm_export_tmx",
-            "Export a translation memory to a local TMX file. Master memories cannot be exported.",
-            schema(
-                json!({
-                    "tm_id": p_str("Translation memory UUID"),
-                    "output_path": p_str("Path for the local TMX file"),
-                }),
-                &["tm_id", "output_path"],
-            ),
-        ),
-        Tool::new(
-            "segmentation_preview",
-            "Show the sentence boundaries a project's segmentation rules would produce for a              text, without changing anything. Use it to check an abbreviation exception before              it rewrites a file",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "text": p_str("The text to segment"),
-                }),
-                &["text"],
-            ),
-        ),
-        Tool::new(
-            "glossary_export_tbx",
-            "Export a glossary to a local TBX file",
-            schema(
-                json!({
-                    "glossary_id": p_str("Glossary UUID"),
-                    "output_path": p_str("Path for the local TBX file"),
-                }),
-                &["glossary_id", "output_path"],
-            ),
-        ),
-        Tool::new(
-            "character_list",
-            "List character cards in a project",
-            schema(
-                json!({ "project_path": p_str("Project directory (defaults to the session project)") }),
-                &[],
-            ),
-        ),
-        Tool::new(
-            "character_get",
-            "Get a character card by ID",
-            schema(
-                json!({
-                    "project_path": p_str("Project directory (defaults to the session project)"),
-                    "id": p_str("Character card short ID"),
-                }),
-                &["id"],
-            ),
-        ),
-        Tool::new("prompt_list", "List versioned translation prompts", no_args()),
-        Tool::new(
-            "prompt_render",
-            "Render a translation prompt template",
-            schema(
-                json!({
-                    "id": p_str("Prompt UUID"),
-                    "source": p_str("Source text"),
-                    "target": p_str("Existing target"),
-                    "character": p_str("Character voice context"),
-                    "context_before": p_str("Preceding source"),
-                    "context_after": p_str("Following source"),
-                }),
-                &["id", "source"],
-            ),
-        ),
-        Tool::new(
-            "pretranslate",
-            "Pre-translate project segments from translation memory matches",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "tm_ids": p_str_array("TM UUIDs to use"),
-                    "threshold": p_int("Fuzzy threshold (default 75)"),
-                    "only_untranslated": p_bool("Skip segments that already have a target (default true)"),
-                    "apply_exact_matches": p_bool("Apply 100%+ matches (default true)"),
-                    "apply_fuzzy_matches": p_bool("Apply fuzzy matches above the threshold (default true)"),
-                    "lock": p_bool("Lock segments after pre-translation"),
-                    "status": p_str("Target status: draft, translated, reviewed (default draft)"),
-                }),
-                &["tm_ids"],
-            ),
-        ),
         Tool::new(
             "mt_translate",
             "Machine-translate a text with a configured MT provider",
@@ -626,39 +342,6 @@ fn hand_written_tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
-            "segment_variants",
-            "List every editable variant of a segment. A PO plural entry has one variant per              `msgstr[N]` — six of them in Arabic — each with a persistent `variant_id`, a typed              selector and its own revision. Returns the unit (with its `file_id` and              `source_epoch`), the file snapshot revision, and the variants in display order.              `projects_segment_target` marks the one form that legacy single-string callers see              as the segment's target.",
-            schema(
-                json!({
-                    "unit_id": p_str("Segment (unit) UUID"),
-                }),
-                &["unit_id"],
-            ),
-        ),
-        Tool::new(
-            "segment_variant_edit",
-            "Edit exactly one variant (plural form) of a segment. Present the `variant_id`, the              variant's own `expected_variant_revision` and the unit's `expected_source_epoch`              from `segment_variants`. Two callers editing two different forms of the same unit              both succeed: revisions are per variant and an edit never advances the source              epoch. Returns `{operation_id, outcome}`; rejections are named              (`not_found`, `unknown_variant`, `variant_not_in_unit`, `stale_variant_revision`,              `stale_source_epoch`, `segment_locked`, `invalid_content`, `operation_id_reused`).",
-            schema(
-                json!({
-                    "unit_id": p_str("Segment (unit) UUID"),
-                    "variant_id": p_str("The variant's persistent UUID"),
-                    "text": p_str("New text for this form"),
-                    "expected_variant_revision": p_int("This variant's revision, from segment_variants"),
-                    "expected_source_epoch": p_int("The unit's source epoch, from segment_variants"),
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact edit"},
-                }),
-                &[
-                    "unit_id",
-                    "variant_id",
-                    "text",
-                    "expected_variant_revision",
-                    "expected_source_epoch",
-                    "operation_id",
-                ],
-            ),
-        ),
-        Tool::new(
             "file_export_preserved",
             "Export a preserved DOCX through the accepted engine: the translated package is              rendered from the committed target pairs of every segment under an export lease              and published atomically; an untouched import exports byte-identical to the              original. Refuses a legacy DOCX project (no preserved epoch) with              `legacy_project`, naming its explicit conversion entry. Never falls back to the              string writer.",
             schema(
@@ -681,30 +364,6 @@ fn hand_written_tools() -> Vec<Tool> {
             "project_restore",
             "Restore a project archive into this database. The archive's own manifest decides the reader: a format-3 archive reaches the successor reader, an older one the reader it was written for. Local file operation.",
             schema(json!({ "archive": p_str("Local path to the archive") }), &["archive"]),
-        ),
-        Tool::new(
-            "workspace_snapshot",
-            "Capture the whole workspace - every table including unknown ones, settings and stored credentials as bytes, FTS state, every owned asset generation and every journal - activating none of it. Local file operation.",
-            schema(json!({ "destination": p_str("Local path to write the snapshot to") }), &["destination"]),
-        ),
-        Tool::new(
-            "workspace_restore",
-            "Restore a workspace snapshot into a fresh directory. Nothing is activated: no provider is enabled, no operation is replayed, and unresolved journals stay quarantined with their bytes intact. Local file operation.",
-            schema(json!({
-                    "archive": p_str("Local path to the snapshot"),
-                    "workspace_dir": p_str("Fresh directory to restore into"),
-                }), &["archive", "workspace_dir"]),
-        ),
-        Tool::new(
-            "git_checkpoint_create",
-            "Commit all current changes in a project's git repository",
-            schema(
-                json!({
-                    "path": p_str("Project directory (defaults to the session project)"),
-                    "message": p_str("Commit message"),
-                }),
-                &["message"],
-            ),
         ),
         // -- voice ----------------------------------------------------------
         //
@@ -927,28 +586,10 @@ impl HousecatMcp {
         }
         match name {
             "project_open" => self.project_open(params).await,
-            "segment_batch_v2" => self.segment_batch_v2(params).await,
-            "segment_grid_v2" => self.segment_grid_v2(params).await,
-            "segment_undo_v2" => self.segment_undo_v2(params).await,
-            "segment_resume_v2" => self.segment_resume_v2(params).await,
-            "tm_import_bilingual" => self.tm_import_bilingual(params).await,
-            "tm_export_tmx" => self.tm_export_tmx(params).await,
-            "glossary_export_tbx" => self.glossary_export_tbx(params).await,
-            "segmentation_preview" => self.segmentation_preview(params).await,
-            "character_list" => self.character_list(params).await,
-            "character_get" => self.character_get(params).await,
-            "prompt_list" => self.prompt_list().await,
-            "prompt_render" => self.prompt_render(params).await,
-            "pretranslate" => self.pretranslate(params).await,
             "mt_translate" => self.mt_translate(params).await,
-            "segment_variants" => self.segment_variants(params).await,
-            "segment_variant_edit" => self.segment_variant_edit(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
             "project_backup" => self.project_backup(params).await,
             "project_restore" => self.project_restore(params).await,
-            "workspace_snapshot" => self.workspace_snapshot(params).await,
-            "workspace_restore" => self.workspace_restore(params).await,
-            "git_checkpoint_create" => self.git_checkpoint_create(params).await,
             "voice_list_characters" => self.voice_list_characters(params).await,
             "voice_create_character" => self.voice_create_character(params).await,
             "voice_list_phases" => self.voice_list_phases(params).await,
@@ -987,302 +628,6 @@ impl HousecatMcp {
             "source_lang": project.source_lang.to_string(),
             "target_lang": project.target_lang.to_string(),
         }))
-    }
-
-    // -- segments, schema 2 batches (explicit target presence) ---------------
-    //
-    // Arguments are decoded strictly into the core V2 request minus
-    // `actor_id`: an unknown field, a caller-supplied actor included, is an
-    // invalid-params error before anything is read. The adapter attributes
-    // every write to `mcp:local`. Outcomes are the tool's value (structured
-    // content); a conflict or rejection is a structured tool error carrying
-    // the same envelope, never a protocol error.
-
-    async fn session_or(&self, project_id: Option<Uuid>) -> Result<Uuid, ErrorData> {
-        match project_id {
-            Some(id) => Ok(id),
-            None => self.project_id(&JsonObject::new(), &[]).await,
-        }
-    }
-
-    async fn segment_batch_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::BatchSegmentEditRequestV2;
-        use housecat_core::services::batch_edit::apply_segment_batch_v2;
-
-        let request: McpBatchRequestV2 = decode_args(params)?;
-        let operation_id = request.operation_id;
-        let core = BatchSegmentEditRequestV2 {
-            operation_id,
-            actor_id: mcp_actor(),
-            intent: request.intent,
-            project_id: self.session_or(request.project_id).await?,
-            changes: request.changes,
-        };
-        let db = Arc::clone(&self.rt.db);
-        let outcome = tokio::task::spawn_blocking(move || apply_segment_batch_v2(&db, &core))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
-        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
-    }
-
-    async fn segment_grid_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::GridPropagationRequestV2;
-        use housecat_core::services::batch_edit::apply_grid_propagation_v2;
-
-        let request: McpGridRequestV2 = decode_args(params)?;
-        let operation_id = request.operation_id;
-        let core = GridPropagationRequestV2 {
-            operation_id,
-            actor_id: mcp_actor(),
-            project_id: self.session_or(request.project_id).await?,
-            scope_file_id: request.scope_file_id,
-            groups: request.groups,
-        };
-        let db = Arc::clone(&self.rt.db);
-        let outcome = tokio::task::spawn_blocking(move || apply_grid_propagation_v2(&db, &core))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
-        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
-    }
-
-    async fn segment_undo_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::UndoSegmentBatchRequestV2;
-        use housecat_core::services::batch_edit::undo_segment_batch_v2;
-
-        let request: McpUndoRequestV2 = decode_args(params)?;
-        let operation_id = request.operation_id;
-        let core = UndoSegmentBatchRequestV2 {
-            operation_id,
-            actor_id: mcp_actor(),
-            project_id: self.session_or(request.project_id).await?,
-            original_operation_id: request.original_operation_id,
-        };
-        let db = Arc::clone(&self.rt.db);
-        let outcome = tokio::task::spawn_blocking(move || undo_segment_batch_v2(&db, &core))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
-        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
-    }
-
-    async fn segment_resume_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::{ResumeBatchOperationRequest, ResumedBatchOutcome};
-        use housecat_core::services::batch_edit::resume_batch_operation_v2;
-
-        let request: McpResumeRequestV2 = decode_args(params)?;
-        let operation_id = request.operation_id;
-        let core = ResumeBatchOperationRequest {
-            operation_id,
-            project_id: self.session_or(request.project_id).await?,
-            actor_id: mcp_actor(),
-        };
-        let db = Arc::clone(&self.rt.db);
-        let outcome = tokio::task::spawn_blocking(move || resume_batch_operation_v2(&db, &core))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        let applied = match &outcome {
-            ResumedBatchOutcome::V1(outcome) => matches!(outcome, ApplyOutcome::Applied { .. }),
-            ResumedBatchOutcome::V2(outcome) => matches!(outcome, ApplyOutcome::Applied { .. }),
-        };
-        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
-    }
-
-    // -- translation memory ------------------------------------------------
-
-    /// The same bilingual import the desktop command and the CLI call.
-    async fn tm_import_bilingual(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::bilingual_import;
-
-        let tm_id = req_uuid(params, "tm_id")?;
-        let file_path = PathBuf::from(req_str(params, "file_path")?);
-        let db = Arc::clone(&self.rt.db);
-        let imported = tokio::task::spawn_blocking(move || {
-            bilingual_import::import_bilingual_to_tm(&db, tm_id, &file_path, None)
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
-        Self::ok(json!({ "tm_id": tm_id, "imported": imported }))
-    }
-
-    async fn tm_export_tmx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::tmx_io;
-
-        let tm_id = req_uuid(params, "tm_id")?;
-        let output_path = req_str(params, "output_path")?;
-        let path = PathBuf::from(&output_path);
-        let db = Arc::clone(&self.rt.db);
-        tokio::task::spawn_blocking(move || tmx_io::export_tmx(&db, tm_id, &path))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        Self::ok(json!({ "tm_id": tm_id, "exported": output_path }))
-    }
-
-    // -- glossary ----------------------------------------------------------
-
-    async fn glossary_export_tbx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::glossary_io;
-
-        let glossary_id = req_uuid(params, "glossary_id")?;
-        let output_path = req_str(params, "output_path")?;
-        let path = PathBuf::from(&output_path);
-        let db = Arc::clone(&self.rt.db);
-        tokio::task::spawn_blocking(move || glossary_io::export_tbx(&db, glossary_id, &path))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        Self::ok(json!({ "glossary_id": glossary_id, "exported": output_path }))
-    }
-
-    // -- segmentation -------------------------------------------------------
-
-    /// The preview API, reachable by an agent. Reads the project row and
-    /// nothing else; writes nothing at all.
-    async fn segmentation_preview(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::segmentation::preview_for_project;
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let text = req_str(params, "text")?;
-        let db = Arc::clone(&self.rt.db);
-        let result =
-            tokio::task::spawn_blocking(move || preview_for_project(&db, project_id, &text))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-        Self::ok(result)
-    }
-
-    // -- character cards ---------------------------------------------------
-
-    async fn character_list(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::character::CharacterCardManager;
-        let path = self.project_path(params).await?;
-        let cards = CharacterCardManager::new(&path)
-            .list_cards(None)
-            .map_err(internal)?;
-        Self::ok(cards)
-    }
-
-    async fn character_get(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::character::CharacterCardManager;
-        let path = self.project_path(params).await?;
-        let id = req_str(params, "id")?;
-        let card = CharacterCardManager::new(&path)
-            .get_card(&id)
-            .map_err(internal)?;
-        Self::ok(card)
-    }
-
-    // -- prompts -----------------------------------------------------------
-
-    async fn prompt_list(&self) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::PromptRepository;
-        use housecat_core::models::TranslationPrompt;
-        use std::collections::HashMap;
-
-        let prompts = PromptRepository::new(&self.rt.db)
-            .list_prompts()
-            .map_err(internal)?;
-
-        let mut latest: HashMap<String, &TranslationPrompt> = HashMap::new();
-        for p in prompts.iter().filter(|p| !p.is_deleted) {
-            latest
-                .entry(p.name.clone())
-                .and_modify(|best| {
-                    if p.version > best.version {
-                        *best = p;
-                    }
-                })
-                .or_insert(p);
-        }
-
-        let mut summaries: Vec<_> = latest
-            .values()
-            .map(|p| {
-                json!({
-                    "id": p.id,
-                    "name": p.name,
-                    "version": p.version,
-                    "model_target": p.model_target,
-                    "updated_at": p.updated_at,
-                })
-            })
-            .collect();
-        summaries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-
-        Self::json_response(Value::Array(summaries))
-    }
-
-    async fn prompt_render(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::PromptRepository;
-        use housecat_core::models::PromptContext;
-
-        let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
-        let source = req_str(params, "source")?;
-        let prompt = PromptRepository::new(&self.rt.db)
-            .get_prompt(&id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("Prompt not found"))?;
-
-        let ctx = PromptContext::new(source)
-            .with_target(opt_str(params, "target").unwrap_or_default())
-            .with_character(opt_str(params, "character").unwrap_or_default())
-            .with_context(
-                opt_str(params, "context_before"),
-                opt_str(params, "context_after"),
-            );
-
-        Self::json_response(json!({
-            "system_prompt": prompt.system_prompt,
-            "rendered_prompt": prompt.render_template(&ctx),
-        }))
-    }
-
-    // -- pre-translation ---------------------------------------------------
-
-    /// Thin wrapper over the shared service; the algorithm itself lives in
-    /// `housecat_core::services::pretranslate` and must not be duplicated here.
-    async fn pretranslate(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::pretranslate::{self, PreTranslationSettings};
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let tm_ids = parse_uuids(&str_list(params, "tm_ids"))?;
-
-        let defaults = PreTranslationSettings::default();
-        let settings = PreTranslationSettings {
-            tm_threshold: opt_u64(params, "threshold")
-                .map(|v| v as u8)
-                .unwrap_or(defaults.tm_threshold),
-            apply_exact_matches: opt_bool(params, "apply_exact_matches")
-                .unwrap_or(defaults.apply_exact_matches),
-            apply_fuzzy_matches: opt_bool(params, "apply_fuzzy_matches")
-                .unwrap_or(defaults.apply_fuzzy_matches),
-            // MT fallback is not wired into the service yet; keep it off so
-            // the reported counts stay honest.
-            apply_mt: false,
-            mt_provider: None,
-            only_untranslated: opt_bool(params, "only_untranslated")
-                .unwrap_or(defaults.only_untranslated),
-            lock_after: opt_bool(params, "lock").unwrap_or(defaults.lock_after),
-            target_status: opt_str(params, "status").unwrap_or(defaults.target_status),
-        };
-
-        let result = pretranslate::pretranslate_project(&self.rt.db, project_id, &tm_ids, &settings)
-            .map_err(internal)?;
-        Self::ok(result)
     }
 
     // -- machine translation ----------------------------------------------
@@ -1391,60 +736,6 @@ impl HousecatMcp {
 
     // -- files -------------------------------------------------------------
 
-    /// L08-04: the third adapter over `services::variant`. Before this, a
-    /// plural form beyond zero could not be written by anything at all.
-    async fn segment_variants(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let unit_id = req_uuid(params, "unit_id")?;
-        let variants = housecat_core::services::variant::read_unit_variants(&self.rt.db, unit_id)
-            .map_err(internal)?;
-        Self::json_response(serde_json::to_value(variants).map_err(internal)?)
-    }
-
-    async fn segment_variant_edit(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::{
-            ApplyOutcome, EditDocumentVariantRequest, OperationId, RevisionToken, VariantContent,
-        };
-        let unit_id = req_uuid(params, "unit_id")?;
-        let variant_id = req_uuid(params, "variant_id")?;
-        let operation_id = OperationId(req_uuid(params, "operation_id")?);
-        let text = req_str(params, "text")?;
-        let expected_variant_revision = opt_i64(params, "expected_variant_revision")
-            .ok_or_else(|| invalid("missing required argument `expected_variant_revision`"))?;
-        let expected_source_epoch = opt_i64(params, "expected_source_epoch")
-            .ok_or_else(|| invalid("missing required argument `expected_source_epoch`"))?;
-        // The unit read supplies the file the edit is scoped to, so a caller
-        // never has to restate a file id it did not choose.
-        let unit = housecat_core::services::variant::read_unit_variants(&self.rt.db, unit_id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid(format!("segment {unit_id} has no editable variants")))?;
-        let outcome = housecat_core::services::variant::edit_document_variant(
-            &self.rt.db,
-            &EditDocumentVariantRequest {
-                operation_id,
-                actor_id: mcp_actor(),
-                file_id: unit.unit.file_id,
-                unit_id,
-                variant_id,
-                content: VariantContent::text(text),
-                expected_variant_revision: RevisionToken(expected_variant_revision),
-                expected_source_epoch: RevisionToken(expected_source_epoch),
-                draft_key: None,
-            },
-        )
-        .map_err(internal)?;
-        let applied = matches!(outcome, ApplyOutcome::Applied { .. });
-        outcome_response(
-            json!({
-                "operation_id": operation_id,
-                "outcome": serde_json::to_value(&outcome).map_err(internal)?,
-            }),
-            applied,
-        )
-    }
-
     async fn file_export_preserved(
         &self,
         params: &JsonObject,
@@ -1483,37 +774,6 @@ impl HousecatMcp {
             housecat_core::db::restore_project(&self.rt.db, &archive).map_err(internal)?
         };
         Self::json_response(json!({ "project_id": project_id.to_string(), "archive": archive.to_string_lossy() }))
-    }
-
-    async fn workspace_snapshot(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let destination = PathBuf::from(req_str(params, "destination")?);
-        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
-        housecat_core::services::workspace_snapshot::snapshot_workspace(&self.rt.db, &store, &destination).map_err(internal)?;
-        Self::json_response(json!({ "destination": destination.to_string_lossy() }))
-    }
-
-    async fn workspace_restore(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let archive = PathBuf::from(req_str(params, "archive")?);
-        let workspace_dir = PathBuf::from(req_str(params, "workspace_dir")?);
-        housecat_core::services::workspace_snapshot::restore_workspace_snapshot(&archive, &workspace_dir).map_err(internal)?;
-        Self::json_response(json!({ "archive": archive.to_string_lossy(), "workspace_dir": workspace_dir.to_string_lossy(), "activated": false }))
-    }
-
-    // -- git ---------------------------------------------------------------
-
-    async fn git_checkpoint_create(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::git::GitRepo;
-
-        let path = self.project_path(params).await?;
-        let message = req_str(params, "message")?;
-
-        let repo = GitRepo::open(&path).map_err(internal)?;
-        let commit = repo.create_checkpoint(&message).map_err(internal)?;
-
-        Self::json_response(json!({ "commit": commit, "path": path.to_string_lossy() }))
     }
 
     // -- voice -------------------------------------------------------------
@@ -2032,13 +1292,16 @@ mod tests {
     /// `glossary_create`: 78 (`file_export` moved into the registry, which
     /// does not change the count; nor did moving the thirty project, segment,
     /// memory, glossary, link, QA and file tools of the Ship journey, which
-    /// left 34 written by hand); the eight card actions of journey H-19: 86.
+    /// left 34 written by hand; nor the eighteen of the second move, which
+    /// left 16: `project_open`, `mt_translate`, the eleven `voice_*` tools,
+    /// `file_export_preserved`, `project_backup` and `project_restore`); the
+    /// eight card actions of journey H-19: 86.
     #[test]
     fn tool_catalogue_count_is_recorded() {
         assert_eq!(tools().len(), 86);
         assert_eq!(EXPECTED.len(), 86);
-        assert_eq!(hand_written_tools().len(), 34);
-        assert_eq!(housecat_core::services::actions::all().len(), 52);
+        assert_eq!(hand_written_tools().len(), 16);
+        assert_eq!(housecat_core::services::actions::all().len(), 70);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
@@ -2109,19 +1372,6 @@ mod tests {
                 tool.name
             );
         }
-    }
-
-    #[test]
-    fn str_list_accepts_arrays_and_comma_separated_strings() {
-        let mut params = JsonObject::new();
-        params.insert("ids".into(), json!(["a", "b"]));
-        assert_eq!(str_list(&params, "ids"), vec!["a", "b"]);
-
-        params.insert("ids".into(), json!("a, b ,"));
-        assert_eq!(str_list(&params, "ids"), vec!["a", "b"]);
-
-        params.insert("ids".into(), json!(null));
-        assert!(str_list(&params, "ids").is_empty());
     }
 
     fn tool(name: &str) -> Tool {
@@ -2249,11 +1499,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parse_uuids_rejects_a_malformed_id() {
-        let good = Uuid::new_v4().to_string();
-        assert!(parse_uuids(&[good.clone()]).is_ok());
-        assert!(parse_uuids(&[good, "nope".into()]).is_err());
+    /// A list of ids may be a JSON array or one comma-separated string
+    /// (which is what a model most often produces), and is parsed strictly: a
+    /// typo'd id silently searching fewer memories than asked for would
+    /// report "no match" for text that is in fact there.
+    #[tokio::test]
+    async fn id_lists_take_arrays_or_comma_separated_strings_and_are_strict() {
+        let dir = TempDir::new("id-lists");
+        let (mcp, project_id) = server_with_project(dir.path());
+        let (a, b) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        let call = |tm_ids: Value| {
+            object(json!({
+                "project_id": project_id.to_string(), "text": "hello",
+                "source_lang": "ja", "target_lang": "en", "tm_ids": tm_ids,
+            }))
+        };
+        for accepted in [json!([a, b]), json!(format!("{a}, {b} ,"))] {
+            let matches = text_body(&mcp, "tm_find_matches", &call(accepted)).await;
+            assert!(matches.as_array().is_some_and(Vec::is_empty), "{matches}");
+        }
+        let refused = refusal(&mcp, "tm_find_matches", &call(json!([a, "nope"]))).await;
+        assert!(refused["error"].as_str().unwrap().contains("UUID"), "{refused}");
     }
 
     // -----------------------------------------------------------------
@@ -2395,6 +1661,9 @@ mod tests {
             json!({
                 "tm_id": source_tm.id,
                 "exported": output.to_string_lossy(),
+                "units": REGULAR_COUNT + 1,
+                "changed": true,
+                "dry_run": false,
             })
         );
 
@@ -2465,30 +1734,16 @@ mod tests {
         let existing = dir.path().join("existing.tmx");
         std::fs::write(&existing, b"sentinel").expect("write sentinel");
 
-        assert!(
-            mcp.dispatch(
-                "tm_export_tmx",
-                &tmx_params(master.id, "output_path", &existing),
-            )
-            .await
-            .is_err(),
-            "Master export must be an MCP error"
-        );
+        let refused = refusal(&mcp, "tm_export_tmx", &tmx_params(master.id, "output_path", &existing)).await;
+        assert!(refused["next"].as_str().unwrap().contains("`project` memory"), "{refused}");
         assert_eq!(
             std::fs::read(&existing).expect("read sentinel"),
             b"sentinel"
         );
 
         let absent = dir.path().join("absent.tmx");
-        assert!(
-            mcp.dispatch(
-                "tm_export_tmx",
-                &tmx_params(master.id, "output_path", &absent),
-            )
-            .await
-            .is_err(),
-            "Master export must be an MCP error"
-        );
+        let refused = refusal(&mcp, "tm_export_tmx", &tmx_params(master.id, "output_path", &absent)).await;
+        assert!(refused["next"].as_str().unwrap().contains("`project` memory"), "{refused}");
         assert!(!absent.exists());
     }
 
@@ -2525,10 +1780,8 @@ mod tests {
             ),
         ] {
             let params = params.as_object().expect("object").clone();
-            assert!(
-                mcp.dispatch("tm_export_tmx", &params).await.is_err(),
-                "{label} must be an MCP error"
-            );
+            let refused = refusal(&mcp, "tm_export_tmx", &params).await;
+            assert!(refused.get("exported").is_none(), "{label} exported something: {refused}");
         }
         for name in ["bad-id.tmx", "unknown.tmx", "missing-id.tmx"] {
             assert!(!dir.path().join(name).exists(), "{name} was published");
@@ -4122,7 +3375,8 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         );
         let mut forged = batch.clone();
         forged.insert("actor_id".into(), json!("mcp:forged"));
-        assert!(mcp.dispatch("segment_batch_v2", &forged).await.is_err());
+        let refused = refusal(&mcp, "segment_batch_v2", &forged).await;
+        assert!(refused["error"].as_str().unwrap().contains("`actor_id`"), "{refused}");
 
         let grid_id = Uuid::new_v4();
         let grid = object(json!({
@@ -4161,6 +3415,7 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let (failed, conflict) = structured_result(&mcp, "segment_grid_v2", &stale).await;
         assert!(failed);
         assert!(conflict["outcome"]["conflict"].is_object(), "{conflict}");
+        assert!(conflict["next"].as_str().unwrap().contains("segment_get"), "{conflict}");
 
         let segments = imported_segments(&mcp, &project_id);
         assert!(segments[1].target_present);

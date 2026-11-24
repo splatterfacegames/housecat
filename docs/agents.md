@@ -33,8 +33,9 @@ end.
 
 The engine (argument checking, the schema, the palette, `Failure`) is
 `services/actions/mod.rs`. The actions are one module per area beside it
-(`kit.rs`, `project.rs`, `file.rs`, `segment.rs`, `tm.rs`, `glossary.rs`,
-`links.rs`, `qa.rs`, `cards.rs`), each exporting an `ACTIONS` list. To add an action, add
+(`kit.rs`, `project.rs`, `file.rs`, `segment.rs`, `batch.rs`, `tm.rs`,
+`glossary.rs`, `links.rs`, `qa.rs`, `prompt.rs`, `character.rs`,
+`workspace.rs`, `cards.rs`), each exporting an `ACTIONS` list. To add an action, add
 an entry and its function to the area's module; a new area is a new module
 named in `AREAS` in `mod.rs`.
 
@@ -117,6 +118,24 @@ Actions in the registry follow these rules, and tests hold them to it
 | `project_glossary_unlink` | H-15 | yes | `project_id`, `glossary_id` | `links`; not linked gives `changed: false` |
 | `project_glossary_reprioritise` | H-15 | yes | `project_id`, `glossary_id`, `priority` | `links` |
 | `qa_check` | H-40 | no | `segment_id` or `project_id` | the issues found |
+| `segment_batch_v2` | H-40 | yes | `operation_id`, `project_id`, `intent`, `changes` | `operation_id`, `outcome` |
+| `segment_grid_v2` | H-40 | yes | `operation_id`, `project_id`, `scope_file_id`, `groups` | `operation_id`, `outcome` |
+| `segment_undo_v2` | H-40 | yes | `operation_id`, `project_id`, `original_operation_id` | `operation_id`, `outcome` |
+| `segment_resume_v2` | H-40 | yes | `operation_id`, `project_id` | `operation_id`, `outcome` tagged with its `schema`; a dry run for a schema-2 dispatch only |
+| `segment_variants` | H-40 | no | `unit_id` | `unit`, `file_snapshot_revision`, `variants` |
+| `segment_variant_edit` | H-40 | yes | `unit_id`, `variant_id`, `text`, `expected_variant_revision`, `expected_source_epoch`, `operation_id` | `operation_id`, `outcome` |
+| `tm_import_bilingual` | H-12 | yes | `tm_id`, `file_path` | `tm_id`, `imported`, `skipped`, `read` |
+| `tm_export_tmx` | H-12 | yes | `tm_id`, `output_path` | `tm_id`, `exported`, `units`; the same bytes again gives `changed: false` |
+| `glossary_export_tbx` | H-15 | yes | `glossary_id`, `output_path` | `glossary_id`, `exported`, `entries`; the same bytes again gives `changed: false` |
+| `segmentation_preview` | H-40 | no | `project_id`, `text` | the segments the project's rules would make |
+| `pretranslate` | H-40 | yes | `project_id`, `tm_ids`, `threshold`, `only_untranslated`, `apply_exact_matches`, `apply_fuzzy_matches`, `lock`, `status` | `total_segments`, `processed_segments`, `exact_matches`, `fuzzy_matches`, `skipped_segments`, `errors` |
+| `prompt_list` | H-40 | no | none | a JSON array of prompts, latest version of each |
+| `prompt_render` | H-40 | no | `id`, `source`, `target`, `character`, `context_before`, `context_after` | `system_prompt`, `rendered_prompt` |
+| `character_list` | H-40 | no | `project_path` (or `path`) or `project_id` | a JSON array of cards |
+| `character_get` | H-40 | no | `id`, and `project_path` (or `path`) or `project_id` | the card |
+| `workspace_snapshot` | H-29 | yes | `destination` | `destination`; an existing destination is refused |
+| `workspace_restore` | H-29 | yes | `archive`, `workspace_dir` | `archive`, `workspace_dir`, `activated: false`; an existing directory is refused |
+| `git_checkpoint_create` | H-40 | yes | `message`, and `path` (or `project_path`) or `project_id` | `commit`, `path`; nothing to commit gives `changed: false` |
 | `card_list` | H-19 | no | `project_id` | `count`, `cards`, each with its `id`, `name`, `revision`, `origin` (`json`, `png`, `created`) and `kept` |
 | `card_get` | H-19 | no | `card_id` | the card with `fields` (every field HouseCat edits, by its SillyTavern name) |
 | `card_create` | H-19 | yes | `project_id`, `name` | the card with its `id`; the same name again returns the existing one |
@@ -129,23 +148,81 @@ Actions in the registry follow these rules, and tests hold them to it
 Over MCP, `project_id` (and `project_get`'s `id`) may be left out once
 `project_open` has set a session project.
 
-Three things about these that are not the general rule:
+### Where an action bends a rule
 
-- `file_import` of a Word document has no dry run (the original is stored in
-  the asset store, which a transaction cannot roll back) and says so; a
-  second import of the same document is refused with its `file_id`.
-- A dry run of `file_import` for a file the project does not hold yet reads,
-  parses and segments the file and gives every refusal the import would,
-  then stops before storing anything; its `file_id` is null.
-- `file_reimport` and a repeated `file_import` record one ledger operation
-  each time they run, even when the file has not changed and `changed` is
-  `false`.
+Rule 2 (a dry run that succeeds predicts a real run that does). These dry
+runs run every check but not every later step, so a failure in a later step
+is not predicted:
+
+- `file_import` of a file the project does not hold yet reads, parses and
+  segments the file and gives every refusal the import would, then stops
+  before storing anything (storing is several writes on several connections,
+  not one transaction that could be rolled back). A database failure while
+  storing is not predicted. Its `file_id` is null.
+- `file_import` of a Word document has no dry run at all (the original is
+  stored in the asset store, which a transaction cannot roll back) and says
+  so; call it without `dry_run`.
+- `project_create` checks the name, the languages, whether the folder already
+  belongs to a project, and that the path (or the nearest thing above it that
+  exists) is a folder. It does not create the folder or initialise git, so a
+  folder that cannot be written to is not predicted.
+- `file_export` checks that the file exists and that the format is one
+  HouseCat writes. Whether this file can be written in that format, and
+  whether the destination can be written to, is found by the real run.
+- `returns_export`, `tm_export_tmx` and `glossary_export_tbx` do everything
+  except write the file, so a destination that cannot be written to is not
+  predicted.
+- `pretranslate` looks up and classifies every segment and writes nothing. A
+  real run records each unit's use as it goes, and use breaks ties between
+  equal matches, so where one unit wins repeatedly a later tie can fall
+  differently. The counts do not change.
+- `workspace_snapshot` and `workspace_restore` have no cheap preview: a dry
+  run does the whole thing into the system's temporary folder and deletes it.
+  It is exact about everything but the real destination's own disk.
+
+Rule 3 (safe to repeat):
+
+- `file_import` of a Word document a second time is refused with its
+  `file_id` rather than reported unchanged: the service does not compare the
+  document's bytes, so it cannot say the two are the same.
+- `file_reimport`, and `file_import` of a path the project already holds,
+  record one ledger operation each time they run, even when nothing changed
+  and `changed` is `false`. `changed` is true when any segment row was
+  written (`rows_changed`): a unit added, removed, re-sourced, moved, or
+  given new metadata.
+- `segment_find` with a replacement that contains the search text finds it
+  again on a repeat.
+- `workspace_snapshot` and `workspace_restore` never replace what is at the
+  destination, so a repeat to the same path is refused; use a new path.
+- `pretranslate` with `only_untranslated: false` applies its matches again.
+- `git_checkpoint_create` makes no commit when nothing changed and returns
+  the existing one.
+
+### What "already holds" means for an import
+
+`tm_import_tmx`, `tm_import_bilingual` and `glossary_import_tbx` (and the
+desktop and command-line importers, which are the same service) skip what
+the target already holds.
+
+- A translation unit is already held when the memory has one with the same
+  source language, target language, source text, target text, both context
+  neighbours and both voice keys. Dates, author, origin, quality, usage count
+  and TMX properties are not compared: a unit that differs from a stored one
+  only in those is skipped, and the stored unit keeps its own. The same
+  source with a different target is a different unit and is added.
+- A glossary entry is already held when the glossary has one with the same
+  source term, target term, part of speech, both definitions, subject, notes
+  and the three lists (source synonyms, target synonyms, forbidden terms; an
+  empty list and a missing one are the same). Status, examples, the
+  case-sensitive and exact-match flags and dates are not compared.
 
 About the card actions:
 
-- They are the SillyTavern card model (a card, a revision per save). The
-  `character_*` tools are a different model (narrative characters with voice
-  phases). The two are not merged; a card is not a character.
+- They are the SillyTavern card model in the database (a card, a revision
+  per save). `character_list` and `character_get` read something else: the
+  older cards kept as files in a project's folder. The narrative characters
+  with voice phases (`voice_*`) are a third thing. None of the three is
+  merged with another.
 - `card_export` says how the bytes relate to what was imported, in
   `fidelity`: `as_imported` (the imported file byte for byte: the card has
   not been edited since), `edited_in_place` (the imported JSON with only the
@@ -214,18 +291,93 @@ same JSON in a text block. A result that is a bare array (`project_list`,
 `glossary_list`, `glossary_entries`) is text only, because MCP allows only an
 object as structured content.
 
+## Changes for clients
+
+What a caller of the MCP tools would notice, by the pull request that changed
+it.
+
+### Moved onto the registry in #53, with the review fixes that followed
+
+All 30 moved tools:
+
+- An argument the tool does not have is refused (it used to be ignored).
+- Every failure is a tool result with `isError` and `{ error, next }`, not a
+  protocol error.
+- Writes accept `dry_run` and add `changed` and `dry_run` to their result.
+- A relative path is resolved against the server's working directory, and
+  paths in results are absolute.
+- For an optional argument, `null` means left out. An empty string means left
+  out on a read and is refused on a write.
+- A whole number must fit a signed 64-bit integer; a larger one is refused.
+
+Per tool:
+
+| Tool | What changed |
+|---|---|
+| `project_get` | an unknown id is a refusal (was `null`) |
+| `project_create` | the same folder, name and languages returns the existing project with `changed: false`; the same folder with another name or pair is refused with `project_id`; `path` is stored absolute |
+| `project_stats`, `project_files`, `glossary_entries` | an unknown id is a refusal (the last two returned `[]`) |
+| `segment_list` | `status` accepts `rejected`; a negative `limit` is refused; an unknown project is a refusal (was an empty list) |
+| `segment_get` | not found is `{ error, next }` (was a text error) |
+| `segment_update`, `segment_edit_v2` | a conflict or rejection carries `error` and `next` beside `operation_id` and `outcome`; `actor_id` is refused (it was ignored on `segment_update`); a negative `expected_revision` is refused |
+| `segment_update` | `status: null` is refused, as before |
+| `segment_confirm` | refusals are tool results; a negative `expected_revision` is refused |
+| `segment_find` | gains `changed`; with `replace` and `dry_run` it lists the replacements it would make |
+| `tm_import_tmx`, `glossary_import_tbx` | a unit or entry the target already holds is skipped (see above); `imported` counts what was added; new `skipped` and `read` |
+| `tm_find_matches` | `tm_ids` may be left out (the project's linked memories are searched); `tm_ids` and `segment_id` must be UUIDs; a `threshold` outside 0 to 100 and an unknown project are refused |
+| `tm_concordance` | leaving out `tm_ids` is refused; `limit` must be 1 to 10000 |
+| `project_tm_link`, `project_glossary_link` | linking again the same way gives `changed: false`; linking again with another priority or read-only flag is still refused |
+| `project_tm_unlink`, `project_glossary_unlink` | unlinking what is not linked gives `changed: false` (was an error) |
+| `qa_check` | with neither `segment_id` nor a project it is a refusal |
+| `file_import` | a dry run of a new file returns `file_id: null` and `would_import`; a `.docx` has no dry run; a path already held reports `changed` from what the reconciliation wrote |
+| `file_reimport` | new `rows_changed`; `changed` is true when any segment row was written, a reorder included; a dry run adds `would_change` |
+| `kit_note_delete` | a dry run of a note that does not exist returns `would_delete: null` |
+
+The same importer change reaches the desktop app and the command line:
+`import_tmx` and the glossary import return the number of units or entries
+added, `file import-tmx` prints `imported`, `skipped` and `total`, and
+`glossary import` prints `imported`, `skipped` and `total`.
+
+### Moved onto the registry in the second move
+
+The 18 tools: `segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`,
+`segment_resume_v2`, `segment_variants`, `segment_variant_edit`,
+`tm_import_bilingual`, `tm_export_tmx`, `glossary_export_tbx`,
+`segmentation_preview`, `pretranslate`, `prompt_list`, `prompt_render`,
+`character_list`, `character_get`, `workspace_snapshot`, `workspace_restore`,
+`git_checkpoint_create`. The changes listed above for all moved tools apply to
+these too. Per tool:
+
+| Tool | What changed |
+|---|---|
+| `segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`, `segment_resume_v2` | a conflict or rejection carries `error` and `next` beside `operation_id` and `outcome`; `actor_id` and other unknown arguments are a refusal, not a protocol error; a dispatch that cannot be resumed is `{ error, next }` |
+| `segment_variants` | a segment with no variants, or no such segment, is a refusal (was `null`) |
+| `segment_variant_edit` | a rejection (`stale_variant_revision`, `unknown_variant`, ...) carries `error` and `next` beside the outcome |
+| `tm_import_bilingual` | units the memory already holds are skipped; `imported` counts what was added; new `skipped` and `read`. The desktop and command-line bilingual import do the same |
+| `tm_export_tmx`, `glossary_export_tbx` | `exported` is an absolute path; new `units` / `entries`; `changed` compares the bytes written |
+| `pretranslate` | `tm_ids` may be left out (the project's linked memories are used, as the service always allowed) and must be UUIDs; a `status` other than draft, translated or reviewed is refused (it was read as draft); `threshold` outside 0 to 100 is refused |
+| `prompt_render` | an unknown prompt is `{ error, next }` |
+| `character_get` | an unknown card is a refusal (was `null`) |
+| `character_list`, `character_get` | with neither a folder nor a project they are a refusal |
+| `workspace_snapshot`, `workspace_restore` | paths in the result are absolute |
+| `git_checkpoint_create` | when nothing changed no commit is made (it used to make an empty one): `commit` is the existing one and `changed` is false; `path` in the result is absolute |
+
 ## Tools that are not in the registry yet
 
-34 tools predate the registry: `project_open` (which stays hand-written: it
-is the MCP session's state, not an action), the rest of `segment_*`
-(`segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`,
-`segment_resume_v2`, `segment_variants`, `segment_variant_edit`),
-`tm_import_bilingual`, `tm_export_tmx`, `glossary_export_tbx`,
-`segmentation_preview`, `pretranslate`, `prompt_*`, `character_*`,
-`file_export_preserved`, `project_backup`, `project_restore`,
-`workspace_snapshot`, `workspace_restore`, `git_checkpoint_create`, `voice_*`
-and `mt_translate`. They are hand-written in
-`crates/housecat-headless/src/mcp/server.rs`, most have no `dry_run`, and they
-report a failure as an MCP error with a message rather than
-`{ error, next }`. They move into the registry one journey at a time; the
-catalogue test in that file names every tool, so a move is visible.
+16 tools are still written by hand in
+`crates/housecat-headless/src/mcp/server.rs`:
+
+- `project_open`, which stays: it is the MCP session's state, not an action.
+- `voice_*` (eleven tools) and `mt_translate`, the third move. `mt_translate`
+  is asynchronous and needs API keys.
+- `file_export_preserved`, which stays and is exempt from the registry's
+  rules. Its receipt has a field of its own named `changed` that means "the
+  exported document differs from the original", which is not what the
+  registry's `changed` means ("this call changed something"); the receipt is
+  not renamed, so the tool is not moved.
+- `project_backup` and `project_restore`, whose internals are being changed
+  on another branch; they move once that has landed.
+
+Most have no `dry_run`, and they report a failure as an MCP error with a
+message rather than `{ error, next }`. The catalogue test in that file names
+every tool, so a move is visible.

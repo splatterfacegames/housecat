@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{TmContext, TmEngine, TmEngineConfig, VoiceLookup};
-use crate::db::{Database, DbError, ProjectRepository, SegmentRepository, TmRepository};
+use crate::db::{Commit, Database, DbError, ProjectRepository, SegmentRepository, TmRepository};
 use crate::models::translation_unit::TmMatchType;
 use crate::models::{MatchInfo, MatchType, SegmentStatus};
 use crate::services::tm_match::VoiceScopeResolver;
@@ -172,6 +172,24 @@ pub fn pretranslate_project(
     tm_ids: &[Uuid],
     settings: &PreTranslationSettings,
 ) -> Result<PreTranslationResult, PretranslateError> {
+    pretranslate_project_with(db, project_id, tm_ids, settings, Commit::Write)
+}
+
+/// [`pretranslate_project`], written or previewed. With [`Commit::RollBack`]
+/// every segment is looked up and classified exactly as a real run would and
+/// the counts say what would be applied, but no segment is written, no usage
+/// is recorded and nothing is locked. (A real run records each unit's use as
+/// it goes, and use is a tie-breaker between otherwise equal matches, so in
+/// a project where one unit wins repeatedly a later tie can fall differently;
+/// the counts do not change.)
+pub fn pretranslate_project_with(
+    db: &Arc<Database>,
+    project_id: Uuid,
+    tm_ids: &[Uuid],
+    settings: &PreTranslationSettings,
+    commit: Commit,
+) -> Result<PreTranslationResult, PretranslateError> {
+    let write = !commit.is_preview();
     let project_repo = ProjectRepository::new(db);
     let project = project_repo
         .get_project(&project_id)?
@@ -299,12 +317,17 @@ pub fn pretranslate_project(
                     },
                 };
 
-                if let Err(e) = segment_repo.update_segment_with_match(
-                    &segment.id,
-                    &best_match.tu.target,
-                    target_status,
-                    Some(match_info),
-                ) {
+                let stored = if write {
+                    segment_repo.update_segment_with_match(
+                        &segment.id,
+                        &best_match.tu.target,
+                        target_status,
+                        Some(match_info),
+                    )
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = stored {
                     // Counted as neither processed nor skipped, as before.
                     result.errors.push(format!("Segment {}: {}", segment.index, e));
                     continue;
@@ -315,10 +338,12 @@ pub fn pretranslate_project(
                 // anything, so the ordering term was dead. A failure to
                 // record it must not fail a pre-translation that already
                 // wrote the segment, so it is recorded like the lock below.
-                if let Err(e) = TmRepository::new(db).record_tu_usage(&best_match.tu.id) {
-                    result
-                        .errors
-                        .push(format!("Segment {}: recording TM usage: {}", segment.index, e));
+                if write {
+                    if let Err(e) = TmRepository::new(db).record_tu_usage(&best_match.tu.id) {
+                        result
+                            .errors
+                            .push(format!("Segment {}: recording TM usage: {}", segment.index, e));
+                    }
                 }
 
                 result.processed_segments += 1;
@@ -330,7 +355,7 @@ pub fn pretranslate_project(
                 applied = true;
 
                 // Lock if requested
-                if settings.lock_after {
+                if settings.lock_after && write {
                     let _ = segment_repo.set_segment_locked(&segment.id, true);
                 }
             }

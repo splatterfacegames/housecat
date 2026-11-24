@@ -39,6 +39,9 @@ pub enum EditServiceError {
     Serialization(#[from] serde_json::Error),
     #[error("revision token overflow for segment {0}")]
     RevisionOverflow(Uuid),
+    /// A preview was asked of something that cannot be rolled back.
+    #[error("this cannot be previewed: {0}")]
+    NoPreview(&'static str),
     /// A transaction participant refused the edit. The participant owns the
     /// real error; this carries its message so the edit service can fail the
     /// transaction without knowing what the participant is.
@@ -68,6 +71,10 @@ pub(crate) struct OperationEnvelope {
     pub(crate) request_json: String,
     pub(crate) request_sha256: String,
     pub(crate) legacy_source_type: RevisionSourceType,
+    /// How the transaction this operation runs on ends: kept, or rolled back
+    /// for a preview. Carried here because every path that ends a batch
+    /// transaction already holds the envelope.
+    pub(crate) commit: Commit,
 }
 
 impl OperationEnvelope {

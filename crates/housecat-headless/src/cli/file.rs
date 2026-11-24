@@ -278,10 +278,29 @@ impl FileArgs {
 
                 // No progress reporter: this subcommand has no progress flag,
                 // and stdout is reserved for the JSON result.
-                let total = tmx_io::import_tmx(&rt.db, tm_uuid, &path, None)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+                // The service every front end calls: a unit the memory
+                // already holds is not added again. `imported` is what was
+                // added, `total` what the file holds, `skipped` the rest.
+                let report = tmx_io::import_tmx_with(
+                    &rt.db,
+                    tm_uuid,
+                    &path,
+                    None,
+                    tmx_io::TmxImportOptions {
+                        commit: housecat_core::db::Commit::Write,
+                        skip_existing: true,
+                    },
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-                println!("{}", serde_json::json!({ "imported": total, "total": total }));
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "imported": report.imported,
+                        "skipped": report.skipped,
+                        "total": report.read,
+                    })
+                );
             }
             FileCommand::ExportTmx { tm_id, output_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;

@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::{
-    from_context, object, optional, required, storage_failure, to_value, write, Action, Args,
+    from_context, object, optional, read, required, storage_failure, to_value, write, Action, Args,
     Context, Db, Failure, ParamKind, Spec, PROJECT,
 };
 use crate::db::{Commit, ProjectRepository, SegmentRepository};
@@ -12,6 +12,7 @@ use crate::models::FileFormat;
 use crate::services::docx_delivery::DocxDeliveryError;
 use crate::services::file_io::{self, FileIoError, ImportOutcome, OutsidePlacement};
 use crate::services::reconcile::{ReconcileError, ReconcileReceipt};
+use crate::services::segmentation::{self, SegmentationError};
 
 pub(super) const ACTIONS: &[Action] = &[
     Action {
@@ -44,8 +45,10 @@ pub(super) const ACTIONS: &[Action] = &[
              keeps its translation and is flagged `rejected` for review; a unit that left the \
              source and carried work is set aside (file_set_aside lists them). One \
              transaction, one ledger operation. Returns the receipt: `preserved`, \
-             `changed_source`, `added`, `removed_retained`, `removed_empty`. A file that has \
-             not changed reports `changed: false`. A preserved DOCX is refused: a second \
+             `changed_source`, `added`, `removed_retained`, `removed_empty`, `rows_changed`. \
+             `changed` is true when any segment row was written (a unit added, removed, \
+             re-sourced, moved, or given new metadata); a file that has not changed reports \
+             `changed: false`. A preserved DOCX is refused: a second \
              import is a new document epoch.",
             "H-05",
             &[from_context("file_id", Context::File, "Project file UUID (from project_files or file_import)")],
@@ -103,6 +106,21 @@ pub(super) const ACTIONS: &[Action] = &[
             ],
         },
         run: file_restore_removed,
+    },
+    Action {
+        spec: read(
+            "segmentation_preview",
+            "Preview sentence segmentation",
+            "Show the sentence boundaries a project's segmentation rules would produce for a \
+             text, without changing anything. Use it to check an abbreviation exception before \
+             it rewrites a file. Returns the segments and their boundaries.",
+            "H-40",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                required("text", ParamKind::Text, "The text to segment"),
+            ],
+        ),
+        run: segmentation_preview,
     },
 ];
 
@@ -227,9 +245,10 @@ fn import_failure(error: FileIoError) -> Failure {
     }
 }
 
-/// Whether a reconciliation changed anything a translator would see.
+/// Whether a reconciliation wrote any segment row: a unit added, removed or
+/// re-sourced, or a preserved one that moved or took new metadata.
 fn reconciliation_changed(receipt: &ReconcileReceipt) -> bool {
-    receipt.changed_source + receipt.added + receipt.removed_retained + receipt.removed_empty > 0
+    receipt.rows_changed > 0
 }
 
 fn file_import(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
@@ -273,4 +292,24 @@ fn file_reimport(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     }
     result.insert("changed".into(), json!(changed));
     Ok(Value::Object(result))
+}
+
+fn segmentation_preview(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let preview = segmentation::preview_for_project(
+        db,
+        args.uuid("project_id"),
+        args.text("text").unwrap_or_default(),
+    )
+    .map_err(|error| {
+        let next = match &error {
+            SegmentationError::ProjectNotFound(_) => super::NEXT_PROJECT,
+            _ => {
+                "Check the project's segmentation rules (project_get shows them under \
+                 `settings.segmentation`); a rule that is not a valid pattern is named in the \
+                 error."
+            }
+        };
+        Failure::new(format!("{error}."), next)
+    })?;
+    to_value(&preview)
 }
