@@ -179,13 +179,145 @@ fn type_text(app: &App, text: &str) {
 }
 
 /// Hold `modifier`, press `key`, release both.
+///
+/// A Control chord is recorded by [`foreground`]: whether this window owned
+/// the foreground, how often that changed since the previous Control chord,
+/// and, if the editor or the grid saw the key (a key they reject still goes
+/// on to the shell's shortcuts), whether Control was set on it as they saw
+/// it. Control not set there is the lost-Ctrl defect, and is logged on
+/// stderr at once.
 fn chord(app: &App, modifier: Key, key: impl Into<SharedString>) {
+    let is_control = modifier == Key::Control;
     let modifier: SharedString = modifier.into();
     let key: SharedString = key.into();
+    let seen_before = app.window.get_last_key_count();
     key_event(app, modifier.clone(), true);
     key_event(app, key.clone(), true);
+    if is_control {
+        let reached = app.window.get_last_key_count() != seen_before;
+        let control = reached.then(|| app.window.get_last_key_control());
+        foreground::record_control_chord(&key, reached, control);
+    }
     key_event(app, key, false);
     key_event(app, modifier, false);
+}
+
+/// Whether this process's window is the foreground one, watched for the
+/// length of a self-test run. On a shared desktop another program can take
+/// the foreground mid-run, and Slint forgets the held modifiers when its
+/// window is deactivated, so a Control chord can arrive as a plain key. This
+/// is what lets a report say so instead of a bare "Ctrl+S did nothing".
+mod foreground {
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Watch {
+        /// What the last poll saw; `None` before the first, or where it
+        /// cannot be known (not Windows).
+        last: Option<bool>,
+        /// Changes of foreground seen since the run started.
+        changes: u32,
+        /// `changes` at the previous Control chord.
+        changes_at_last_chord: u32,
+        /// The last Control chord, as a sentence for a failure report.
+        last_chord: Option<String>,
+        /// Control chords whose key arrived with Control not set.
+        lost: u32,
+    }
+
+    thread_local! {
+        static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
+    }
+
+    /// This process owns the foreground window. `None` where that cannot be
+    /// asked.
+    #[cfg(windows)]
+    pub fn owns_foreground() -> Option<bool> {
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        // SAFETY: GetForegroundWindow takes nothing; GetWindowThreadProcessId
+        // writes one u32 through a pointer to a local and accepts any handle.
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() {
+                return Some(false);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(window, &mut pid);
+            Some(pid == GetCurrentProcessId())
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn owns_foreground() -> Option<bool> {
+        None
+    }
+
+    fn describe(value: Option<bool>) -> &'static str {
+        match value {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        }
+    }
+
+    /// Look once and count a change. Called by a fast timer for the whole
+    /// run, and around each Control chord.
+    pub fn poll() {
+        let now = owns_foreground();
+        WATCH.with(|watch| {
+            let mut watch = watch.borrow_mut();
+            if let (Some(before), Some(after)) = (watch.last, now) {
+                if before != after {
+                    watch.changes += 1;
+                }
+            }
+            if now.is_some() {
+                watch.last = now;
+            }
+        });
+    }
+
+    pub fn record_control_chord(key: &str, reached_element: bool, control: Option<bool>) {
+        poll();
+        let codes: Vec<String> = key.chars().map(|c| format!("U+{:04X}", c as u32)).collect();
+        WATCH.with(|watch| {
+            let mut watch = watch.borrow_mut();
+            let since = watch.changes - watch.changes_at_last_chord;
+            watch.changes_at_last_chord = watch.changes;
+            let delivery = match control {
+                None => "was not seen by the editor or grid",
+                Some(true) => "was seen by the editor or grid with control set",
+                Some(false) => "was seen by the editor or grid with control NOT set",
+            };
+            let line = format!(
+                "Ctrl+{} {delivery}; window in the foreground: {}; foreground changes since the previous Ctrl chord: {since}, in the run: {}",
+                codes.join(" "),
+                describe(watch.last),
+                watch.changes,
+            );
+            if reached_element && control == Some(false) {
+                watch.lost += 1;
+                eprintln!("housecat-slint: ctrl-loss: {line}");
+            }
+            watch.last_chord = Some(line);
+        });
+    }
+
+    /// For a failed step: the last Control chord and the foreground now.
+    pub fn note() -> String {
+        poll();
+        WATCH.with(|watch| {
+            let watch = watch.borrow();
+            format!(
+                " [foreground now: {}, changes in the run: {}, Ctrl chords that lost Control: {}; last Ctrl chord: {}]",
+                describe(watch.last),
+                watch.changes,
+                watch.lost,
+                watch.last_chord.as_deref().unwrap_or("none"),
+            )
+        })
+    }
 }
 
 fn database(app: &App) -> std::sync::Arc<Database> {
@@ -1000,9 +1132,13 @@ fn cards_dir(dir: &Path) -> PathBuf {
 fn control_shift(app: &App, key: &str) {
     let control: SharedString = Key::Control.into();
     let shift: SharedString = Key::Shift.into();
+    let seen_before = app.window.get_last_key_count();
     key_event(app, control.clone(), true);
     key_event(app, shift.clone(), true);
     key_event(app, key.into(), true);
+    let reached = app.window.get_last_key_count() != seen_before;
+    let control_seen = reached.then(|| app.window.get_last_key_control());
+    foreground::record_control_chord(&format!("Shift+{key}"), reached, control_seen);
     key_event(app, key.into(), false);
     key_event(app, shift, false);
     key_event(app, control, false);
@@ -1602,8 +1738,12 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
     // runs, because it builds the state that journey starts from.
     let last = STEPS.iter().rposition(|step| wanted(&only, step.journey)).map_or(0, |index| index + 1);
     let state = Rc::new(RefCell::new(Run { lines: Vec::new(), results: Vec::new(), next: 0, waits: 0 }));
+    // Watch the foreground for the whole run; see `foreground`.
+    let watch = Rc::new(Timer::default());
+    foreground::poll();
+    watch.start(TimerMode::Repeated, Duration::from_millis(25), foreground::poll);
     let timer = Rc::new(Timer::default());
-    let keep = timer.clone();
+    let keep = (timer.clone(), watch);
     timer.start(TimerMode::Repeated, TICK, move || {
         let _held = &keep;
         let mut run = state.borrow_mut();
@@ -1649,7 +1789,7 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
                     } else {
                         "neither the editor nor the grid"
                     },
-                )
+                ) + &foreground::note()
             };
             run.lines.push(format!(
                 "{:02} {} {} {}: {}{}{}",

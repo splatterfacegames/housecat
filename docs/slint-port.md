@@ -19,10 +19,24 @@ Rules:
 
 | What | Pin |
 |---|---|
-| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `085e26ff8921faa4f72e530504d49e0612363b35` (jethaForge `main`: ProseEditor with find and replace, a context menu and `decorations`) |
-| `slint`, `slint-build` | `jethac/slint` rev `53d838e34f5a67270765d7342e7efc963e107b01` (Slint 1.20 plus the fork's undoable `replace-selection` / `replace-range`), the same line and features as in `tools-frontend-slint/Cargo.toml` |
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `9a42a04b7c337185c5f766d064945de6dbd7fc96` (jethaForge `main` after PR #79: Modal Escape from a focused field, palette Enter, `Modal.content-takes-focus`, shortcuts that survive a removed focus item, and the harness that holds a chord's modifiers under NVDA) |
+| `slint`, `slint-build` | `jethac/slint` rev `688a805f07940e65d388b21a50f87da6a7700c2b`, the same line and features as in `tools-frontend-slint/Cargo.toml` |
 
-This pin has `ProseEditor.replace-selection` / `replace-range` (one undo step each), which the TM, MT, glossary and QA-fix slices need, and the `Announcement` pattern the grid now uses for screen readers.
+Run the real-input checks with the harness from the same jethaForge commit.
+
+### The foreground watch in the self-test
+
+On a shared Windows desktop another program can take the foreground in the
+middle of a self-test run. Every Control chord the self-test sends is
+recorded: whether this process owned the foreground (`GetForegroundWindow`),
+how many foreground changes a 25 ms poll saw since the previous Control
+chord, and, when the editor or the grid saw the key, whether Control was set
+on it as they saw it. A key seen with Control not set prints
+`housecat-slint: ctrl-loss: ...` on stderr at once, and every failed step's
+line ends with the foreground state and the last Control chord. Off Windows
+the foreground is reported as unknown. `checks/selftest.sh` holds the UI
+harness lock for the length of a run, so another lane's real-input check
+cannot start and take the foreground meanwhile.
 
 ### Why `housecat-slint` is its own cargo workspace
 
