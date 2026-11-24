@@ -603,43 +603,34 @@ needs `sudo apt-get install -y xvfb` (with Jetha). The `cross-app` job has
 never executed: every run that carried it was superseded in the queue. The
 run for `2dc0b7e` was queued when work stopped.
 
-### Branch `slint/tags` (journey H-09), work in progress, pushed, no PR
+### Branch `slint/tags` (journey H-09)
 
-Done on the branch:
+Resumed the same day. What is on the branch:
 
-- `housecat-slint` re-pinned to jethaForge `7c98cd5` and Slint `3818b09`
-  (atomic marks); the root `.slint` exports `EditorMark` and `MarkStyle`.
-- Core: `core::qa_engine::{protected_spans, missing_protected}` find tags
-  and placeholders with the QA rules' own patterns, so the editor protects
-  what QA checks. Two unit tests, passing
-  (`cargo test -p housecat-core --lib protected`).
-- Slint: tags and placeholders are atomic marks in the target editor and
-  marked in the source pane and grid; a "Tags N of M" counter beside the
-  Target title; F9 inserts the next missing tag at the caret; Ctrl+Insert
-  copies the source into the target. (Ctrl+Alt+Down was tried first and is
-  not dispatched as a shortcut, at least not from injected keys; it may be
-  read as AltGr.)
-- Self-test journey H-09, 8 steps (counter, F9 three times, the caret
-  stepping over a tag, Backspace taking a tag whole and Ctrl+Z restoring it,
-  QA clean on the confirmed line, QA flagging a line that lost `{count}`, F9
-  fixing it, exported JSON with the markup whole).
+- `housecat-slint` re-pinned to jethaForge `7c98cd5` and Slint `3818b09`.
+- Core: `core::qa_engine::{protected_spans, missing_protected}`, with two
+  unit tests.
+- Slint: atomic tag marks in the target editor, marks in the source pane and
+  grid, the "Tags N of M" counter, F9 (insert the next missing tag),
+  Ctrl+Insert (copy source). See `docs/slint-port.md`.
+- Self-test journey H-09, 8 steps.
 
-Evidence so far, Windows: the self-test passed 4 of 4 journeys (26 steps) in
-two consecutive runs. One earlier run failed at H-08 step 8 ("the grid row
-was not reloaded") while two sub-agents were compiling; the step was then
-changed to wait for the reload. **That last change is committed but was
-neither built nor run**: the build was stopped for the pause.
+Evidence, Windows, debug build: the full self-test passed 4 of 4 journeys
+(26 steps) in 8 of 9 runs after the resume, and journey H-08 alone passed in
+33 of 34 further runs.
 
-Next steps, in order: build and rerun the self-test at least three times;
-run `cargo test --manifest-path crates/housecat-slint/Cargo.toml`; find out
-why Ctrl+S did not reload the row at once in the failed run (a dropped
-shortcut would be a defect, not a timing matter); add a read-only registry
-action for an agent to check a segment's tags (`segment_tag_check`), after
-the registry migration's first PR has split `actions.rs`; rerun the IME and
-NVDA harness checks on the new pin when no sub-agent is compiling; update
-`docs/slint-port.md`; open the PR. When jethaForge's `controls/field-names`
-branch lands (Modal Escape, palette Enter), re-pin and remove the two
-workarounds in the action form and the self-test.
+**An intermittent failure that is not explained.** Twice in about 45 runs,
+H-08 step 7 failed: the text typed into the editor arrived, but the Ctrl+S
+that follows did not save (the line stayed "Unsaved"). An earlier failure at
+step 8, before the pause, was the same thing seen one step later. Step 7 now
+checks for it directly and its message reports the shell's modal depth,
+whether the palette is open and whether the editor has the focus; it has not
+recurred since that was added, so the cause is still unknown. Both failures
+happened while other lanes were building or running real-input checks on
+this machine. The suspicion is that the window lost the foreground mid-run,
+but that is not shown. If the shell can drop a shortcut with the window in
+front, a translator's Ctrl+S or Ctrl+Enter could be ignored, so this stays
+open until it is caught with the diagnostics.
 
 ### Sub-agents
 

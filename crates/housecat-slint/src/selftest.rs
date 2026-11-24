@@ -301,7 +301,25 @@ fn stale_edit_is_refused(app: &App, _dir: &Path) -> Result<String, String> {
     check(app.window.get_current_row() == 1, "the window is not on line 2")?;
     app.window.invoke_focus_target();
     type_text(app, "Overwritten");
+    // If the keys did not arrive there is nothing to refuse, and the next
+    // step would pass for the wrong reason.
+    check(
+        app.window.get_target_text() == "Overwritten",
+        format!("the typing did not reach the editor: {:?}", app.window.get_target_text()),
+    )?;
+    check(status_bar(app).iter().any(|item| item == "Unsaved"), "the typed text is not pending")?;
     chord(app, Key::Control, "s");
+    // Ctrl+S saves at once; the refusal is immediate, not left to autosave.
+    check(
+        !status_bar(app).iter().any(|item| item == "Unsaved"),
+        format!(
+            "Ctrl+S did not attempt the save (still marked Unsaved); modal depth {}, palette open {}, target focused {}, editor {:?}",
+            app.window.global::<crate::ShellRuntime>().get_modal_depth(),
+            app.window.global::<crate::ShellCommands>().get_palette_open(),
+            app.window.get_target_focused(),
+            app.window.get_target_text(),
+        ),
+    )?;
     Ok("typed over a line another writer had changed, then Ctrl+S".into())
 }
 
