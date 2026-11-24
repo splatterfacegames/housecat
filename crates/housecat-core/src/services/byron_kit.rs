@@ -112,6 +112,8 @@ pub enum ByronKitError {
     },
     #[error("stored kit data is invalid: {0}")]
     Stored(String),
+    #[error("recording a scene's source failed: {0}")]
+    Source(String),
     #[error("translator returns could not be written: {0}")]
     Returns(String),
 }
@@ -417,7 +419,7 @@ pub fn import_kit(db: &Database, project_id: Uuid, kit_path: &Path) -> Result<Ki
         }
         let source_file = kit_root.join(&scene.rel_path);
         let bytes = std::fs::read(&source_file).map_err(io_err("reading", &source_file))?;
-        std::fs::write(&destination, bytes).map_err(io_err("writing", &destination))?;
+        std::fs::write(&destination, &bytes).map_err(io_err("writing", &destination))?;
 
         let filename = Path::new(&scene.rel_path)
             .file_name()
@@ -445,7 +447,12 @@ pub fn import_kit(db: &Database, project_id: Uuid, kit_path: &Path) -> Result<Ki
             },
             metadata,
         };
-        project_repo.add_file(&file)?;
+        // The scene's bytes are recorded with its file row, as every import
+        // records its source, so the project can be backed up.
+        let store = crate::db::archive_store::AssetStore::for_database(db);
+        crate::services::assets::AssetProducers::new(db, &store)
+            .add_file_with_source(&file, &bytes)
+            .map_err(|error| ByronKitError::Source(error.to_string()))?;
 
         let segments: Vec<Segment> = scene
             .chunks

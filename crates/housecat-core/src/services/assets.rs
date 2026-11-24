@@ -130,35 +130,23 @@ impl<'a> AssetProducers<'a> {
             if ctx.has_chain {
                 return Err(validation("the owner already has a chain; adopt may only open one"));
             }
-            if ctx.current.is_some() {
-                return Err(validation("the owner already has a current generation"));
-            }
-            let version = match bytes {
-                Some(bytes) => Some(ctx.commit_generation(tx, self.store, staged, bytes)?),
-                None => None,
-            };
-            let events = AssetOwnerEventRepository::new(tx);
-            let after = events.capture_owner_row(owner.table, owner.id)?;
-            let owner_event = events.append(
-                &ctx.lease,
-                NewOwnerEvent {
-                    project_id: ctx.project_id,
-                    owner_table: owner.table,
-                    owner_row_id: owner.id,
-                    action: EventAction::Adopt,
-                    before: None,
-                    after: Some(after.clone()),
-                    before_asset: None,
-                    after_asset: version.as_ref().map(AssetVersionRow::key),
-                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
-                    membership_before: None,
-                    retained_draft_keys: vec![],
-                    evidence_origin: EvidenceOrigin::Service,
-                    evidence: vec![],
-                },
-            )?;
-            let linked_events = ctx.fan_out(tx, self.store, EventAction::Adopt, Some(after), version.as_ref().map(AssetVersionRow::key))?;
-            Ok(ProducerReceipt { owner_event, linked_events, version })
+            adopt_with(&ctx, tx, self.store, staged, bytes)
+        })
+    }
+
+    /// Insert a new project file row and adopt the bytes it was read from
+    /// as its first source generation, in one transaction: the row never
+    /// exists without the chain a complete backup needs.
+    pub fn add_file_with_source(
+        &self,
+        file: &crate::models::ProjectFile,
+        bytes: &[u8],
+    ) -> ArchiveStoreResult<ProducerReceipt> {
+        self.transact(|tx, staged| {
+            crate::db::ProjectRepository::insert_file(tx, file)?;
+            let owner = OwnerRef { table: OwnerTable::ProjectFiles, id: file.id };
+            let ctx = OwnerContext::open(tx, self.store, owner)?;
+            adopt_with(&ctx, tx, self.store, staged, Some(bytes))
         })
     }
 
@@ -187,49 +175,7 @@ impl<'a> AssetProducers<'a> {
         self.transact(|tx, staged| {
             let ctx = OwnerContext::open(tx, self.store, owner)?;
             ctx.require_chain()?;
-            match (action, &ctx.current) {
-                (EventAction::Attach, Some(_)) => {
-                    return Err(validation("attach requires an owner without a current generation"))
-                }
-                (EventAction::Replace | EventAction::RemoveAsset, None) => {
-                    return Err(validation(format!(
-                        "{} requires a current generation",
-                        action.as_str()
-                    )))
-                }
-                _ => {}
-            }
-            let versions = AssetVersionRepository::new(tx);
-            if let Some(current) = &ctx.current {
-                versions.retire(&ctx.lease, &current.key())?;
-            }
-            let version = match bytes {
-                Some(bytes) => Some(ctx.commit_generation(tx, self.store, staged, bytes)?),
-                None => None,
-            };
-            let events = AssetOwnerEventRepository::new(tx);
-            let after = events.capture_owner_row(owner.table, owner.id)?;
-            let after_asset = version.as_ref().map(AssetVersionRow::key);
-            let owner_event = events.append(
-                &ctx.lease,
-                NewOwnerEvent {
-                    project_id: ctx.project_id,
-                    owner_table: owner.table,
-                    owner_row_id: owner.id,
-                    action,
-                    before: Some(ctx.before.clone()),
-                    after: Some(after.clone()),
-                    before_asset: ctx.before_asset(),
-                    after_asset: after_asset.clone(),
-                    witness: ProjectWitness::Direct { project_id: ctx.project_id },
-                    membership_before: None,
-                    retained_draft_keys: vec![],
-                    evidence_origin: EvidenceOrigin::Service,
-                    evidence: vec![],
-                },
-            )?;
-            let linked_events = ctx.fan_out(tx, self.store, action, Some(after), after_asset)?;
-            Ok(ProducerReceipt { owner_event, linked_events, version })
+            switch_with(&ctx, tx, self.store, staged, action, bytes)
         })
     }
 
@@ -460,6 +406,258 @@ target={target}"
     drop(contexts);
     drop(lease);
     tx.commit()?;
+    Ok(report)
+}
+
+/// The body of `adopt` once the owner is open and known to have no chain
+/// and no current generation.
+fn adopt_with(
+    ctx: &OwnerContext<'_>,
+    tx: &Connection,
+    store: &AssetStore,
+    staged: &mut StagedPaths,
+    bytes: Option<&[u8]>,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    let owner = ctx.owner;
+    if ctx.current.is_some() {
+        return Err(validation("the owner already has a current generation"));
+    }
+    let version = match bytes {
+        Some(bytes) => Some(ctx.commit_generation(tx, store, staged, bytes)?),
+        None => None,
+    };
+    let events = AssetOwnerEventRepository::new(tx);
+    let after = events.capture_owner_row(owner.table, owner.id)?;
+    let owner_event = events.append(
+        &ctx.lease,
+        NewOwnerEvent {
+            project_id: ctx.project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action: EventAction::Adopt,
+            before: None,
+            after: Some(after.clone()),
+            before_asset: None,
+            after_asset: version.as_ref().map(AssetVersionRow::key),
+            witness: ProjectWitness::Direct { project_id: ctx.project_id },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    let linked_events = ctx.fan_out(tx, store, EventAction::Adopt, Some(after), version.as_ref().map(AssetVersionRow::key))?;
+    Ok(ProducerReceipt { owner_event, linked_events, version })
+}
+
+/// The body of `attach`, `replace` and `remove_asset` once the owner is
+/// open and known to have a chain.
+fn switch_with(
+    ctx: &OwnerContext<'_>,
+    tx: &Connection,
+    store: &AssetStore,
+    staged: &mut StagedPaths,
+    action: EventAction,
+    bytes: Option<&[u8]>,
+) -> ArchiveStoreResult<ProducerReceipt> {
+    let owner = ctx.owner;
+    match (action, &ctx.current) {
+        (EventAction::Attach, Some(_)) => {
+            return Err(validation("attach requires an owner without a current generation"))
+        }
+        (EventAction::Replace | EventAction::RemoveAsset, None) => {
+            return Err(validation(format!(
+                "{} requires a current generation",
+                action.as_str()
+            )))
+        }
+        _ => {}
+    }
+    let versions = AssetVersionRepository::new(tx);
+    if let Some(current) = &ctx.current {
+        versions.retire(&ctx.lease, &current.key())?;
+    }
+    let version = match bytes {
+        Some(bytes) => Some(ctx.commit_generation(tx, store, staged, bytes)?),
+        None => None,
+    };
+    let events = AssetOwnerEventRepository::new(tx);
+    let after = events.capture_owner_row(owner.table, owner.id)?;
+    let after_asset = version.as_ref().map(AssetVersionRow::key);
+    let owner_event = events.append(
+        &ctx.lease,
+        NewOwnerEvent {
+            project_id: ctx.project_id,
+            owner_table: owner.table,
+            owner_row_id: owner.id,
+            action,
+            before: Some(ctx.before.clone()),
+            after: Some(after.clone()),
+            before_asset: ctx.before_asset(),
+            after_asset: after_asset.clone(),
+            witness: ProjectWitness::Direct { project_id: ctx.project_id },
+            membership_before: None,
+            retained_draft_keys: vec![],
+            evidence_origin: EvidenceOrigin::Service,
+            evidence: vec![],
+        },
+    )?;
+    let linked_events = ctx.fan_out(tx, store, action, Some(after), after_asset)?;
+    Ok(ProducerReceipt { owner_event, linked_events, version })
+}
+
+/// What [`record_file_source_in_tx`] found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRecorded {
+    /// The file had no chain: these bytes are its adopted first generation.
+    Adopted,
+    /// The current generation already holds exactly these bytes.
+    Unchanged,
+    /// The bytes differ from the current generation, which is retained as
+    /// historical; these are the new current one.
+    Replaced,
+    /// The file had a chain and no current generation.
+    Attached,
+}
+
+/// Record the bytes a project file is being read from as its source
+/// generation, inside the caller's transaction.
+///
+/// This is how every path that creates or re-reads a project file keeps the
+/// catalog true: a complete backup needs each live file to have a current
+/// source generation anchored by its chain. A new or never-recorded file is
+/// adopted with these bytes (`adopt` records the bytes as they are now and
+/// invents no predecessor); a file whose source changed gets a new
+/// generation through `replace`, never a second adopt; unchanged bytes write
+/// nothing. Bytes staged here are the caller's to discard if its transaction
+/// does not commit.
+pub fn record_file_source_in_tx(
+    tx: &Connection,
+    store: &AssetStore,
+    staged: &mut StagedPaths,
+    file_id: Uuid,
+    bytes: &[u8],
+) -> ArchiveStoreResult<SourceRecorded> {
+    if tx.is_autocommit() {
+        return Err(validation("a file source is recorded inside the caller's transaction"));
+    }
+    let owner = OwnerRef { table: OwnerTable::ProjectFiles, id: file_id };
+    let ctx = OwnerContext::open(tx, store, owner)?;
+    if !ctx.has_chain {
+        adopt_with(&ctx, tx, store, staged, Some(bytes))?;
+        return Ok(SourceRecorded::Adopted);
+    }
+    match &ctx.current {
+        Some(current) if current.sha256 == sha256_hex(bytes) && current.bytes == bytes.len() as i64 => {
+            Ok(SourceRecorded::Unchanged)
+        }
+        Some(_) => {
+            switch_with(&ctx, tx, store, staged, EventAction::Replace, Some(bytes))?;
+            Ok(SourceRecorded::Replaced)
+        }
+        None => {
+            switch_with(&ctx, tx, store, staged, EventAction::Attach, Some(bytes))?;
+            Ok(SourceRecorded::Attached)
+        }
+    }
+}
+
+/// A project file whose source could not be adopted by
+/// [`adopt_unrecorded_file_sources`], and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnrecordedSource {
+    pub file_id: Uuid,
+    pub filename: String,
+    /// Where the project says the file is.
+    pub path: std::path::PathBuf,
+    pub reason: String,
+}
+
+/// What [`adopt_unrecorded_file_sources`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceBackfill {
+    pub adopted: Vec<Uuid>,
+    pub unrecorded: Vec<UnrecordedSource>,
+}
+
+/// Adopt the source of every file of `project_id` that has no chain yet,
+/// from the project's own copy of the file on disk.
+///
+/// Files imported before imports recorded their source have no chain, and
+/// nothing recorded what their bytes were. The project's copy (project path
+/// plus `relative_path`) is the file reimport and export already read as the
+/// source, so it is adopted as it stands now: the adopt event says "these
+/// bytes, at this moment" and claims nothing about the day of the import.
+/// Idempotent: a file with a chain is never touched, so a second call, or a
+/// call racing an import, adopts nothing twice. Each file is its own
+/// transaction; one that cannot be read is reported, not fatal, and the
+/// caller decides what a file without a source means.
+pub fn adopt_unrecorded_file_sources(
+    db: &Database,
+    store: &AssetStore,
+    project_id: Uuid,
+) -> ArchiveStoreResult<SourceBackfill> {
+    let candidates: Vec<(String, String, String)>;
+    let root: Option<String>;
+    {
+        let conn = db.get().map_err(|error| validation(error.to_string()))?;
+        root = conn
+            .query_row("SELECT path FROM projects WHERE id = ?", [project_id.to_string()], |row| row.get(0))
+            .optional()?;
+        let mut statement = conn.prepare(
+            "SELECT f.id, f.filename, f.relative_path FROM project_files f
+             WHERE f.project_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM asset_owner_events e
+                               WHERE e.owner_table = 'project_files' AND e.owner_row_id = f.id)
+               AND NOT EXISTS (SELECT 1 FROM asset_versions v
+                               WHERE v.owner_table = 'project_files' AND v.owner_row_id = f.id)
+             ORDER BY f.id",
+        )?;
+        candidates = statement
+            .query_map([project_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+    }
+    let mut report = SourceBackfill::default();
+    let Some(root) = root else {
+        return Ok(report);
+    };
+    let producers = AssetProducers::new(db, store);
+    for (id, filename, relative_path) in candidates {
+        let path = std::path::Path::new(&root).join(&relative_path);
+        let unrecorded = |file_id: Uuid, reason: String| UnrecordedSource {
+            file_id,
+            filename: filename.clone(),
+            path: path.clone(),
+            reason,
+        };
+        let Ok(file_id) = Uuid::parse_str(&id) else {
+            report.unrecorded.push(unrecorded(Uuid::nil(), format!("its id {id:?} is not a UUID")));
+            continue;
+        };
+        // The filesystem is read before the transaction opens.
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                report.unrecorded.push(unrecorded(file_id, format!("the file cannot be read: {error}")));
+                continue;
+            }
+        };
+        let adopted = producers.transact(|tx, staged| {
+            let owner = OwnerRef { table: OwnerTable::ProjectFiles, id: file_id };
+            let ctx = OwnerContext::open(tx, store, owner)?;
+            if ctx.has_chain || ctx.current.is_some() {
+                return Ok(false);
+            }
+            adopt_with(&ctx, tx, store, staged, Some(&bytes))?;
+            Ok(true)
+        });
+        match adopted {
+            Ok(true) => report.adopted.push(file_id),
+            Ok(false) => {}
+            Err(error @ ArchiveStoreError::LeaseHeld { .. }) => return Err(error),
+            Err(error) => report.unrecorded.push(unrecorded(file_id, error.to_string())),
+        }
+    }
     Ok(report)
 }
 
@@ -791,14 +989,21 @@ impl<'a> OwnerContext<'a> {
             )));
         };
         let project_id = row.project_id()?;
-        let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
-        let current = AssetVersionRepository::new(tx).current(owner.table.as_str(), owner.id, owner.table.asset_kind())?;
+        // The owner's own chain is reconciled before this context takes the
+        // project's lease. `reconcile_chain` takes and releases that same
+        // lease itself when the live row has moved on from the chain's last
+        // event, and the lease is an exclusive file lock: taken here first,
+        // the reconciliation was refused as `LeaseHeld` by its own caller.
+        // Both run inside the caller's one IMMEDIATE transaction, so nothing
+        // can change between them.
         let has_chain = events.latest(project_id, owner.table, owner.id)?.is_some();
         let before = if has_chain {
             reconcile_chain(tx, store, project_id, owner, ProjectWitness::Direct { project_id }, None)?
         } else {
             captured
         };
+        let lease = AssetCatalogLease::acquire(tx, store, project_id)?;
+        let current = AssetVersionRepository::new(tx).current(owner.table.as_str(), owner.id, owner.table.asset_kind())?;
         let mut linked = Vec::new();
         if owner.table == OwnerTable::CharacterCards {
             for project in events.linked_projects(owner.id)? {

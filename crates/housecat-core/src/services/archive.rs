@@ -68,6 +68,10 @@ mod archive_drafts_tests;
 #[path = "archive_kits_tests.rs"]
 mod archive_kits_tests;
 
+#[cfg(test)]
+#[path = "archive_sources_tests.rs"]
+mod archive_sources_tests;
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -1468,10 +1472,15 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
         };
         let owner_uuid = parse_canonical_uuid(owner_id).ok_or_else(|| invalid(format!("{table} id {owner_id:?} is not canonical")))?;
         let Some(current) = versions.current(table, owner_uuid, kind)? else {
-            return Err(ArchiveError::AssetSnapshotUnavailable(format!(
-                "{table} {owner_id} has no adopted current {} generation; adopt it before a complete backup",
-                kind.as_str()
-            )));
+            return Err(ArchiveError::AssetSnapshotUnavailable(match owner_kind {
+                OwnerKind::File => format!(
+                    "project file {owner_id} has no recorded source; import the file into the project again, then run the backup again"
+                ),
+                OwnerKind::Card => format!(
+                    "{table} {owner_id} has no adopted current {} generation; adopt it before a complete backup",
+                    kind.as_str()
+                ),
+            }));
         };
         let proved = latest_after.get(&(table.to_string(), owner_id.clone())).cloned().flatten();
         if proved.as_ref() != Some(&current.key()) {
@@ -1952,6 +1961,27 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
         return Err(invalid("archive destination already exists"));
     }
     let _admission = shared_admission(db, store)?;
+    // Files imported before imports recorded their source have no chain.
+    // They are adopted here, from the project's own copy on disk, before the
+    // read snapshot opens: adoption is a producer write with its own
+    // transaction and lease, and it is idempotent, so it is the one thing a
+    // backup may write. It runs here and not when the database is opened
+    // because only a backup needs it, and because it reads every file of
+    // the project, which an open must not depend on. A file whose bytes
+    // cannot be read is named, with what to do about it.
+    let backfill = crate::services::assets::adopt_unrecorded_file_sources(db, store, project_id).map_err(|error| match error {
+        ArchiveStoreError::LeaseHeld { .. } => ArchiveError::Lease(format!("asset catalog lease for {project_id} is held by a producer; settle it and retry")),
+        other => ArchiveError::Store(other),
+    })?;
+    if let Some(missing) = backfill.unrecorded.first() {
+        return Err(ArchiveError::AssetSnapshotUnavailable(format!(
+            "the source of project file {:?} ({}) was never recorded and cannot be recorded now from {} ({}). Put the file back there, or import it into the project again, then run the backup again",
+            missing.filename,
+            missing.file_id,
+            missing.path.display(),
+            missing.reason
+        )));
+    }
     let mut conn = db.get()?;
     // A deferred BEGIN takes its read snapshot at the first read, so the
     // catalog lease (acquired next, inside the transaction as the
@@ -2972,10 +3002,31 @@ pub fn is_successor_archive(archive: &Path) -> ArchiveResult<bool> {
     Ok(declared.format >= ARCHIVE_FORMAT)
 }
 
+/// Where a restored project's files go when the caller names the database's
+/// own directory as the destination.
+///
+/// That directory can never be a project root: it holds the database, the
+/// asset store and the restore staging, and a restore requires a root that
+/// does not exist yet. Every adapter (desktop, CLI, MCP) passes it, meaning
+/// "beside the database", and before this rule each of them was refused with
+/// "restore destination must not exist". The project gets its own directory
+/// there, named by its id so two restored projects never share one.
+fn restore_root_for(db: &Database, destination_root: &Path, project_id: Uuid) -> PathBuf {
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    match db.path().parent() {
+        Some(data_dir) if same(data_dir, destination_root) => data_dir.join("projects").join(project_id.to_string()),
+        _ => destination_root.to_path_buf(),
+    }
+}
+
 pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, destination_root: &Path) -> ArchiveResult<RestoreReceipt> {
     let read = read_archive(archive, &ARCHIVE_LIMITS)?;
     validate_archive_semantics(&read)?;
     let p = read.manifest.project_id;
+    let destination_root = &restore_root_for(db, destination_root, p);
     if destination_root.exists() {
         return Err(invalid("restore destination must not exist"));
     }

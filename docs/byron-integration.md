@@ -142,10 +142,9 @@ unlinked it. (A deleted glossary that the project's settings still name
 stops the backup with `archive_dependency_unavailable`, as it did before
 kits were carried.)
 
-A project is archived only when each of its files has an adopted source
-generation, kit scenes included. `import-kit` does not adopt them, and no
-importer in the product does yet; until one does, the backup of a project
-with files stops with `asset_snapshot_unavailable`.
+`import-kit` records each scene's bytes in the asset store with its file
+row, as every file import does, and that record is what the archive carries
+as the file's source.
 
 ## Windows line endings
 

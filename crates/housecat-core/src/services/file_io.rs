@@ -29,6 +29,7 @@ use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
 use crate::db::archive_store::AssetStore;
+use crate::services::assets::AssetProducers;
 use crate::models::{ActorId, OperationId};
 use crate::parser::{detect_format, parsed_segment_to_model, ParsedFile, ParserError};
 use crate::services::docx_delivery::{self, DocxDeliveryError, DocxImportReceipt};
@@ -63,6 +64,14 @@ pub enum FileIoError {
     CopyIntoProject(#[source] std::io::Error),
     #[error("File not found")]
     FileNotFound,
+    /// The file was parsed but its bytes could not be read back to be kept
+    /// as the project's record of the source. Nothing was imported.
+    #[error("Failed to read the imported file to record its source: {0}")]
+    ReadSource(#[source] std::io::Error),
+    /// The asset store refused the record of the file's source. Nothing was
+    /// imported.
+    #[error("Failed to record the imported file's source: {0}")]
+    RecordSource(#[from] crate::db::archive_store::ArchiveStoreError),
     /// An export that cannot proceed; the text is shown to the user as is.
     #[error("{0}")]
     Export(String),
@@ -300,7 +309,13 @@ pub fn import_file_as(
             actor,
         )?)));
     }
-    project_repo.add_file(&file)?;
+    // The file row and the bytes it was read from go in together: the asset
+    // store keeps the source as the file's first generation, which is what a
+    // project backup carries and a later reimport is compared against. The
+    // store is the one beside the database, the same for every front end.
+    let source_bytes = std::fs::read(project_path.join(&file.relative_path)).map_err(FileIoError::ReadSource)?;
+    let store = AssetStore::for_database(db);
+    AssetProducers::new(db, &store).add_file_with_source(&file, &source_bytes)?;
     let segment_repo = SegmentRepository::new(db);
 
     let segments: Vec<Segment> = parsed

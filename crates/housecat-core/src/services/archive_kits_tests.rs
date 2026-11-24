@@ -16,13 +16,11 @@ use uuid::Uuid;
 use super::archive_tests::{edit_table_rows, err_string, raw_members, tamper, workspace, Workspace};
 use super::*;
 use crate::db::archive_store::archive_store_tests::{dump, insert_project, listing};
-use crate::db::archive_store::OwnerTable;
 use crate::db::project_archive_v3::{
     peek_format, read_archive, ARCHIVE_LIMITS, KIT_TABLES, MANIFEST_MEMBER, TABLE_ORDER, TABLE_ORDER_KITS,
 };
 use crate::db::{GlossaryRepository, ProjectRepository, SegmentRepository};
 use crate::models::{LanguageCode, Project, SegmentStatus};
-use crate::services::assets::{AssetProducers, OwnerRef};
 use crate::services::byron_kit::{self, ByronKitError, NoteTarget};
 
 type Dump = Vec<BTreeMap<String, String>>;
@@ -98,22 +96,6 @@ fn create_project(ws: &Workspace, name: &str) -> Uuid {
     project.id
 }
 
-/// The archive publishes a project only when every file has an adopted
-/// current source generation. `import_kit` copies the scenes into the
-/// project and records the files; adopting them is the same separate step
-/// it is for every other imported file.
-fn adopt_project_files(ws: &Workspace, project: Uuid) {
-    let repo = ProjectRepository::new(&ws.db);
-    let root = repo.get_project(&project).unwrap().unwrap().path;
-    let producers = AssetProducers::new(&ws.db, &ws.store);
-    for file in repo.list_files(&project).unwrap() {
-        let bytes = std::fs::read(root.join(&file.relative_path)).unwrap();
-        producers
-            .adopt(OwnerRef { table: OwnerTable::ProjectFiles, id: file.id }, Some(&bytes))
-            .expect("the kit scene adopts its source generation");
-    }
-}
-
 fn kit_world() -> KitWorld {
     let ws = workspace();
     let kits = ws.dir.path().join("kits");
@@ -122,8 +104,8 @@ fn kit_world() -> KitWorld {
     let revised = kits.join("fixture-r2.byron");
     fixture::export_fixture_kit_pair(&kit, &revised).expect("byron exports its fixture kits");
     let project = create_project(&ws, "housecat-project");
+    // The import records each scene's source; nothing here adopts anything.
     let report = byron_kit::import_kit(&ws.db, project, &kit).expect("import");
-    adopt_project_files(&ws, project);
 
     let segments = byron_kit::list_kit_segments(&ws.db, report.kit_id).unwrap();
     let delivered = segments.iter().find(|s| s.scene_id == fixture::SCENE_1).unwrap().segment_id;
@@ -787,21 +769,4 @@ fn a_crashed_restore_of_a_kit_archive_recovers_or_rolls_back_the_kit_rows_with_t
         other => panic!("expected a conflict, got {other:?}"),
     }
     assert_eq!(frozen(&destination).tables, held.tables, "no partial cleanup");
-}
-
-// ---------------------------------------------------------------------------
-// What a kit project needs before it can be archived at all
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_kit_scene_without_an_adopted_source_generation_fails_the_backup_like_any_file() {
-    let ws = workspace();
-    let kit = ws.dir.path().join("fixture.byron");
-    fixture::export_fixture_kit_pair(&kit, &ws.dir.path().join("fixture-r2.byron")).unwrap();
-    let project = create_project(&ws, "housecat-project");
-    byron_kit::import_kit(&ws.db, project, &kit).unwrap();
-    let destination = ws.dir.path().join("unadopted.housecat");
-    let error = err_string(backup_project_v3(&ws.db, &ws.store, project, &destination));
-    assert!(error.starts_with("asset_snapshot_unavailable:"), "{error}");
-    assert!(!destination.exists());
 }
