@@ -23,11 +23,20 @@ env:
 # artifact upload failed an otherwise green one. So this workflow uses neither,
 # and every job has a time limit.
 #
-# In place of the Rust cache, each cargo job keeps its target directory on the
-# runner host between runs ($HOME/.cache/housecat-ci/<job>). There is one
-# runner and it takes one job at a time, so two jobs never share a directory
-# at once. If the disk fills, delete that folder on the runner; the next run
-# rebuilds it.
+# In place of the Rust cache, the jobs that run on every push keep a cargo
+# target directory on the runner host between runs, under
+# $HOME/.cache/housecat-ci: `backend` (shared by the backend and cross-app
+# jobs), `slint` and `cross-app-byron`. There is one runner and it takes one
+# job at a time, so two jobs never use a directory at once.
+#
+# The host is shared and its disks are nearly full: this cache once grew to
+# 28 GB and filled the root disk for every runner on it. So:
+#   - scripts/ci-cache-guard.sh runs first in each caching job and deletes the
+#     whole cache when it is over HOUSECAT_CI_CACHE_LIMIT_GB (15); the run
+#     then rebuilds from scratch;
+#   - the MSRV and target-gated compile jobs, which run only on master,
+#     nightly and on demand, build into the job's temporary folder and keep
+#     nothing.
 #
 # The MSRV and target-gated compile jobs do not run on pull requests: with one
 # runner they tripled the queue. They run on master, nightly and on demand.
@@ -58,6 +67,10 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the build cache under its size limit
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: bash scripts/ci-cache-guard.sh
       - name: Keep the cargo target directory on the runner between runs
         if: runner.environment == 'self-hosted'
         shell: bash
@@ -114,11 +127,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Keep the cargo target directory on the runner between runs
+      - name: Build into a throwaway target directory
         if: runner.environment == 'self-hosted'
         shell: bash
         run: |
-          dir="$HOME/.cache/housecat-ci/msrv"
+          # Nothing is kept between runs: this job is rare and the host's
+          # disk is shared. RUNNER_TEMP is emptied by the runner.
+          dir="$RUNNER_TEMP/cargo-target"
+          rm -rf "$dir"
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
@@ -167,11 +183,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Keep the cargo target directory on the runner between runs
+      - name: Build into a throwaway target directory
         if: runner.environment == 'self-hosted'
         shell: bash
         run: |
-          dir="$HOME/.cache/housecat-ci/platform-${{ matrix.name }}"
+          # Nothing is kept between runs: this job is rare and the host's
+          # disk is shared. RUNNER_TEMP is emptied by the runner.
+          dir="$RUNNER_TEMP/cargo-target"
+          rm -rf "$dir"
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: Authenticate private shared-stack dependency
@@ -217,6 +236,10 @@ jobs:
       BYRON_REV: e9f34fd61d4ff16f95ddaac7a14a5875a2419c44
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the build cache under its size limit
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: bash scripts/ci-cache-guard.sh
       - name: Keep the cargo target directories on the runner between runs
         if: runner.environment == 'self-hosted'
         shell: bash
@@ -267,6 +290,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Keep the build cache under its size limit
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: bash scripts/ci-cache-guard.sh
       - name: Keep the cargo target directory on the runner between runs
         if: runner.environment == 'self-hosted'
         shell: bash
