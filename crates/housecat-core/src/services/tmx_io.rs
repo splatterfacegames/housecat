@@ -190,7 +190,8 @@ pub fn import_tmx(
     path: &Path,
     progress: Option<&dyn Fn(ImportProgress)>,
 ) -> Result<usize, TmxIoError> {
-    Ok(import_tmx_with(db, tm_id, path, progress, TmxImportOptions::default())?.read)
+    let options = TmxImportOptions { commit: Commit::Write, skip_existing: true };
+    Ok(import_tmx_with(db, tm_id, path, progress, options)?.imported)
 }
 
 /// How [`import_tmx_with`] treats what it read.
@@ -200,8 +201,8 @@ pub struct TmxImportOptions {
     pub commit: Commit,
     /// Leave out a unit the memory already holds with the same languages,
     /// source, target, context and voice. This is what makes importing the
-    /// same file a second time add nothing. Off by default: [`import_tmx`]
-    /// appends every unit it reads, as it always has.
+    /// same file a second time add nothing. [`import_tmx`], which the
+    /// desktop app, the CLI and the registry action all reach, sets it.
     pub skip_existing: bool,
 }
 

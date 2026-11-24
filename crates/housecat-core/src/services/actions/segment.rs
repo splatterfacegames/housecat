@@ -126,7 +126,8 @@ pub(super) const ACTIONS: &[Action] = &[
                 required("expected_revision", ParamKind::Integer, REVISION),
                 required("operation_id", ParamKind::Uuid, OPERATION),
             ],
-        ),
+        )
+        .for_programs(),
         run: segment_update,
     },
     Action {
@@ -169,7 +170,8 @@ pub(super) const ACTIONS: &[Action] = &[
                 required("patch", ParamKind::Object, "The change, as a schema-2 patch").schema(patch_schema),
                 optional("draft_key", ParamKind::Object, "Optional draft key").schema(draft_key_schema),
             ],
-        ),
+        )
+        .for_programs(),
         run: segment_edit_v2,
     },
     Action {
@@ -192,7 +194,8 @@ pub(super) const ACTIONS: &[Action] = &[
                 required("operation_id", ParamKind::Uuid, OPERATION),
                 optional("tm_id", ParamKind::Uuid, "Optional project TM UUID to file the unit in"),
             ],
-        ),
+        )
+        .for_programs(),
         run: segment_confirm,
     },
 ];

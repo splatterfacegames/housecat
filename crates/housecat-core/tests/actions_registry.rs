@@ -321,18 +321,39 @@ fn kit_diff_reads_only_and_names_affected_segments() {
 
 #[test]
 fn the_palette_offers_what_the_open_project_and_file_can_supply() {
+    // With nothing open: only what needs nothing.
     let nothing: Vec<&str> = actions::palette(&[]).iter().map(|spec| spec.id).collect();
-    assert!(nothing.is_empty(), "{nothing:?}");
+    assert_eq!(nothing, ["project_list", "tm_list", "glossary_list", "qa_check"]);
 
     let with_project: Vec<&str> =
         actions::palette(&[Context::Project]).iter().map(|spec| spec.id).collect();
-    assert_eq!(with_project, ["kit_list", "kit_note_list"]);
+    assert_eq!(
+        with_project,
+        [
+            "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
+            "project_files", "segment_list", "tm_list", "glossary_list", "project_tm_links",
+            "project_glossary_links", "qa_check",
+        ]
+    );
 
     let with_file: Vec<&str> = actions::palette(&[Context::Project, Context::File])
         .iter()
         .map(|spec| spec.id)
         .collect();
-    assert_eq!(with_file, ["kit_list", "kit_note_list", "file_set_aside", "file_restore_removed"]);
+    assert_eq!(
+        with_file,
+        [
+            "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
+            "project_files", "file_reimport", "file_set_aside", "file_restore_removed",
+            "segment_list", "tm_list", "glossary_list", "project_tm_links",
+            "project_glossary_links", "qa_check",
+        ]
+    );
+    // An edit that carries an operation id and an expected revision is a
+    // program's call; no palette lists it, whatever is open.
+    for id in ["segment_update", "segment_edit_v2", "segment_confirm"] {
+        assert!(!actions::find(id).unwrap().spec.palette, "{id}");
+    }
 }
 
 /// Creating a memory or a glossary: a dry run writes nothing, a repeat creates
@@ -573,7 +594,6 @@ const MOVED: &[(&str, bool)] = &[
 struct Scene {
     w: World,
     file_id: String,
-    scene: std::path::PathBuf,
     segments: Vec<String>,
 }
 
@@ -590,7 +610,7 @@ fn scene() -> Scene {
         .iter()
         .map(|segment| segment["id"].as_str().unwrap().to_string())
         .collect();
-    Scene { file_id: imported["file_id"].as_str().unwrap().to_string(), scene, segments, w }
+    Scene { file_id: imported["file_id"].as_str().unwrap().to_string(), segments, w }
 }
 
 fn revision(w: &World, segment_id: &str) -> i64 {
@@ -626,7 +646,8 @@ fn every_moved_tool_is_registered_as_the_read_or_write_it_is() {
     for (id, writes) in MOVED {
         let action = actions::find(id).unwrap_or_else(|| panic!("{id} is not in the registry"));
         assert_eq!(action.spec.writes, *writes, "{id}");
-        assert!(!action.spec.palette, "{id}: its result is data, not a line for the palette");
+        let for_programs = ["segment_update", "segment_edit_v2", "segment_confirm"].contains(id);
+        assert_eq!(action.spec.palette, !for_programs, "{id}");
     }
 }
 

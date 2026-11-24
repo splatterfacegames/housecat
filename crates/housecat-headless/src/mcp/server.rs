@@ -2411,6 +2411,10 @@ mod tests {
             json!({
                 "tm_id": destination_tm.id,
                 "imported": REGULAR_COUNT + 1,
+                "skipped": 0,
+                "read": REGULAR_COUNT + 1,
+                "changed": true,
+                "dry_run": false,
             })
         );
 
@@ -3211,8 +3215,7 @@ mod tests {
 
     fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {
         json!({"id": segment_id, "target": "Updated translation", "status": "translated",
-            "operation_id": operation_id, "expected_revision": 0,
-            "actor_id": "untrusted-caller"}).as_object().unwrap().clone()
+            "operation_id": operation_id, "expected_revision": 0}).as_object().unwrap().clone()
     }
 
     async fn edit_result(mcp: &HousecatMcp, params: &JsonObject) -> (bool, Value) {
@@ -3229,6 +3232,14 @@ mod tests {
         let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
         let operation_id = Uuid::new_v4();
         let params = edit_params(segment_id, operation_id);
+        // A caller cannot name the actor: the tool has no such argument, and
+        // the call is refused before anything is written (it used to be
+        // ignored). The write is attributed to the adapter.
+        let mut forged = params.clone();
+        forged.insert("actor_id".into(), json!("untrusted-caller"));
+        let refused = refusal(&mcp, "segment_update", &forged).await;
+        assert!(refused["error"].as_str().unwrap().contains("`actor_id`"), "{refused}");
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 0);
         let (failed, first) = edit_result(&mcp, &params).await;
         assert!(!failed);
         assert_eq!(first["operation_id"], json!(operation_id));

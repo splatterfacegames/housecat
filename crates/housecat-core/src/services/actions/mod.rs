@@ -176,9 +176,10 @@ pub struct Spec {
     pub journey: Option<&'static str>,
     /// Whether it can change anything. A write accepts `dry_run`.
     pub writes: bool,
-    /// Whether the command palette offers it when the window can supply its
-    /// required arguments. Off for an action whose result is data for a
-    /// program to read rather than something to tell a person in one line.
+    /// Whether a command palette offers it. Off for an action that makes no
+    /// sense to a person at a keyboard: one that takes an `operation_id`, an
+    /// expected revision or a JSON patch is a program's call, and the editor
+    /// does the same thing itself.
     pub palette: bool,
     pub params: &'static [Param],
 }
@@ -606,7 +607,15 @@ fn require_project(db: &Db, id: Uuid) -> Result<crate::models::Project, Failure>
         .ok_or_else(|| no_such_project(id))
 }
 
-/// A read for programs: not offered in the palette.
+impl Spec {
+    /// Leave this action out of the palette (see [`Spec::palette`]).
+    const fn for_programs(mut self) -> Self {
+        self.palette = false;
+        self
+    }
+}
+
+/// A read.
 const fn read(
     id: &'static str,
     title: &'static str,
@@ -614,10 +623,10 @@ const fn read(
     journey: &'static str,
     params: &'static [Param],
 ) -> Spec {
-    Spec { id, title, about, journey: Some(journey), writes: false, palette: false, params }
+    Spec { id, title, about, journey: Some(journey), writes: false, palette: true, params }
 }
 
-/// A write for programs: not offered in the palette.
+/// A write.
 const fn write(
     id: &'static str,
     title: &'static str,
@@ -625,5 +634,5 @@ const fn write(
     journey: &'static str,
     params: &'static [Param],
 ) -> Spec {
-    Spec { id, title, about, journey: Some(journey), writes: true, palette: false, params }
+    Spec { id, title, about, journey: Some(journey), writes: true, palette: true, params }
 }

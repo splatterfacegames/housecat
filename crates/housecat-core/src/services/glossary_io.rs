@@ -95,7 +95,8 @@ pub fn import_tbx(
     glossary_id: Uuid,
     path: &Path,
 ) -> Result<usize, TbxIoError> {
-    Ok(import_tbx_with(db, glossary_id, path, TbxImportOptions::default())?.imported)
+    let options = TbxImportOptions { commit: Commit::Write, skip_existing: true };
+    Ok(import_tbx_with(db, glossary_id, path, options)?.imported)
 }
 
 /// How [`import_tbx_with`] treats what it read.
@@ -104,8 +105,9 @@ pub struct TbxImportOptions {
     /// Keep the import or roll it back (a preview).
     pub commit: Commit,
     /// Leave out an entry the glossary already holds with the same terms and
-    /// descriptive fields, so importing the same file again adds nothing. Off
-    /// by default: [`import_tbx`] appends every entry, as it always has.
+    /// descriptive fields, so importing the same file again adds nothing.
+    /// [`import_tbx`], which the desktop app, the CLI and the registry action
+    /// all reach, sets it.
     pub skip_existing: bool,
 }
 
