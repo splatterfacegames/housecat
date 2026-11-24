@@ -31,7 +31,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::db::{tm_repo, Database, DbError, TmRepository};
+use crate::db::{tm_repo, Commit, Database, DbError, TmRepository};
 use crate::models::{FileFormat, LanguageCode, TranslationUnit};
 use crate::parser::{detect_format, parse_file_by_format, ParserError};
 use crate::services::tmx_io::ImportProgress;
@@ -82,7 +82,32 @@ pub fn import_bilingual_to_tm(
     path: &Path,
     progress: Option<&dyn Fn(ImportProgress)>,
 ) -> Result<usize, BilingualImportError> {
-    import_bilingual_to_tm_with_failpoint(db, tm_id, path, progress, None)
+    Ok(import_bilingual_to_tm_with(db, tm_id, path, progress, Commit::Write)?.imported)
+}
+
+/// What [`import_bilingual_to_tm_with`] did, or with a rollback would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct BilingualImportReport {
+    /// Rows in the document that carry a source and a translation.
+    pub read: usize,
+    /// Units added to the memory.
+    pub imported: usize,
+    /// Units left out because the memory already held them (same languages,
+    /// source, target and neighbours), which is what makes importing the same
+    /// document twice add nothing.
+    pub skipped: usize,
+}
+
+/// [`import_bilingual_to_tm`], kept or rolled back (a preview). One
+/// transaction either way.
+pub fn import_bilingual_to_tm_with(
+    db: &Database,
+    tm_id: Uuid,
+    path: &Path,
+    progress: Option<&dyn Fn(ImportProgress)>,
+    commit: Commit,
+) -> Result<BilingualImportReport, BilingualImportError> {
+    import_bilingual_to_tm_with_failpoint(db, tm_id, path, progress, None, commit)
 }
 
 /// Test seam: runs inside the transaction, after every unit is inserted and
@@ -95,7 +120,8 @@ pub(crate) fn import_bilingual_to_tm_with_failpoint(
     path: &Path,
     progress: Option<&dyn Fn(ImportProgress)>,
     before_commit: Option<FailPoint<'_>>,
-) -> Result<usize, BilingualImportError> {
+    commit: Commit,
+) -> Result<BilingualImportReport, BilingualImportError> {
     let repo = TmRepository::new(db);
     let tm = repo.get_tm(&tm_id)?.ok_or(BilingualImportError::TmNotFound)?;
 
@@ -184,11 +210,13 @@ pub(crate) fn import_bilingual_to_tm_with_failpoint(
     // chunked loop leaves behind.
     let mut conn = db.get()?;
     let tx = conn.transaction()?;
-    tm_repo::insert_tus(&tx, &units)?;
+    let stored = crate::services::tmx_io::stored_unit_keys(&tx, tm_id)?;
+    units.retain(|unit| !stored.contains(&crate::services::tmx_io::unit_key(unit)));
+    let imported = tm_repo::insert_tus(&tx, &units)?;
     if let Some(failpoint) = before_commit {
         failpoint()?;
     }
-    tx.commit()?;
+    commit.finish(tx)?;
 
     report(
         progress,
@@ -196,11 +224,11 @@ pub(crate) fn import_bilingual_to_tm_with_failpoint(
             processed: total,
             total,
             percentage: 100,
-            message: format!("Import complete: {total} units added"),
+            message: format!("Import complete: {imported} units added"),
         },
     );
 
-    Ok(total)
+    Ok(BilingualImportReport { read: total, imported, skipped: total - imported })
 }
 
 #[cfg(test)]
@@ -317,6 +345,7 @@ mod tests {
             &path,
             None,
             Some(&|| Err(BilingualImportError::NothingToImport)),
+            Commit::Write,
         );
         assert!(result.is_err(), "{result:?}");
 

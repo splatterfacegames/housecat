@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::{
-    from_context, object, optional, required, storage_failure, to_value, write, Action, Args,
+    from_context, object, optional, read, required, storage_failure, to_value, write, Action, Args,
     Context, Db, Failure, ParamKind, Spec, PROJECT,
 };
 use crate::db::{Commit, ProjectRepository, SegmentRepository};
@@ -12,6 +12,7 @@ use crate::models::FileFormat;
 use crate::services::docx_delivery::DocxDeliveryError;
 use crate::services::file_io::{self, FileIoError, ImportOutcome, OutsidePlacement};
 use crate::services::reconcile::{ReconcileError, ReconcileReceipt};
+use crate::services::segmentation::{self, SegmentationError};
 
 pub(super) const ACTIONS: &[Action] = &[
     Action {
@@ -103,6 +104,21 @@ pub(super) const ACTIONS: &[Action] = &[
             ],
         },
         run: file_restore_removed,
+    },
+    Action {
+        spec: read(
+            "segmentation_preview",
+            "Preview sentence segmentation",
+            "Show the sentence boundaries a project's segmentation rules would produce for a \
+             text, without changing anything. Use it to check an abbreviation exception before \
+             it rewrites a file. Returns the segments and their boundaries.",
+            "H-40",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                required("text", ParamKind::Text, "The text to segment"),
+            ],
+        ),
+        run: segmentation_preview,
     },
 ];
 
@@ -273,4 +289,24 @@ fn file_reimport(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     }
     result.insert("changed".into(), json!(changed));
     Ok(Value::Object(result))
+}
+
+fn segmentation_preview(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let preview = segmentation::preview_for_project(
+        db,
+        args.uuid("project_id"),
+        args.text("text").unwrap_or_default(),
+    )
+    .map_err(|error| {
+        let next = match &error {
+            SegmentationError::ProjectNotFound(_) => super::NEXT_PROJECT,
+            _ => {
+                "Check the project's segmentation rules (project_get shows them under \
+                 `settings.segmentation`); a rule that is not a valid pattern is named in the \
+                 error."
+            }
+        };
+        Failure::new(format!("{error}."), next)
+    })?;
+    to_value(&preview)
 }

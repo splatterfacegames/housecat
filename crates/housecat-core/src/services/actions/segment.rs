@@ -16,15 +16,17 @@ use super::{
 };
 use crate::db::{Commit, SegmentRepository};
 use crate::models::{
-    ApplyOutcome, DraftKey, EditSegmentRequest, EditSegmentRequestV2, FieldChange, OperationId,
-    RevisionToken, SegmentPatch, SegmentPatchV2, SegmentStatus,
+    ApplyOutcome, DraftKey, EditDocumentVariantRequest, EditSegmentRequest, EditSegmentRequestV2,
+    FieldChange, OperationId, RevisionToken, SegmentPatch, SegmentPatchV2, SegmentStatus,
+    VariantContent,
 };
+use crate::services::variant;
 use crate::services::confirm::{self, ConfirmError, ConfirmRequest};
 use crate::services::edit;
 use crate::services::find_replace::{self, ReplaceOptions, ReplaceReport};
 use crate::services::tm_write::{ConfirmTmPolicy, TmWriteError};
 
-const OPERATION: &str =
+pub(super) const OPERATION: &str =
     "Caller-generated UUID; reuse unchanged when retrying this exact call";
 const REVISION: &str = "The `revision` the segment had when it was read (segment_get, segment_list)";
 
@@ -198,9 +200,49 @@ pub(super) const ACTIONS: &[Action] = &[
         .for_programs(),
         run: segment_confirm,
     },
+    Action {
+        spec: read(
+            "segment_variants",
+            "List a segment's plural forms",
+            "List every editable variant of a segment. A PO plural entry has one variant per \
+             `msgstr[N]` (six of them in Arabic), each with a persistent `variant_id`, a typed \
+             selector and its own revision. Returns the unit (with its `file_id` and \
+             `source_epoch`), the file snapshot revision, and the variants in display order. \
+             `projects_segment_target` marks the one form that legacy single-string callers see \
+             as the segment's target.",
+            "H-40",
+            &[required("unit_id", ParamKind::Uuid, "Segment (unit) UUID")],
+        ),
+        run: segment_variants,
+    },
+    Action {
+        spec: write(
+            "segment_variant_edit",
+            "Edit one plural form",
+            "Edit exactly one variant (plural form) of a segment. Present the `variant_id`, the \
+             variant's own `expected_variant_revision` and the unit's `expected_source_epoch` \
+             from segment_variants. Two callers editing two different forms of the same unit \
+             both succeed: revisions are per variant and an edit never advances the source \
+             epoch. Returns `{operation_id, outcome}`; a refusal carries the outcome beside \
+             `error` and `next`, and its rejection is named (`not_found`, `unknown_variant`, \
+             `variant_not_in_unit`, `stale_variant_revision`, `stale_source_epoch`, \
+             `segment_locked`, `invalid_content`, `operation_id_reused`).",
+            "H-40",
+            &[
+                required("unit_id", ParamKind::Uuid, "Segment (unit) UUID"),
+                required("variant_id", ParamKind::Uuid, "The variant's persistent UUID"),
+                required("text", ParamKind::Text, "New text for this form"),
+                required("expected_variant_revision", ParamKind::Integer, "This variant's revision, from segment_variants"),
+                required("expected_source_epoch", ParamKind::Integer, "The unit's source epoch, from segment_variants"),
+                required("operation_id", ParamKind::Uuid, OPERATION),
+            ],
+        )
+        .for_programs(),
+        run: segment_variant_edit,
+    },
 ];
 
-const NEXT_SEGMENT: &str =
+pub(super) const NEXT_SEGMENT: &str =
     "List the project's segments with segment_list and pass one of those ids.";
 
 fn parse_status(args: &Args<'_>) -> Result<Option<SegmentStatus>, Failure> {
@@ -245,33 +287,53 @@ fn segment_get(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     }))
 }
 
-/// An edit's outcome as the tool's result: applied is the value, anything
-/// else is a refusal that still carries the outcome.
-fn edit_result<T: Serialize>(
+/// What an operation-id edit came to, for [`outcome_result`].
+pub(super) enum Came {
+    /// Applied; whether it changed anything.
+    Applied(bool),
+    Conflict,
+    Rejected { code: String, message: String },
+}
+
+impl Came {
+    pub(super) fn of<T>(outcome: &ApplyOutcome<T>, changed: impl Fn(&T) -> bool) -> Self {
+        match outcome {
+            ApplyOutcome::Applied { value, .. } => Self::Applied(changed(value)),
+            ApplyOutcome::Conflict { .. } => Self::Conflict,
+            ApplyOutcome::Rejected { code, message } => {
+                Self::Rejected { code: code.clone(), message: message.clone() }
+            }
+        }
+    }
+}
+
+/// An edit's outcome as the tool's result: applied is the value (`envelope`,
+/// with `changed`), anything else is a refusal that still carries the
+/// envelope beside `error` and `next`. `stale` is the refusal for a conflict:
+/// what moved, and how to read it again.
+pub(super) fn outcome_result(
     tool: &str,
-    segment_id: Uuid,
-    operation_id: OperationId,
-    outcome: &ApplyOutcome<T>,
-    changed: impl Fn(&T) -> bool,
+    envelope: Value,
+    came: Came,
+    stale: (&str, &str),
     dry_run: bool,
 ) -> Result<Value, Failure> {
-    let envelope = json!({ "operation_id": operation_id, "outcome": to_value(outcome)? });
     let again = if dry_run {
         format!("call `{tool}` again")
     } else {
         format!("call `{tool}` again with a new `operation_id` (this one now records the refusal)")
     };
-    let (error, next) = match outcome {
-        ApplyOutcome::Applied { value, .. } => {
+    let (error, next) = match came {
+        Came::Applied(changed) => {
             let mut result = super::object(envelope);
-            result.insert("changed".into(), json!(changed(value)));
+            result.insert("changed".into(), json!(changed));
             return Ok(Value::Object(result));
         }
-        ApplyOutcome::Conflict { .. } => (
-            format!("Segment {segment_id} has been changed since the revision this edit was based on; nothing was written."),
-            format!("Read it again with segment_get, pass its current `revision` as `expected_revision`, and {again}."),
+        Came::Conflict => (
+            format!("{} nothing was written.", stale.0),
+            format!("{}, and {again}.", stale.1),
         ),
-        ApplyOutcome::Rejected { code, message } => (
+        Came::Rejected { code, message } => (
             format!("The edit was rejected ({code}): {message}."),
             match code.as_str() {
                 "operation_id_reused" => format!(
@@ -290,7 +352,27 @@ fn edit_result<T: Serialize>(
     Err(failure)
 }
 
-fn edit_failure(error: edit::EditServiceError) -> Failure {
+fn edit_result<T: Serialize>(
+    tool: &str,
+    segment_id: Uuid,
+    operation_id: OperationId,
+    outcome: &ApplyOutcome<T>,
+    changed: impl Fn(&T) -> bool,
+    dry_run: bool,
+) -> Result<Value, Failure> {
+    outcome_result(
+        tool,
+        json!({ "operation_id": operation_id, "outcome": to_value(outcome)? }),
+        Came::of(outcome, changed),
+        (
+            &format!("Segment {segment_id} has been changed since the revision this edit was based on;"),
+            "Read it again with segment_get, pass its current `revision` as `expected_revision`",
+        ),
+        dry_run,
+    )
+}
+
+pub(super) fn edit_failure(error: edit::EditServiceError) -> Failure {
     Failure::new(format!("The edit could not be recorded: {error}."), NEXT_RETRY)
 }
 
@@ -445,4 +527,76 @@ fn segment_find(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         "skipped": to_value(&report.skipped)?,
         "changed": !report.applied.is_empty(),
     }))
+}
+
+const NEXT_VARIANTS: &str = "Read the unit's forms with segment_variants";
+
+fn variant_failure(error: variant::VariantServiceError) -> Failure {
+    Failure::new(format!("The variant service failed: {error}."), NEXT_RETRY)
+}
+
+fn unit_variants(db: &Db, unit_id: Uuid) -> Result<crate::models::DocumentUnitVariants, Failure> {
+    variant::read_unit_variants(db, unit_id).map_err(variant_failure)?.ok_or_else(|| {
+        Failure::new(
+            format!("Segment {unit_id} has no editable variants, or does not exist."),
+            format!("{NEXT_SEGMENT} Only a segment imported from a PO file has variants."),
+        )
+    })
+}
+
+fn segment_variants(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    to_value(&unit_variants(db, args.uuid("unit_id"))?)
+}
+
+fn segment_variant_edit(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let unit_id = args.uuid("unit_id");
+    let operation_id = OperationId(args.uuid("operation_id"));
+    // The unit read supplies the file the edit is scoped to, so a caller
+    // never has to restate a file id it did not choose.
+    let unit = unit_variants(db, unit_id)?;
+    let request = EditDocumentVariantRequest {
+        operation_id,
+        actor_id: args.actor_id(),
+        file_id: unit.unit.file_id,
+        unit_id,
+        variant_id: args.uuid("variant_id"),
+        content: VariantContent::text(args.text("text").unwrap_or_default()),
+        expected_variant_revision: RevisionToken(
+            args.integer("expected_variant_revision").unwrap_or_default(),
+        ),
+        expected_source_epoch: RevisionToken(args.integer("expected_source_epoch").unwrap_or_default()),
+        draft_key: None,
+    };
+    let outcome =
+        variant::edit_document_variant_with(db, &request, Commit::for_dry_run(args.dry_run))
+            .map_err(variant_failure)?;
+    let envelope = json!({ "operation_id": operation_id, "outcome": to_value(&outcome)? });
+    let came = Came::of(&outcome, |receipt| receipt.changed);
+    let again = if args.dry_run { "" } else { " with a new `operation_id`" };
+    // The variant service names its own stale cases as rejections; give each
+    // the read that fixes it.
+    let next = match &came {
+        Came::Rejected { code, .. } => match code.as_str() {
+            "stale_variant_revision" | "stale_source_epoch" => Some(format!(
+                "{NEXT_VARIANTS}, pass the variant's current `revision` as `expected_variant_revision` and the unit's `source_epoch` as `expected_source_epoch`, and call `segment_variant_edit` again{again}."
+            )),
+            "unknown_variant" | "variant_not_in_unit" => Some(format!(
+                "{NEXT_VARIANTS} and pass one of its `variant_id`s, then call `segment_variant_edit` again{again}."
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+    let stale = (
+        &*format!("A variant of segment {unit_id} has been changed since it was read;"),
+        "Read the unit's forms again with segment_variants and pass their current revisions",
+    );
+    outcome_result("segment_variant_edit", envelope, came, stale, args.dry_run).map_err(
+        |mut failure| {
+            if let Some(next) = next {
+                failure.next = next;
+            }
+            failure
+        },
+    )
 }

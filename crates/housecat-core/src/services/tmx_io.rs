@@ -218,9 +218,9 @@ pub struct TmxImportReport {
 }
 
 /// What makes two units the same unit for [`TmxImportOptions::skip_existing`].
-type UnitKey = (String, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>);
+pub(crate) type UnitKey = (String, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>);
 
-fn unit_key(unit: &TranslationUnit) -> UnitKey {
+pub(crate) fn unit_key(unit: &TranslationUnit) -> UnitKey {
     (
         unit.source_lang.as_str().to_string(),
         unit.target_lang.as_str().to_string(),
@@ -233,7 +233,7 @@ fn unit_key(unit: &TranslationUnit) -> UnitKey {
     )
 }
 
-fn stored_unit_keys(
+pub(crate) fn stored_unit_keys(
     conn: &rusqlite::Connection,
     tm_id: Uuid,
 ) -> Result<std::collections::HashSet<UnitKey>, rusqlite::Error> {
@@ -351,6 +351,18 @@ pub fn import_tmx_with(
 
 /// Export the translation memory `tm_id` to a TMX file at `path`.
 pub fn export_tmx(db: &Database, tm_id: Uuid, path: &Path) -> Result<(), TmxIoError> {
+    export_tmx_with(db, tm_id, path, Commit::Write).map(|_| ())
+}
+
+/// [`export_tmx`], written or previewed. Returns how many units the file
+/// holds. With [`Commit::RollBack`] every check runs and the units are read
+/// and converted, and nothing is written: no file, no staging file.
+pub fn export_tmx_with(
+    db: &Database,
+    tm_id: Uuid,
+    path: &Path,
+    commit: Commit,
+) -> Result<usize, TmxIoError> {
     let repo = TmRepository::new(db);
     let tm = repo.get_tm(&tm_id)?.ok_or(TmxIoError::TmNotFound)?;
 
@@ -395,11 +407,15 @@ pub fn export_tmx(db: &Database, tm_id: Uuid, path: &Path) -> Result<(), TmxIoEr
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let units = parsed_tm.units.len();
+    if commit.is_preview() {
+        return Ok(units);
+    }
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     TmxParser::new().write_to(staged.as_file_mut(), &parsed_tm)?;
     staged.as_file().sync_all()?;
     staged.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    Ok(units)
 }
 
 #[cfg(test)]

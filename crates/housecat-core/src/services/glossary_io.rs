@@ -162,6 +162,17 @@ pub fn import_tbx_with(
 /// atomically published — a serialization or write failure never truncates a
 /// termbase the client already has.
 pub fn export_tbx(db: &Database, glossary_id: Uuid, path: &Path) -> Result<(), TbxIoError> {
+    export_tbx_with(db, glossary_id, path, Commit::Write).map(|_| ())
+}
+
+/// [`export_tbx`], written or previewed. Returns how many entries the file
+/// holds. With [`Commit::RollBack`] every check runs and nothing is written.
+pub fn export_tbx_with(
+    db: &Database,
+    glossary_id: Uuid,
+    path: &Path,
+    commit: Commit,
+) -> Result<usize, TbxIoError> {
     let repo = GlossaryRepository::new(db);
     let glossary = repo
         .get_glossary(&glossary_id)?
@@ -192,11 +203,15 @@ pub fn export_tbx(db: &Database, glossary_id: Uuid, path: &Path) -> Result<(), T
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let entries = parsed.entries.len();
+    if commit.is_preview() {
+        return Ok(entries);
+    }
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     TbxParser::new().write_to(staged.as_file_mut(), &parsed)?;
     staged.as_file().sync_all()?;
     staged.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    Ok(entries)
 }
 
 #[cfg(test)]

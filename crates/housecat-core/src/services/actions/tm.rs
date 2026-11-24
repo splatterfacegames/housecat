@@ -10,6 +10,10 @@ use super::{
 use crate::db::{Commit, TmRepository};
 use crate::models::{TmType, TranslationMemory};
 use crate::services::tm_match::{self, ConcordanceQuery, TmMatchError, TmMatchQuery};
+use crate::services::bilingual_import::{self, BilingualImportError};
+use crate::services::pretranslate::{
+    self as pretranslate_service, PreTranslationSettings, PretranslateError,
+};
 use crate::services::tmx_io::{self, TmxImportOptions, TmxIoError};
 
 const TM: &str = "Translation memory UUID (from tm_list or tm_create)";
@@ -105,6 +109,65 @@ pub(super) const ACTIONS: &[Action] = &[
             ],
         ),
         run: tm_concordance,
+    },
+    Action {
+        spec: write(
+            "tm_import_bilingual",
+            "Import a bilingual document into a memory",
+            "Import a bilingual document (XLIFF, CSV, PO, XLSX, ...) into a translation memory. \
+             One transaction: a failure anywhere leaves the memory exactly as it was. Rows with \
+             no source or no translation are skipped, but still count as neighbours, so imported \
+             units carry context and can reach 101%/102% later. A unit the memory already holds \
+             is not added again, so importing the same document twice reports `changed: \
+             false`. Returns `tm_id`, `imported` (units added), `skipped` (already there) and \
+             `read` (translated rows in the document).",
+            "H-12",
+            &[
+                required("tm_id", ParamKind::Uuid, TM),
+                required("file_path", ParamKind::Path, "Path to the local bilingual document"),
+            ],
+        ),
+        run: tm_import_bilingual,
+    },
+    Action {
+        spec: write(
+            "tm_export_tmx",
+            "Export a memory as TMX",
+            "Export a translation memory to a local TMX file. Master memories cannot be \
+             exported. Returns `tm_id`, `exported` (the absolute path) and `units`. Exporting \
+             again with nothing new rewrites the same bytes and reports `changed: false`.",
+            "H-12",
+            &[
+                required("tm_id", ParamKind::Uuid, TM),
+                required("output_path", ParamKind::Path, "Path for the local TMX file"),
+            ],
+        ),
+        run: tm_export_tmx,
+    },
+    Action {
+        spec: write(
+            "pretranslate",
+            "Pre-translate from memory",
+            "Pre-translate project segments from translation memory matches: each segment \
+             whose target is absent (or every unlocked segment, with `only_untranslated: \
+             false`) takes the best match from `tm_ids`, or from the project's linked memories \
+             when `tm_ids` is left out. An exact match stored in another character's voice is \
+             never applied. Returns `total_segments`, `processed_segments`, `exact_matches`, \
+             `fuzzy_matches`, `skipped_segments` and `errors`. With `dry_run` the counts say \
+             what would be applied and nothing is written.",
+            "H-40",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                optional("tm_ids", ParamKind::UuidList, "TM UUIDs to use; leave out to use the project's linked memories"),
+                optional("threshold", ParamKind::Integer, "Fuzzy threshold, 0 to 100 (default 75)"),
+                optional("only_untranslated", ParamKind::Boolean, "Skip segments that already have a target (default true)"),
+                optional("apply_exact_matches", ParamKind::Boolean, "Apply 100%+ matches (default true)"),
+                optional("apply_fuzzy_matches", ParamKind::Boolean, "Apply fuzzy matches above the threshold (default true)"),
+                optional("lock", ParamKind::Boolean, "Lock segments after pre-translation"),
+                optional("status", ParamKind::Text, "Target status: draft, translated, reviewed (default draft)"),
+            ],
+        ),
+        run: pretranslate,
     },
 ];
 
@@ -227,4 +290,118 @@ fn tm_concordance(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         limit,
     };
     to_value(&tm_match::concordance_search(db, &query).map_err(match_failure)?)
+}
+
+fn tm_import_bilingual(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let tm_id = args.uuid("tm_id");
+    let report = bilingual_import::import_bilingual_to_tm_with(
+        db,
+        tm_id,
+        &args.path("file_path"),
+        None,
+        Commit::for_dry_run(args.dry_run),
+    )
+    .map_err(|error| {
+        let next = match &error {
+            BilingualImportError::TmNotFound => {
+                "List memories with tm_list, or create one with tm_create, and pass its id as `tm_id`."
+            }
+            BilingualImportError::Parser(_) => {
+                "Check that `file_path` is a bilingual document HouseCat reads (XLIFF, CSV, PO, XLSX, ...) that exists and is complete; nothing was imported."
+            }
+            BilingualImportError::NothingToImport => {
+                "The document has no row with both a source and a translation. Import a translated document; a source-only file goes into a project with file_import."
+            }
+            _ => NEXT_RETRY,
+        };
+        Failure::new(format!("{error}."), next)
+    })?;
+    Ok(json!({
+        "tm_id": tm_id,
+        "imported": report.imported,
+        "skipped": report.skipped,
+        "read": report.read,
+        "changed": report.imported > 0,
+    }))
+}
+
+fn tm_export_tmx(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let tm_id = args.uuid("tm_id");
+    let out = args.path("output_path");
+    let before = std::fs::read(&out).ok();
+    let units = tmx_io::export_tmx_with(db, tm_id, &out, Commit::for_dry_run(args.dry_run))
+        .map_err(|error| {
+            let next = match &error {
+                TmxIoError::TmNotFound => {
+                    "List memories with tm_list and pass one of those ids as `tm_id`."
+                }
+                TmxIoError::ExportForbidden => {
+                    "A master memory is the translator's own corpus and is never exported. Export a `project` memory instead (tm_list shows each memory's type)."
+                }
+                TmxIoError::Output(_) => {
+                    "Pass as `output_path` a file in a folder that exists and can be written to."
+                }
+                _ => NEXT_RETRY,
+            };
+            Failure::new(format!("{error}."), next)
+        })?;
+    if args.dry_run {
+        return Ok(json!({
+            "tm_id": tm_id,
+            "exported": out,
+            "units": units,
+            "would_export": true,
+            "exists": before.is_some(),
+        }));
+    }
+    let after = std::fs::read(&out).ok();
+    Ok(json!({ "tm_id": tm_id, "exported": out, "units": units, "changed": before != after }))
+}
+
+fn pretranslate(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    let defaults = PreTranslationSettings::default();
+    let status = args.text("status").unwrap_or(&defaults.target_status);
+    if !["draft", "translated", "reviewed"].contains(&status) {
+        return Err(Failure::new(
+            format!("`{status}` is not a status pre-translation sets."),
+            "Pass `status` as draft, translated or reviewed, or leave it out for draft.",
+        ));
+    }
+    let settings = PreTranslationSettings {
+        tm_threshold: args
+            .integer_in("threshold", 0, 100)?
+            .map_or(defaults.tm_threshold, |value| value as u8),
+        apply_exact_matches: args.boolean("apply_exact_matches").unwrap_or(defaults.apply_exact_matches),
+        apply_fuzzy_matches: args.boolean("apply_fuzzy_matches").unwrap_or(defaults.apply_fuzzy_matches),
+        // MT fallback is not wired into the service yet; keep it off so the
+        // reported counts stay honest.
+        apply_mt: false,
+        mt_provider: None,
+        only_untranslated: args.boolean("only_untranslated").unwrap_or(defaults.only_untranslated),
+        lock_after: args.boolean("lock").unwrap_or(defaults.lock_after),
+        target_status: status.to_string(),
+    };
+    let tm_ids = args.uuid_list("tm_ids").unwrap_or_default();
+    let result = pretranslate_service::pretranslate_project_with(
+        db,
+        project_id,
+        &tm_ids,
+        &settings,
+        Commit::for_dry_run(args.dry_run),
+    )
+    .map_err(|error| {
+        let next = match &error {
+            PretranslateError::ProjectNotFound => NEXT_PROJECT,
+            _ => "Check that every id in `tm_ids` is a memory tm_list shows, then try again.",
+        };
+        Failure::new(format!("{error}."), next)
+    })?;
+    let changed = result.processed_segments > 0;
+    let mut value = super::object(to_value(&result)?);
+    if args.dry_run {
+        value.insert("would_change".into(), json!(changed));
+    }
+    value.insert("changed".into(), json!(changed));
+    Ok(Value::Object(value))
 }
