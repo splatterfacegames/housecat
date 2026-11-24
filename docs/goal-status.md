@@ -855,8 +855,9 @@ Branch `agent/registry-migration-2`. Deleted branch tips, for the record:
 - **The low-priority wrapper reported exit code 0 for failing runs**
   (`Start-Process -PassThru` loses the exit code unless the process handle is
   taken first). Fixed; the codes below are cargo's own.
-- **Review of #53**, fixed in one commit with a test for each finding except
-  the TBX half of the first: imports that read before writing use an
+- **Review of #53**, fixed with a test for each finding (the TBX
+  IMMEDIATE-transaction test and the command-line output test were added
+  afterwards, in their own commit): imports that read before writing use an
   IMMEDIATE transaction (a test holds a writer open across the import);
   duplicate skipping probes by source hash; `project_create` finds the exact
   project among several in a folder and never compares a stored relative
@@ -880,9 +881,10 @@ Branch `agent/registry-migration-2`. Deleted branch tips, for the record:
   envelope every batch path already carries says how the transaction ends,
   so no rejection path had to change. A schema-1 dispatch has no dry run on
   resume.
-- **Not moved, and why.** `file_export_preserved`: its receipt's `changed`
-  means "differs from the original", which collides with the registry's
-  `changed`. `project_backup` and `project_restore`: waiting for
+- **Not moved, and why.** `file_export_preserved` stays hand-written and
+  exempt (lane decision): its receipt's `changed` means "differs from the
+  original", which collides with the registry's `changed`, and the receipt
+  is not renamed. `project_backup` and `project_restore`: waiting for
   `core/archive-byron-tables`.
 - **Names kept that are not `noun_verb`** (rename candidates, each with an
   alias): `pretranslate` (`project_pretranslate`), `segment_batch_v2`,

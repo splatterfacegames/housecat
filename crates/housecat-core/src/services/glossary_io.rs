@@ -252,6 +252,50 @@ mod tests {
         path
     }
 
+    /// The import reads what the glossary holds and then writes. Another
+    /// connection committing in between must make it wait, not fail: the
+    /// transaction is IMMEDIATE.
+    #[test]
+    fn an_import_waits_for_a_concurrent_writer_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Database::new(dir.path().join("glossary.db")).unwrap());
+        let glossary = new_glossary(&db);
+        let entry = |source: &str, target: &str| {
+            format!(
+                r#"    <termEntry><langSet xml:lang="en"><tig><term>{source}</term></tig></langSet><langSet xml:lang="ja"><tig><term>{target}</term></tig></langSet></termEntry>"#
+            )
+        };
+        let options = TbxImportOptions { commit: Commit::Write, skip_existing: true };
+        let seed = write_tbx(&dir, &entry("cat", "neko"));
+        assert_eq!(import_tbx_with(&db, glossary.id, &seed, options).unwrap().imported, 1);
+        let next = write_tbx(&dir, &format!("{}\n{}", entry("cat", "neko"), entry("dog", "inu")));
+
+        let (locked, wait) = std::sync::mpsc::channel();
+        let writer = {
+            let db = std::sync::Arc::clone(&db);
+            let glossary_id = glossary.id;
+            std::thread::spawn(move || {
+                let mut conn = db.get().unwrap();
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                tx.execute(
+                    "UPDATE glossaries SET description = 'touched' WHERE id = ?",
+                    [glossary_id.to_string()],
+                )
+                .unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                tx.commit().unwrap();
+            })
+        };
+        wait.recv().unwrap();
+        let report = import_tbx_with(&db, glossary.id, &next, options)
+            .expect("the import waits for the other writer");
+        writer.join().unwrap();
+        assert_eq!((report.read, report.imported, report.skipped), (2, 1, 1));
+    }
+
     #[test]
     fn import_populates_entries_and_the_glossary_count() {
         let db = Database::in_memory().unwrap();

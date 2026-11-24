@@ -98,3 +98,54 @@ fn do_runs_registry_actions_and_reports_refusals_with_a_next_step() {
         assert!(text.contains(id), "{id} missing from help:\n{text}");
     }
 }
+
+/// The older importer subcommands say what they did in the same terms as the
+/// registry: `imported` is what was added, `skipped` what the target already
+/// held, `total` what the file holds.
+#[test]
+fn the_import_subcommands_print_imported_skipped_and_total() {
+    let dir = TempDir::new();
+    let create = |action: &str| -> String {
+        let made = stdout_json(&headless(
+            &dir,
+            &["do", action, "--name", "cli", "--source-lang", "en", "--target-lang", "ja"],
+        ));
+        made["id"].as_str().unwrap().to_string()
+    };
+
+    let tm_id = create("tm_create");
+    let tmx = dir.0.join("units.tmx");
+    std::fs::write(
+        &tmx,
+        r#"<tmx version="1.4"><header srclang="en"/><body><tu><tuv xml:lang="en"><seg>one</seg></tuv><tuv xml:lang="ja"><seg>ichi</seg></tuv></tu><tu><tuv xml:lang="en"><seg>two</seg></tuv><tuv xml:lang="ja"><seg>ni</seg></tuv></tu></body></tmx>"#,
+    )
+    .unwrap();
+    let tmx_path = tmx.to_string_lossy().to_string();
+    let first = stdout_json(&headless(&dir, &["file", "import-tmx", &tm_id, &tmx_path]));
+    assert_eq!(first, serde_json::json!({ "imported": 2, "skipped": 0, "total": 2 }));
+    let again = stdout_json(&headless(&dir, &["file", "import-tmx", &tm_id, &tmx_path]));
+    assert_eq!(again, serde_json::json!({ "imported": 0, "skipped": 2, "total": 2 }));
+
+    let glossary_id = create("glossary_create");
+    let tbx = dir.0.join("terms.tbx");
+    std::fs::write(
+        &tbx,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<martif type="TBX" xml:lang="en"><martifHeader><fileDesc><sourceDesc><p>t</p></sourceDesc></fileDesc></martifHeader><text><body>
+<termEntry id="c1"><langSet xml:lang="en"><tig><term>cat</term></tig></langSet><langSet xml:lang="ja"><tig><term>neko</term></tig></langSet></termEntry>
+</body></text></martif>
+"#,
+    )
+    .unwrap();
+    let tbx_path = tbx.to_string_lossy().to_string();
+    let first = stdout_json(&headless(&dir, &["glossary", "import", &glossary_id, &tbx_path]));
+    assert_eq!(
+        first,
+        serde_json::json!({ "glossary_id": glossary_id, "imported": 1, "skipped": 0, "total": 1 })
+    );
+    let again = stdout_json(&headless(&dir, &["glossary", "import", &glossary_id, &tbx_path]));
+    assert_eq!(
+        again,
+        serde_json::json!({ "glossary_id": glossary_id, "imported": 0, "skipped": 1, "total": 1 })
+    );
+}

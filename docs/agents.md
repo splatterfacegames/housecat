@@ -335,11 +335,11 @@ these too. Per tool:
 - `project_open`, which stays: it is the MCP session's state, not an action.
 - `voice_*` (eleven tools) and `mt_translate`, the third move. `mt_translate`
   is asynchronous and needs API keys.
-- `file_export_preserved`. Its receipt already has a field named `changed`
-  that means "the exported document differs from the original", which is not
-  what the registry's `changed` means ("this call changed something"). Moving
-  it needs a decision: rename the receipt's field, or let this one tool's
-  `changed` keep its older meaning.
+- `file_export_preserved`, which stays and is exempt from the registry's
+  rules. Its receipt has a field of its own named `changed` that means "the
+  exported document differs from the original", which is not what the
+  registry's `changed` means ("this call changed something"); the receipt is
+  not renamed, so the tool is not moved.
 - `project_backup` and `project_restore`, whose internals are being changed
   on another branch; they move once that has landed.
 
