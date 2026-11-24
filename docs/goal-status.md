@@ -1003,26 +1003,34 @@ Found in the existing card code while doing this (not all fixed):
 - The React app's save makes a revision even when nothing changed. Not
   changed (`card_save` does not).
 
-Gates, Windows 11, below-normal priority, at commit `47d5155` (targets
-`D:\build\housecat\target-cards` and `target-cards-slint`, logs
-`D:\build\housecat\logs\cards-final-*`):
+Gates, Windows 11, below-normal priority, at `b3d6b33` (this branch with
+`master` at `177e8dc` merged in; targets `D:\build\housecat\target-cards`
+and `target-cards-slint`, logs `D:\build\housecat\logs\cards-merged-*`):
 
 | Gate | Exit | Result |
 |---|---|---|
-| `cargo test -p housecat-core --no-fail-fast` | 0 | 1397 passed, 0 failed (7 of them the new `tests/actions_cards.rs`) |
+| `cargo test -p housecat-core --no-fail-fast` | 0 | 1413 passed, 0 failed (7 of them the new `tests/actions_cards.rs`) |
 | `cargo test -p housecat-headless --no-fail-fast` | 0 | 109 passed, 0 failed |
 | `cargo test --manifest-path crates/housecat-slint/Cargo.toml` | 0 | 13 passed, 0 failed |
 | `cargo check -p housecat` | 0 | finished, no errors |
 | `cargo test -p housecat --lib commands::character` | 0 | 10 passed, 0 failed (the Tauri card command tests) |
 | `npm run typecheck` | 0 | clean |
-| Self-test, all seven journeys, five consecutive runs | 0 each | 64 steps, 7 of 7 journeys, five times out of five |
+| Self-test, all seven journeys, eleven runs | 1, then 0 ten times | the first run failed in H-05 (below); the next ten passed, 64 steps and 7 of 7 journeys each |
 
 Self-test history on this branch: the first two full runs failed in H-19
 (a path typed in the same step that opened the form, before its field had
 the keyboard; then a step that expected the keyboard on the card list after
 a form opened from the Import card button, where it rightly returns to the
-button). Both were faults in the steps. After those fixes: 11 full runs, 11
-passes (one, then five, then five on the final build).
+button). Both were faults in the steps. After those fixes, before the merge
+of `master`: 11 full runs, 11 passes. After the merge: 11 runs, of which the
+first failed and the next ten passed. The failure was in H-05, step 35 ("two
+lines of the XLIFF file are translated and confirmed: confirming did not
+move to the second line"): the typed text was in the target editor and
+marked Unsaved, and Ctrl+Enter did nothing. That step and the code it drives
+are not changed by this branch, a full `cargo test` of core was running at
+the time, and it is the symptom recorded for the previous pin (a shortcut
+not dispatched while typing arrives). The cause was not established, so it
+is counted as a failure, not explained away.
 
 Not run for this branch: the jethaForge UI harness, the IME check, the NVDA
 check, `cargo clippy`, `npm run lint`, the vitest suite, and anything on

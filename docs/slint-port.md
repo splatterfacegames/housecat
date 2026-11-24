@@ -417,11 +417,14 @@ PNG card comes in from the Import card button (reached by Tab), is exported
 byte for byte, then edited and exported with every chunk that is not the
 card identical; and Escape is refused while an edit is unsaved.
 
-Run on 2026-11-24, Windows 11, debug build, while other lanes were building:
-64 steps, 7 of 7 journeys, five consecutive runs out of five on the final
-build (and six of six on the build before a one-line change in core). The
-real-key harness, the IME check and the NVDA check have not been run on the
-Characters view.
+Run on 2026-11-24, Windows 11, debug build, while other lanes were building.
+Before `master` (`177e8dc`) was merged in: 11 runs, 11 passes. On the merged
+build: 11 runs; the first failed in H-05 ("confirming did not move to the
+second line": the text was typed, Ctrl+Enter did nothing, in a step this
+work does not touch, with a full core test run going on), and the next ten
+passed with 64 steps and 7 of 7 journeys each. The cause of that one failure
+was not established. The real-key harness, the IME check and the NVDA check
+have not been run on the Characters view.
 
 On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
 (it waits for the UI harness lock to be free, because the window takes the
