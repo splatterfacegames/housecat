@@ -649,7 +649,7 @@ removed, and the self-test passed 4 of 4 journeys three times on that pin.
 The 30 ms timer that focuses the form's first field stays until jethaForge's
 `Modal.content-takes-focus` lands.
 
-**Real-input checks on the  pin** (Windows, the harness from the
+**Real-input checks on the `86fa16e` pin** (Windows, the harness from the
 same jethaForge commit, run while one sub-agent's test suite was executing):
 real-key editor check 11 window checks and 7 database checks passed; IME
 check 23 of 23 (the harness now also checks the candidate list sits at the
@@ -806,6 +806,38 @@ Gates, Windows, low priority, target `D:\build\housecat\target-registry`:
   the merge of `b4e48c7`, which changed no headless code): 1 passed.
 - `npm` checks were not run beyond `npm run build` (for `dist/`): nothing
   under `src/` changed.
+
+## After the resume: merges, and journeys H-03 and H-05
+
+- PR #52 (H-09, tags) merged as `b4e48c7`; deleted branch `slint/tags`, tip
+  `18112a5db4d253a5296a6a3161247f546d0b0777`.
+- PR #53 (registry migration, first part) merged as `7a6d2c7`; deleted
+  branch `agent/registry-migration`, tip
+  `87199e2e8e14097f0d8c69705f31a87860991eea`. The lane agent's own gates on
+  that head: `cargo test -p housecat-headless --no-fail-fast` 109 passed, 0
+  failed; Slint self-test 4 of 4 journeys twice. The sub-agent's section
+  above has the rest. The diff was not read line by line before the merge; an
+  independent review of it (what escapes a dry run, and what changed for
+  clients) was started afterwards, and its findings are to be fixed before
+  the second part of the migration merges.
+- The H-29 finding is confirmed: on `master`, `project create`, `file
+  import` and `project backup` through the built binary end in
+  `asset_snapshot_unavailable`, for any project with imported files. The fix
+  is in progress on `core/archive-byron-tables`.
+- Linux CI for `2dc0b7e`: every job green, including `cross-app` (Byron's
+  two-server scenario at `e9f34fd`) for the first time, except the `slint`
+  job, which stops at the self-test step for want of `xvfb` on the runner.
+  The jethaForge lane reports the runner's disk full in its own Slint job.
+
+Branch `slint/import-reimport`: journeys H-03 and H-05 in the self-test (see
+`docs/slint-port.md`), driven through the palette and the action form now
+that `file_import` and `file_reimport` are registry actions. Two changes in
+the app came out of writing them: the form opens only when a required
+argument is missing (after the migration, restoring set-aside segments had
+started asking for optional segment ids), and the status bar says "N to
+review" for lines a reimport flagged. Windows, debug build: 44 steps, 6 of 6
+journeys passed, twice after the last change; Slint crate tests 9 passed.
+Not run for this branch: the IME, NVDA and real-key checks.
 
 ## Open items
 
