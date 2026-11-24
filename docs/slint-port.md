@@ -283,6 +283,23 @@ removing one whole and Ctrl+Z restoring it, QA finding nothing on the
 confirmed line, QA flagging a line that lost `{count}` until F9 puts it back,
 and the exported JSON carrying the markup whole.
 
+**H-03** (bring the game's text files in) and **H-05** (update the source
+without losing my work) are the fifth and sixth. H-03: "Import a file" from
+the palette, the path typed into the action form, for a gettext file, a
+subtitle file and an XLIFF file in turn, each checked against the database
+string for string, and a missing file refused with its next step. H-05: two
+lines of the XLIFF file translated and confirmed in the window, the file
+rewritten on disk (one line removed, one reworded, one added), "Reimport a
+file" from the palette, then: the reworded line keeps its translation and is
+flagged, the untouched line is untouched, the removed line is set aside; and
+"Restore segments set aside by reimport" brings it back with its translation
+and status.
+
+The form opens only for an action that cannot run without something the
+window does not know. An action whose remaining arguments are all optional
+(restore, reimport) runs at once from the palette with its defaults. The
+status bar adds "N to review" when a reimport has flagged lines.
+
 ### Tags and placeholders (H-09)
 
 What counts as a tag or a placeholder is decided in one place,

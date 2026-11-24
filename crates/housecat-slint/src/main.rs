@@ -265,6 +265,9 @@ impl App {
                     )
                     .into(),
                 );
+                if progress.rejected > 0 {
+                    items.push(format!("{} to review", progress.rejected).into());
+                }
             }
         }
         if self.pending.borrow().is_some() {
@@ -522,7 +525,9 @@ impl App {
     /// action that needs more than the open project and file opens the
     /// action form instead.
     fn run_registry_action(&self, id: &'static str) {
-        if !Workspace::form_fields(id).is_empty() {
+        // The form is for what the action cannot run without. One whose only
+        // open arguments are optional runs at once with its defaults.
+        if Workspace::form_fields(id).iter().any(|field| field.required) {
             self.open_action_form(id);
             return;
         }

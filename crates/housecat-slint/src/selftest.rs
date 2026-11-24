@@ -76,6 +76,8 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-31", "How much is left"),
     ("H-04", "Hand back files the engine still loads"),
     ("H-09", "Don't let me break tags and placeholders"),
+    ("H-03", "Bring the game's text files in"),
+    ("H-05", "Update the source without losing my work"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -108,6 +110,24 @@ const STEPS: &[Step] = &[
     step("H-09", "a line confirmed without its placeholder is counted short and flagged by QA", missing_placeholder_is_flagged),
     step("H-09", "inserting the placeholder clears the count and the finding", inserting_it_fixes_the_line),
     step("H-09", "the exported file has the markup whole", exported_markup_is_whole),
+    step("H-03", "Ctrl+K opens the command palette", open_palette),
+    step("H-03", "typing finds the import command", find_import_command),
+    step("H-03", "Enter opens the import form, asking only for the file", open_import_form),
+    step("H-03", "a gettext file comes in with every string", import_po),
+    step("H-03", "a subtitle file comes in with every cue", import_srt),
+    step("H-03", "an XLIFF file comes in with every unit", import_xliff),
+    step("H-03", "a file that is not there is refused with what to do", import_missing_file),
+    step("H-03", "Escape closes the form and the three files are listed", close_import_form),
+    step("H-05", "two lines of the XLIFF file are translated and confirmed", translate_two_units),
+    step("H-05", "the game's source file changes on disk", change_the_source),
+    step("H-05", "Ctrl+K opens the command palette", open_palette),
+    step("H-05", "typing finds the reimport command", find_reimport_command),
+    step("H-05", "Enter reimports the open file", run_reimport),
+    step("H-05", "untouched work is kept, a changed line is flagged, a removed line is set aside", reimport_kept_the_work),
+    step("H-05", "Ctrl+K opens the command palette", open_palette),
+    step("H-05", "typing finds the restore command", find_restore_command),
+    step("H-05", "Enter restores what was set aside", run_restore),
+    step("H-05", "the removed line is back with its translation and status", restored_line_is_whole),
 ];
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
@@ -660,6 +680,248 @@ fn exported_markup_is_whole(app: &App, dir: &Path) -> Result<String, String> {
         .replace("You found {count} lanterns.", "提灯を見つけた{count}");
     check(delivered == expected, format!("the delivered file is:\n{delivered}"))?;
     Ok("the delivered JSON has <b>{key}</b> and {count} as typed (exported through the registry action, not the form)".into())
+}
+
+// ---------------------------------------------------------------------------
+// H-03: bring the game's text files in
+// ---------------------------------------------------------------------------
+
+const INCOMING_PO: &str = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\n#: menu.c:12\nmsgid \"New game\"\nmsgstr \"\"\n\n#: menu.c:13\nmsgid \"Load game\"\nmsgstr \"\"\n\n#: menu.c:14\nmsgid \"Quit\"\nmsgstr \"\"\n";
+const INCOMING_SRT: &str = "1\n00:00:01,000 --> 00:00:03,000\nおはよう。\n\n2\n00:00:04,000 --> 00:00:06,500\nブリッジは静かだった。\n";
+const INCOMING_XLIFF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xliff version=\"1.2\" xmlns=\"urn:oasis:names:tc:xliff:document:1.2\">\n  <file source-language=\"ja\" target-language=\"en\" datatype=\"plaintext\" original=\"chapter.txt\">\n    <body>\n      <trans-unit id=\"a\"><source>港に着いた。</source></trans-unit>\n      <trans-unit id=\"b\"><source>誰も迎えに来なかった。</source></trans-unit>\n      <trans-unit id=\"c\"><source>雨が降っていた。</source></trans-unit>\n    </body>\n  </file>\n</xliff>\n";
+/// The same file after the developer's update: `a` is gone, `b` is reworded,
+/// `c` is untouched and `d` is new.
+const UPDATED_XLIFF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xliff version=\"1.2\" xmlns=\"urn:oasis:names:tc:xliff:document:1.2\">\n  <file source-language=\"ja\" target-language=\"en\" datatype=\"plaintext\" original=\"chapter.txt\">\n    <body>\n      <trans-unit id=\"b\"><source>誰一人、迎えに来なかった。</source></trans-unit>\n      <trans-unit id=\"c\"><source>雨が降っていた。</source></trans-unit>\n      <trans-unit id=\"d\"><source>傘はなかった。</source></trans-unit>\n    </body>\n  </file>\n</xliff>\n";
+
+fn incoming(dir: &Path, name: &str) -> PathBuf {
+    dir.join("project").join(name)
+}
+
+/// The sources of a project file as the database holds them, in order.
+fn stored_sources(app: &App, filename: &str) -> Result<Vec<String>, String> {
+    let workspace = app.workspace.borrow();
+    let file = workspace
+        .files
+        .iter()
+        .find(|file| file.filename == filename)
+        .ok_or_else(|| format!("{filename} is not in the project"))?;
+    Ok(SegmentRepository::new(&workspace.database())
+        .list_segments_by_file(&file.id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|segment| segment.source)
+        .collect())
+}
+
+fn find_import_command(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a file");
+    Ok("typed the command's name".into())
+}
+
+/// Wait for the form titled `title` to be open, pressing Enter once to
+/// choose the palette's match.
+fn form_opens(app: &App, title: &str) -> Result<(), String> {
+    if !app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Return);
+        }
+        if !app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form has not opened"));
+        }
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_action_form_title() == title, format!("the form is titled {:?}", app.window.get_action_form_title()))
+}
+
+fn open_import_form(app: &App, dir: &Path) -> Result<String, String> {
+    form_opens(app, "Import a file")?;
+    let fields: Vec<String> =
+        app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    check(fields == ["file_path"], format!("the form asks for {fields:?}"))?;
+    std::fs::write(incoming(dir, "menu.po"), INCOMING_PO).map_err(|error| error.to_string())?;
+    std::fs::write(incoming(dir, "intro.srt"), INCOMING_SRT).map_err(|error| error.to_string())?;
+    std::fs::write(incoming(dir, "chapter.xlf"), INCOMING_XLIFF).map_err(|error| error.to_string())?;
+    Ok("one field: file path (the open project is not asked for)".into())
+}
+
+/// Replace the form's field with `path` by keys and press Enter; the form
+/// must say it is done and the file must hold exactly `expected`.
+fn import_by_form(app: &App, dir: &Path, name: &str, expected: &[&str]) -> Result<String, String> {
+    chord(app, Key::Control, "a");
+    type_text(app, &incoming(dir, name).to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the import was refused: {said}"))?;
+    check(said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let sources = stored_sources(app, name)?;
+    check(sources == expected, format!("{name} holds {sources:?}, expected {expected:?}"))?;
+    let listed = app
+        .window
+        .get_files()
+        .iter()
+        .find(|entry| entry.title == name)
+        .map(|entry| entry.detail.to_string())
+        .ok_or_else(|| format!("{name} is not in the file list"))?;
+    check(listed == format!("{} segments", expected.len()), format!("the file list says {listed:?}"))?;
+    Ok(format!("{} strings, in file order", expected.len()))
+}
+
+fn import_po(app: &App, dir: &Path) -> Result<String, String> {
+    import_by_form(app, dir, "menu.po", &["New game", "Load game", "Quit"])
+}
+
+fn import_srt(app: &App, dir: &Path) -> Result<String, String> {
+    import_by_form(app, dir, "intro.srt", &["おはよう。", "ブリッジは静かだった。"])
+}
+
+fn import_xliff(app: &App, dir: &Path) -> Result<String, String> {
+    import_by_form(app, dir, "chapter.xlf", &["港に着いた。", "誰も迎えに来なかった。", "雨が降っていた。"])
+}
+
+fn import_missing_file(app: &App, dir: &Path) -> Result<String, String> {
+    let before = app.window.get_files().row_count();
+    chord(app, Key::Control, "a");
+    type_text(app, &incoming(dir, "not-there.po").to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(app.window.get_action_form_failed(), format!("a missing file was accepted: {said}"))?;
+    check(!said.trim().is_empty(), "the refusal says nothing")?;
+    check(app.window.get_files().row_count() == before, "a refused import added a file")?;
+    Ok(said.lines().next().unwrap_or_default().chars().take(160).collect())
+}
+
+fn close_import_form(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    let titles: Vec<String> = app.window.get_files().iter().map(|entry| entry.title.to_string()).collect();
+    for name in ["menu.po", "intro.srt", "chapter.xlf"] {
+        check(titles.iter().any(|title| title == name), format!("{name} is missing from {titles:?}"))?;
+    }
+    check(titles.len() == 6, format!("{} files listed, expected 6", titles.len()))?;
+    Ok(format!("{} files in the project", titles.len()))
+}
+
+// ---------------------------------------------------------------------------
+// H-05: update the source without losing my work
+// ---------------------------------------------------------------------------
+
+fn open_named_file(app: &App, name: &str) -> Result<(), String> {
+    let index = app
+        .window
+        .get_files()
+        .iter()
+        .position(|entry| entry.title == name)
+        .ok_or_else(|| format!("{name} is not in the file list"))?;
+    app.window.invoke_file_chosen(index as i32);
+    Ok(())
+}
+
+fn translate_two_units(app: &App, _dir: &Path) -> Result<String, String> {
+    open_named_file(app, "chapter.xlf")?;
+    app.window.invoke_select_row(0);
+    app.window.invoke_focus_target();
+    type_text(app, "We reached the harbour.");
+    chord(app, Key::Control, Key::Return);
+    check(app.window.get_current_row() == 1, "confirming did not move to the second line")?;
+    type_text(app, "Nobody came to meet us.");
+    chord(app, Key::Control, Key::Return);
+    let stored = stored(app)?;
+    check(
+        stored[0].target == "We reached the harbour." && stored[0].status == SegmentStatus::Reviewed,
+        format!("line 1 is {:?} / {:?}", stored[0].target, stored[0].status),
+    )?;
+    check(
+        stored[1].target == "Nobody came to meet us." && stored[1].status == SegmentStatus::Reviewed,
+        format!("line 2 is {:?} / {:?}", stored[1].target, stored[1].status),
+    )?;
+    check(stored[2].target.is_empty(), "line 3 was touched")?;
+    Ok("lines a and b reviewed; c untranslated".into())
+}
+
+fn change_the_source(app: &App, dir: &Path) -> Result<String, String> {
+    press(app, Key::Escape);
+    std::fs::write(incoming(dir, "chapter.xlf"), UPDATED_XLIFF).map_err(|error| error.to_string())?;
+    Ok("a removed, b reworded, c untouched, d added (written by the test, as the game's developer would)".into())
+}
+
+fn find_reimport_command(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Reimport a file");
+    Ok("typed the command's name".into())
+}
+
+fn run_reimport(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    Ok("Enter".into())
+}
+
+fn reimport_kept_the_work(app: &App, _dir: &Path) -> Result<String, String> {
+    let segments = stored(app)?;
+    let sources: Vec<&str> = segments.iter().map(|segment| segment.source.as_str()).collect();
+    if sources.contains(&"港に着いた。") {
+        return Err(format!("{WAIT}the reimport has not run yet"));
+    }
+    check(
+        sources == ["誰一人、迎えに来なかった。", "雨が降っていた。", "傘はなかった。"],
+        format!("after the reimport the file holds {sources:?}"),
+    )?;
+    let reworded = &segments[0];
+    check(
+        reworded.target == "Nobody came to meet us.",
+        format!("the reworded line lost its translation: {:?}", reworded.target),
+    )?;
+    check(
+        reworded.status == SegmentStatus::Rejected,
+        format!("the reworded line is {:?}, expected it flagged for review", reworded.status),
+    )?;
+    check(segments[1].target.is_empty() && segments[1].status == SegmentStatus::Draft, "the untouched line changed")?;
+    check(segments[2].target.is_empty(), "the new line arrived with a translation")?;
+    let rows = app.window.get_segments().row_count();
+    check(rows == 3, format!("the grid shows {rows} rows"))?;
+    check(
+        status_bar(app).iter().any(|item| item == "1 to review"),
+        format!("the status bar does not say a line needs review: {:?}", status_bar(app)),
+    )?;
+    let set_aside = file_io::list_set_aside(&database(app), reworded.file_id).map_err(|error| error.to_string())?;
+    check(set_aside.len() == 1, format!("{} segments set aside, expected the removed line", set_aside.len()))?;
+    Ok("b kept its translation and is flagged; c untouched; d new; a set aside, not lost".into())
+}
+
+fn find_restore_command(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Restore segments set aside by reimport");
+    Ok("typed the command's name".into())
+}
+
+fn run_restore(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    Ok("Enter".into())
+}
+
+fn restored_line_is_whole(app: &App, _dir: &Path) -> Result<String, String> {
+    let segments = stored(app)?;
+    if segments.len() < 4 {
+        return Err(format!("{WAIT}the restore has not run yet"));
+    }
+    check(segments.len() == 4, format!("{} segments after the restore", segments.len()))?;
+    let back = segments.last().ok_or("no last segment")?;
+    check(back.source == "港に着いた。", format!("the last line is {:?}", back.source))?;
+    check(
+        back.target == "We reached the harbour." && back.status == SegmentStatus::Reviewed,
+        format!("it came back as {:?} / {:?}", back.target, back.status),
+    )?;
+    let rows = app.window.get_segments().row_count();
+    check(rows == 4, format!("the grid shows {rows} rows"))?;
+    let row = app.window.get_segments().row_data(3).ok_or("no fourth row")?;
+    check(row.target == "We reached the harbour.", format!("the grid shows {:?}", row.target))?;
+    let left = file_io::list_set_aside(&database(app), back.file_id).map_err(|error| error.to_string())?;
+    check(left.is_empty(), "the line is still listed as set aside")?;
+    Ok("back at the end of the file, reviewed, with its translation".into())
 }
 
 // ---------------------------------------------------------------------------
