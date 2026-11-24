@@ -490,7 +490,7 @@ fn fts_integrity_ok(conn: &Connection) -> bool {
     conn.execute("INSERT INTO tu_fts(tu_fts) VALUES ('integrity-check')", []).is_ok()
 }
 
-fn raw_members(path: &Path) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn raw_members(path: &Path) -> Vec<(String, Vec<u8>)> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut out = Vec::new();
     for index in 0..zip.len() {
@@ -504,7 +504,7 @@ fn raw_members(path: &Path) -> Vec<(String, Vec<u8>)> {
 
 /// Rewrite an archive with edited members, refreshing the manifest's table
 /// inventories so the tamper hits the restore rule under test.
-fn tamper(source: &Path, destination: &Path, edit: impl FnOnce(&mut Vec<(String, Vec<u8>)>)) {
+pub(crate) fn tamper(source: &Path, destination: &Path, edit: impl FnOnce(&mut Vec<(String, Vec<u8>)>)) {
     use std::io::Write;
     let mut members = raw_members(source);
     edit(&mut members);
@@ -533,7 +533,7 @@ fn tamper(source: &Path, destination: &Path, edit: impl FnOnce(&mut Vec<(String,
     zip.finish().unwrap().sync_all().unwrap();
 }
 
-fn edit_table_rows(members: &mut [(String, Vec<u8>)], table: &str, edit: impl FnOnce(&mut Vec<serde_json::Value>)) {
+pub(crate) fn edit_table_rows(members: &mut [(String, Vec<u8>)], table: &str, edit: impl FnOnce(&mut Vec<serde_json::Value>)) {
     let entry = members.iter_mut().find(|(n, _)| *n == format!("{table}.json")).unwrap();
     let mut value: serde_json::Value = serde_json::from_slice(&entry.1).unwrap();
     edit(value["rows"].as_array_mut().unwrap());
@@ -573,7 +573,7 @@ fn backup(workspace: &Workspace, project: Uuid, name: &str) -> PathBuf {
     path
 }
 
-fn err_string<T: std::fmt::Debug>(result: Result<T, ArchiveError>) -> String {
+pub(crate) fn err_string<T: std::fmt::Debug>(result: Result<T, ArchiveError>) -> String {
     match result {
         Ok(value) => panic!("expected an error, got {value:?}"),
         Err(error) => error.to_string(),
