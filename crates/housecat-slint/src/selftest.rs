@@ -313,10 +313,18 @@ fn stale_edit_is_refused(app: &App, _dir: &Path) -> Result<String, String> {
     check(
         !status_bar(app).iter().any(|item| item == "Unsaved"),
         format!(
-            "Ctrl+S did not attempt the save (still marked Unsaved); modal depth {}, palette open {}, target focused {}, editor {:?}",
+            "Ctrl+S did not attempt the save (still marked Unsaved); keyboard focus: {}; modal depth {}, palette open {}, editor {:?}",
+            // An element reports focus only while its window is the active
+            // one, so "nothing" also covers a window that lost the foreground.
+            if app.window.get_target_focused() {
+                "the target editor"
+            } else if app.window.get_grid_focused() {
+                "the grid"
+            } else {
+                "nothing (no element has it, or the window is not active)"
+            },
             app.window.global::<crate::ShellRuntime>().get_modal_depth(),
             app.window.global::<crate::ShellCommands>().get_palette_open(),
-            app.window.get_target_focused(),
             app.window.get_target_text(),
         ),
     )?;

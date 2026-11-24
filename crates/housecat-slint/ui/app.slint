@@ -134,6 +134,8 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> target-text <=> target.text;
     in property <bool> target-read-only;
     out property <bool> target-focused: target.has-focus;
+    /// For the self-test's diagnostics: whether the grid has the keyboard.
+    out property <bool> grid-focused: grid-keys.has-focus;
     /// The tags and placeholders in the target, as atomic marks: the caret
     /// steps over each and Backspace removes it whole.
     in property <[EditorMark]> target-decorations;
