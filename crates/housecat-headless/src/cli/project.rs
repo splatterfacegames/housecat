@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use uuid::Uuid;
 use housecat_core::db::ProjectRepository;
-use housecat_core::models::{LanguageCode, Project};
+use housecat_core::models::LanguageCode;
 
 use std::path::Path;
 
@@ -72,17 +72,15 @@ impl ProjectArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 let target = LanguageCode::new(target_lang)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                let project_path = std::path::PathBuf::from(path);
-                if !project_path.exists() {
-                    std::fs::create_dir_all(&project_path)?;
-                }
-                // Initialize git repo
-                if !housecat_core::git::GitRepo::is_repo(&project_path) {
-                    housecat_core::git::GitRepo::init(&project_path)
-                        .map_err(|e| anyhow::anyhow!("Git init failed: {}", e))?;
-                }
-                let project = Project::new(name.clone(), source, target, project_path);
-                repo.create_project(&project).map_err(|e| anyhow::anyhow!("{}", e))?;
+                // One implementation for desktop, CLI and MCP.
+                let project = housecat_core::services::project::create_project(
+                    &rt.db,
+                    name.clone(),
+                    source,
+                    target,
+                    std::path::PathBuf::from(path),
+                )
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&project)?);
             }
             ProjectCommand::Delete { id } => {

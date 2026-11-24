@@ -47,9 +47,27 @@ fn subcommand(spec: &Spec) -> Command {
             .required(param.required);
         arg = match param.kind {
             ParamKind::UuidList => arg.action(ArgAction::Append).value_name("UUID"),
+            ParamKind::TextList => arg.action(ArgAction::Append).value_name("TEXT"),
             ParamKind::Uuid => arg.action(ArgAction::Set).value_name("UUID"),
             ParamKind::Path => arg.action(ArgAction::Set).value_name("PATH"),
             ParamKind::Text => arg.action(ArgAction::Set).value_name("TEXT"),
+            // May be empty: `--target ""` is an intentionally empty value.
+            ParamKind::AnyText => arg.action(ArgAction::Set).value_name("TEXT").allow_hyphen_values(true),
+            ParamKind::Integer => arg
+                .action(ArgAction::Set)
+                .value_name("N")
+                .allow_negative_numbers(true)
+                .value_parser(clap::value_parser!(i64)),
+            // `--flag` alone means true; `--flag false` says false, which a
+            // flag that defaults to true needs.
+            ParamKind::Boolean => arg
+                .action(ArgAction::Set)
+                .value_name("BOOL")
+                .num_args(0..=1)
+                .default_missing_value("true")
+                .value_parser(clap::value_parser!(bool)),
+            // A JSON object, written as JSON: --patch '{"target": {"set": "..."}}'.
+            ParamKind::Object => arg.action(ArgAction::Set).value_name("JSON").value_parser(json_object),
         };
         command = command.arg(arg);
     }
@@ -62,6 +80,15 @@ fn subcommand(spec: &Spec) -> Command {
         );
     }
     command
+}
+
+/// A flag whose value is a JSON object.
+fn json_object(raw: &str) -> Result<Value, String> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(value) if value.is_object() => Ok(value),
+        Ok(_) => Err("expected a JSON object, such as '{\"key\": \"value\"}'".to_string()),
+        Err(error) => Err(format!("not valid JSON ({error}); pass a JSON object in quotes")),
+    }
 }
 
 /// The whole `do` command: one subcommand per registered action.
@@ -85,12 +112,27 @@ pub(crate) fn parse(rest: &[String]) -> Result<(String, Map<String, Value>), cla
     let mut arguments = Map::new();
     for param in spec.params {
         match param.kind {
-            ParamKind::UuidList => {
+            ParamKind::UuidList | ParamKind::TextList => {
                 if let Some(values) = sub.get_many::<String>(param.name) {
                     arguments.insert(
                         param.name.to_string(),
                         Value::Array(values.cloned().map(Value::String).collect()),
                     );
+                }
+            }
+            ParamKind::Integer => {
+                if let Some(value) = sub.get_one::<i64>(param.name) {
+                    arguments.insert(param.name.to_string(), Value::from(*value));
+                }
+            }
+            ParamKind::Boolean => {
+                if let Some(value) = sub.get_one::<bool>(param.name) {
+                    arguments.insert(param.name.to_string(), Value::Bool(*value));
+                }
+            }
+            ParamKind::Object => {
+                if let Some(value) = sub.get_one::<Value>(param.name) {
+                    arguments.insert(param.name.to_string(), value.clone());
                 }
             }
             _ => {
@@ -171,6 +213,41 @@ mod tests {
         .unwrap();
         assert_eq!(arguments["segment_ids"].as_array().unwrap().len(), 2);
         assert!(arguments.get("dry_run").is_none());
+
+        // Every kind of parameter has a flag: a number, a string that may be
+        // empty, a JSON object, a boolean with and without a value.
+        let (_, arguments) = parse(&words(&format!(
+            "segment_edit_v2 --segment-id {id} --operation-id {id} --expected-revision 3 --patch {{\"target\":{{\"set\":\"\"}}}}"
+        )))
+        .unwrap();
+        assert_eq!(arguments["expected_revision"], Value::from(3));
+        assert_eq!(arguments["patch"]["target"]["set"], Value::String(String::new()));
+        let update = vec![
+            "segment_update".to_string(),
+            "--id".into(), id.into(),
+            "--operation-id".into(), id.into(),
+            "--expected-revision".into(), "0".into(),
+            "--target".into(), String::new(),
+        ];
+        let (_, arguments) = parse(&update).unwrap();
+        assert_eq!(arguments["target"], Value::String(String::new()));
+        let (_, arguments) =
+            parse(&words(&format!("project_tm_link --project-id {id} --tm-id {id} --read-only --priority -1"))).unwrap();
+        assert_eq!(arguments["read_only"], Value::Bool(true));
+        assert_eq!(arguments["priority"], Value::from(-1));
+        let (_, arguments) =
+            parse(&words(&format!("project_tm_relink --project-id {id} --tm-id {id} --read-only false"))).unwrap();
+        assert_eq!(arguments["read_only"], Value::Bool(false));
+        let (_, arguments) = parse(&words(&format!(
+            "tm_find_matches --project-id {id} --text hello --source-lang ja --target-lang en --tm-ids {id} --tm-ids {id}"
+        )))
+        .unwrap();
+        assert_eq!(arguments["tm_ids"].as_array().unwrap().len(), 2);
+        assert!(parse(&words(&format!("segment_list --project-id {id} --limit many"))).is_err());
+        assert!(parse(&words(&format!(
+            "segment_edit_v2 --segment-id {id} --operation-id {id} --expected-revision 3 --patch not-json"
+        )))
+        .is_err());
 
         // A read has no --dry-run, and a missing required flag is a usage error.
         assert!(parse(&words(&format!("kit_list --project-id {id} --dry-run"))).is_err());

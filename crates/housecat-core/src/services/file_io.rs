@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
+use crate::db::{Commit, Database, DbError, ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
 use crate::db::archive_store::AssetStore;
@@ -77,6 +77,9 @@ pub enum FileIoError {
     Docx(#[from] DocxDeliveryError),
     #[error(transparent)]
     Variant(#[from] VariantServiceError),
+    /// A preview was asked of an import that cannot be rolled back.
+    #[error("this import cannot be previewed: {0}")]
+    NoPreview(&'static str),
     /// The path is already in the project under a different format.
     #[error(
         "format_changed: {filename} was imported as {stored:?} and this file parses as {incoming:?}; remove the file from the project before importing a different format"
@@ -190,8 +193,28 @@ pub fn import_file(
     placement: OutsidePlacement,
     actor: &str,
 ) -> Result<ImportOutcome, FileIoError> {
+    import_file_with(db, project_id, path, placement, actor, Commit::Write)
+}
+
+/// [`import_file`], kept or previewed.
+///
+/// With [`Commit::RollBack`] nothing is written, to the database or to disk.
+/// A path the project already holds is reconciled on a transaction that is
+/// rolled back, so the receipt is exact. A new file is read, parsed and
+/// segmented and every refusal an import can give is given; the function
+/// then returns what it would store instead of storing it (the file id in
+/// that outcome names nothing). A `.docx` has no preview:
+/// [`FileIoError::NoPreview`].
+pub fn import_file_with(
+    db: &Database,
+    project_id: Uuid,
+    path: &Path,
+    placement: OutsidePlacement,
+    actor: &str,
+    commit: Commit,
+) -> Result<ImportOutcome, FileIoError> {
     let format = detect_format(path);
-    import_file_as(db, project_id, path, format, placement, actor)
+    import_file_as_with(db, project_id, path, format, placement, actor, commit)
 }
 
 /// [`import_file`] with the format already decided.
@@ -203,7 +226,25 @@ pub fn import_file_as(
     placement: OutsidePlacement,
     actor: &str,
 ) -> Result<ImportOutcome, FileIoError> {
+    import_file_as_with(db, project_id, path, format, placement, actor, Commit::Write)
+}
+
+/// [`import_file_with`] with the format already decided.
+pub fn import_file_as_with(
+    db: &Database,
+    project_id: Uuid,
+    path: &Path,
+    format: FileFormat,
+    placement: OutsidePlacement,
+    actor: &str,
+    commit: Commit,
+) -> Result<ImportOutcome, FileIoError> {
     if format == FileFormat::Docx {
+        if commit.is_preview() {
+            return Err(FileIoError::NoPreview(
+                "a Word document is registered with its original bytes in the asset store,                  which cannot be rolled back",
+            ));
+        }
         let store = AssetStore::for_database(db);
         let receipt = docx_delivery::import_docx_preserved(db, &store, project_id, path)?;
         stage_in_git(db, project_id, &receipt.relative_path);
@@ -244,6 +285,7 @@ pub fn import_file_as(
         // Inside the project: store it relative, so the project can move.
         Ok(relative) => relative.to_path_buf(),
         Err(_) => match placement {
+            OutsidePlacement::CopyIntoProject if commit.is_preview() => PathBuf::from(&filename),
             OutsidePlacement::CopyIntoProject => {
                 std::fs::create_dir_all(&project_path)
                     .map_err(FileIoError::CreateProjectDirectory)?;
@@ -294,14 +336,13 @@ pub fn import_file_as(
                 incoming: format,
             });
         }
-        return Ok(ImportOutcome::Reconciled(Box::new(reimport_file(
+        return Ok(ImportOutcome::Reconciled(Box::new(reimport_file_with(
             db,
             existing.id,
             actor,
+            commit,
         )?)));
     }
-    project_repo.add_file(&file)?;
-    let segment_repo = SegmentRepository::new(db);
 
     let segments: Vec<Segment> = parsed
         .segments
@@ -309,6 +350,20 @@ pub fn import_file_as(
         .enumerate()
         .map(|(index, segment)| parsed_segment_to_model(file.id, project_id, index as u32, segment))
         .collect();
+    if commit.is_preview() {
+        // Every refusal is behind us: what follows only stores what was
+        // parsed. A preview stops here and says what would be stored.
+        return Ok(ImportOutcome::New(Box::new(ImportedFile {
+            file,
+            segments,
+            source_lang: parsed.source_lang,
+            target_lang: parsed.target_lang,
+            staged_in_git: false,
+            speaker_resolution_warning: None,
+        })));
+    }
+    project_repo.add_file(&file)?;
+    let segment_repo = SegmentRepository::new(db);
     segment_repo.bulk_insert_segments(&segments)?;
 
     // Every plural form becomes a real, editable variant. The rows carry a
@@ -585,14 +640,68 @@ pub fn reimport_file(
     file_id: Uuid,
     actor: &str,
 ) -> Result<ReconcileReceipt, FileIoError> {
-    Ok(reconcile::reconcile_file(
+    reimport_file_with(db, file_id, actor, Commit::Write)
+}
+
+/// [`reimport_file`], kept or rolled back: with [`Commit::RollBack`] the
+/// receipt says what a reimport would do and nothing is written.
+pub fn reimport_file_with(
+    db: &Database,
+    file_id: Uuid,
+    actor: &str,
+    commit: Commit,
+) -> Result<ReconcileReceipt, FileIoError> {
+    Ok(reconcile::reconcile_file_with(
         db,
         &ReconcileRequest {
             file_id,
             actor_id: ActorId(actor.to_string()),
             operation_id: OperationId(Uuid::new_v4()),
         },
+        commit,
     )?)
+}
+
+/// The reconciliation receipt as every front end reports it: the receipt,
+/// plus a `notice` when worked segments were set aside, saying how many and
+/// how to restore them.
+pub fn reimport_json(receipt: &ReconcileReceipt) -> serde_json::Result<serde_json::Value> {
+    let mut value = serde_json::to_value(receipt)?;
+    if let (Some(notice), Some(object)) = (set_aside_notice(receipt), value.as_object_mut()) {
+        object.insert("notice".to_string(), serde_json::Value::String(notice));
+    }
+    Ok(value)
+}
+
+/// An import's outcome as every front end reports it.
+///
+/// A new file reports its id, name, segment count and source language. A
+/// `.docx` reports the preserved service's receipt. A path the project
+/// already held reports the same four keys plus the reconciliation receipt
+/// under `reconciled`, so a caller can see that nothing was replaced.
+pub fn import_outcome_json(outcome: &ImportOutcome) -> serde_json::Result<serde_json::Value> {
+    match outcome {
+        ImportOutcome::PreservedDocx(receipt) => serde_json::to_value(receipt),
+        ImportOutcome::New(imported) => {
+            if let Some(warning) = &imported.speaker_resolution_warning {
+                // stderr: stdout is the JSON result (and the MCP transport).
+                eprintln!("Warning: speaker alias resolution failed after import: {warning}");
+            }
+            Ok(serde_json::json!({
+                "file_id": imported.file.id.to_string(),
+                "filename": imported.file.filename,
+                "segment_count": imported.segments.len(),
+                "source_lang": imported.source_lang,
+            }))
+        }
+        ImportOutcome::Reconciled(receipt) => Ok(serde_json::json!({
+            "file_id": receipt.file_id.to_string(),
+            "filename": receipt.filename,
+            "segment_count": receipt.segment_count,
+            "source_lang": receipt.source_lang,
+            "reconciled": reimport_json(receipt)?,
+        })),
+    }
 }
 
 // ============================================================

@@ -727,6 +727,85 @@ lane agent.
   the next thing to establish.
 - Next: `cargo test -p housecat-core --no-fail-fast`, clippy, the workspace
   suite, the goal-status section, open the PR.
+## Thirty MCP tools moved onto the action registry (PR 1 of 3)
+
+Branch `agent/registry-migration`.
+
+- **The registry is a folder now.** `services/actions/mod.rs` is the engine
+  (`Spec`, `Param`, argument checking, schema, palette, `Failure`); the
+  actions are one module per area beside it (`kit`, `project`, `file`,
+  `segment`, `tm`, `glossary`, `links`, `qa`). `actions::run` takes the shared
+  database handle (`&Arc<Database>`) because the TM engine keeps one.
+- **New parameter kinds:** integer, boolean, list of strings, text that may be
+  empty, JSON object; each with its schema, its refusal and its `do` flag
+  (`--limit 5`, `--read-only`, `--patch '{...}'`). A parameter can carry older
+  spellings (`project_get` takes `id` or `project_id`) and a fuller schema
+  (the V2 patch). A `Failure` can carry fields beside `error` and `next`; a
+  refused edit keeps its `operation_id` and `outcome` there.
+- **Moved (30):** `project_list`, `project_get`, `project_create`,
+  `project_stats`, `project_files`, `segment_list`, `segment_get`,
+  `segment_update`, `segment_find`, `segment_edit_v2`, `segment_confirm`,
+  `tm_list`, `tm_import_tmx`, `tm_find_matches`, `tm_concordance`,
+  `project_tm_links`, `project_tm_link`, `project_tm_unlink`,
+  `project_tm_relink`, `glossary_list`, `glossary_entries`, `glossary_match`,
+  `glossary_import_tbx`, `project_glossary_links`, `project_glossary_link`,
+  `project_glossary_unlink`, `project_glossary_reprioritise`, `qa_check`,
+  `file_import`, `file_reimport`. Names, argument names and the shape of a
+  successful result are unchanged; 44 actions are in the registry and 34 tools
+  are still written by hand (78 in all, as before).
+- **Dry runs are the real transaction rolled back.** `db::Commit` (`Write` or
+  `RollBack`) is passed to `edit::apply_edit_with`, `apply_edit_v2_with`,
+  `confirm::confirm_segment_with`, `reconcile::reconcile_file_with`, the six
+  link functions in `project_resources`, `find_replace::replace_in_project_with`,
+  `tmx_io::import_tmx_with`, `glossary_io::import_tbx_with` and
+  `file_io::import_file_with`. No check is written twice, and a dry run does
+  not use up an `operation_id`.
+- **Logic that was in a front end is in core:** `services::project`
+  (`create_project`, used by the desktop command, the CLI and the action;
+  `project_statistics`), `file_io::import_outcome_json` and `reimport_json`,
+  `find_replace::find_in_project`.
+- **Importers skip what is already there.** `import_tmx` and `import_tbx` no
+  longer add a unit or an entry the memory or glossary already holds, which is
+  what makes a repeated import safe. This is the one service every front end
+  calls, so it is a behaviour change for the desktop app and the CLI too.
+- **Slint:** the action form sends each typed value as its kind of parameter
+  (`Workspace::typed_value`), and the palette leaves out the three actions
+  marked `palette: false` (`segment_update`, `segment_edit_v2`,
+  `segment_confirm`).
+- **Not following a rule, and why:** a Word document has no dry run in
+  `file_import` (its original goes into the asset store, which a transaction
+  cannot roll back) and a second import of it is refused rather than reported
+  as unchanged (the service does not compare the bytes); `file_reimport` and
+  a repeated `file_import` record a ledger operation even when nothing
+  changed; `segment_find` with a replacement that contains the search text
+  finds it again on a repeat.
+- **Still to move:** PR 2 (the rest of `segment_*`, bilingual import, the
+  exports, `segmentation_preview`, `pretranslate`, `prompt_*`, `character_*`,
+  archives, `git_checkpoint_create`) and PR 3 (`voice_*`, `mt_translate`).
+  The CLI's `segment find` still has its own matching loop (it searches
+  sources as well).
+
+Gates, Windows, low priority, target `D:\build\housecat\target-registry`:
+
+- `cargo test --workspace --no-fail-fast` before merging `b4e48c7`: 1568
+  passed, 0 failed (log `D:\build\housecat\logs\reg-ws2.out`).
+- The same after merging `b4e48c7`: 1567 passed, 3 failed
+  (`reg-ws3.out`). The three are the scenarios in
+  `crates/housecat-headless/tests/mcp_stdio.rs`, each a 30-second timeout
+  waiting for the server while the machine was at full load and this run was
+  at below-normal priority. Run again on their own straight afterwards: 3
+  passed (`reg-r4.out`). An earlier loaded run showed the same timeout once,
+  and one failure in
+  `db::project_backup::tests::recovery_publication_zero_row_transition_keeps_promoted_destination`
+  that passed on its own and in both later runs.
+- `cargo clippy --workspace --all-targets`: finished with no errors (read
+  from the log; the wrapper script does not report cargo's exit code
+  reliably).
+- `cargo test --manifest-path crates/housecat-slint/Cargo.toml`: 9 passed.
+- Byron's `cross_app_mcp` at `e9f34fd` against this branch's binary (before
+  the merge of `b4e48c7`, which changed no headless code): 1 passed.
+- `npm` checks were not run beyond `npm run build` (for `dist/`): nothing
+  under `src/` changed.
 
 ## Open items
 
@@ -740,7 +819,7 @@ lane agent.
 - H-29 follow-up: the project archive refuses a project that holds a Byron
   kit because it does not carry the Byron tables. Carry them in the archive;
   scheduled after the MCP kit tools.
-- The 64 MCP tools still written by hand (no dry runs, no `next`).
+- The 34 MCP tools still written by hand (no dry runs, no `next`).
 - The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.

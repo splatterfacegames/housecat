@@ -417,7 +417,10 @@ fn every_adapter_reaches_the_shared_confirm_service() {
     let adapters = [
         "src-tauri/src/commands/segment.rs",
         "crates/housecat-headless/src/cli/segment.rs",
-        "crates/housecat-headless/src/mcp/server.rs",
+        // The MCP tool `segment_confirm` is an action in the registry: the
+        // server writes nothing for it, so the registry's function is the
+        // adapter.
+        "crates/housecat-core/src/services/actions/segment.rs",
     ];
     for adapter in adapters {
         let source = std::fs::read_to_string(repo.join(adapter))
@@ -481,7 +484,8 @@ fn every_adapter_reaches_the_shared_reconciliation_service() {
     let adapters = [
         "src-tauri/src/commands/file.rs",
         "crates/housecat-headless/src/cli/file.rs",
-        "crates/housecat-headless/src/mcp/server.rs",
+        // The MCP tool `file_reimport` is an action in the registry.
+        "crates/housecat-core/src/services/actions/file.rs",
     ];
     for adapter in adapters {
         let source = std::fs::read_to_string(repo.join(adapter))
@@ -558,16 +562,21 @@ fn every_adapter_reaches_the_shared_variant_service() {
             .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
         // An adapter either does it itself or, since import and export moved
         // into `services::file_io`, calls the one service that does.
+        // The MCP server's `file_import` and `file_export` are actions in
+        // the registry (`services::actions`), which every registry front end
+        // dispatches to; the registry's own calls are checked below.
+        let registry_tool = |name: &str| {
+            adapter.ends_with("mcp/server.rs")
+                && source.contains("services::actions::find(")
+                && !source.contains(&format!("\"{name}\" =>"))
+        };
         assert!(
-            source.contains("index_po_file_variants") || source.contains("file_io::import_file("),
+            source.contains("index_po_file_variants")
+                || source.contains("file_io::import_file(")
+                || registry_tool("file_import"),
             "{adapter} imports without making plural forms editable",
         );
-        // The MCP server's `file_export` is an action in the registry
-        // (`services::actions`), which every registry front end dispatches
-        // to; the registry's export is checked below.
-        let through_registry = adapter.ends_with("mcp/server.rs")
-            && source.contains("services::actions::find(")
-            && !source.contains("\"file_export\" =>");
+        let through_registry = registry_tool("file_export");
         assert!(
             source.contains("project_file_variants")
                 || source.contains("file_io::export_file(")
@@ -575,8 +584,13 @@ fn every_adapter_reaches_the_shared_variant_service() {
             "{adapter} exports without reading the variant rows",
         );
     }
-    let registry = std::fs::read_to_string(repo.join("crates/housecat-core/src/services/actions.rs"))
-        .expect("services/actions.rs is readable");
+    let registry =
+        std::fs::read_to_string(repo.join("crates/housecat-core/src/services/actions/file.rs"))
+            .expect("services/actions/file.rs is readable");
+    assert!(
+        registry.contains("file_io::import_file_with("),
+        "the registry's file_import does not call the shared import service",
+    );
     assert!(
         registry.contains("id: \"file_export\"") && registry.contains("file_io::export_file("),
         "the registry's file_export does not call the shared export",

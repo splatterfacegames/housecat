@@ -19,13 +19,13 @@ use regex::Regex;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::db::{Database, DbError, SegmentRepository};
+use crate::db::{Commit, Database, DbError, SegmentRepository};
 use crate::models::operation_v2::TargetState;
 use crate::models::{
     ActorId, ApplyOutcome, EditSegmentRequestV2, OperationId, RevisionToken, Segment,
     SegmentPatchV2, TargetChangeV2,
 };
-use crate::services::edit::{apply_edit_v2, EditServiceError};
+use crate::services::edit::{apply_edit_v2_with, EditServiceError};
 
 /// Outcome of applying a replacement to one segment's target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,34 @@ impl ReplaceReport {
     }
 }
 
+/// One place `pattern` matched in a segment's target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FoundMatch {
+    pub segment_id: Uuid,
+    pub segment_index: u32,
+    pub matched: String,
+}
+
+/// Every match of `pattern` in the targets of `project_id`, in segment order.
+/// Reads only.
+pub fn find_in_project(
+    db: &Database,
+    project_id: Uuid,
+    pattern: &Regex,
+) -> Result<Vec<FoundMatch>, DbError> {
+    let segments = SegmentRepository::new(db).list_segments_by_project(&project_id)?;
+    Ok(segments
+        .iter()
+        .flat_map(|segment| {
+            pattern.find_iter(&segment.target).map(|found| FoundMatch {
+                segment_id: segment.id,
+                segment_index: segment.index,
+                matched: found.as_str().to_string(),
+            })
+        })
+        .collect())
+}
+
 /// Replace `pattern` with `replacement` in every eligible target of
 /// `project_id`. Each changed segment is one schema-2 edit operation with a
 /// fresh operation ID, attributed to `actor`, revision-checked against the
@@ -143,6 +171,21 @@ pub fn replace_in_project(
     pattern: &Regex,
     replacement: &str,
     options: ReplaceOptions,
+) -> Result<ReplaceReport, FindReplaceError> {
+    replace_in_project_with(db, actor, project_id, pattern, replacement, options, Commit::Write)
+}
+
+/// [`replace_in_project`], kept or rolled back. With [`Commit::RollBack`]
+/// every edit runs through the edit service and is rolled back, so the report
+/// lists exactly the replacements and skips a real run would produce.
+pub fn replace_in_project_with(
+    db: &Database,
+    actor: &ActorId,
+    project_id: Uuid,
+    pattern: &Regex,
+    replacement: &str,
+    options: ReplaceOptions,
+    commit: Commit,
 ) -> Result<ReplaceReport, FindReplaceError> {
     let segments = SegmentRepository::new(db).list_segments_by_project(&project_id)?;
     let mut report = ReplaceReport::default();
@@ -157,7 +200,7 @@ pub fn replace_in_project(
             continue;
         };
         let operation_id = OperationId(Uuid::new_v4());
-        let outcome = apply_edit_v2(
+        let outcome = apply_edit_v2_with(
             db,
             &EditSegmentRequestV2 {
                 operation_id,
@@ -170,6 +213,8 @@ pub fn replace_in_project(
                 },
                 draft_key: None,
             },
+            None,
+            commit,
         )?;
         match outcome {
             ApplyOutcome::Applied { value, .. } => report.applied.push(AppliedReplacement {
@@ -263,6 +308,7 @@ mod project_tests {
 
     use super::*;
     use crate::db::Database;
+    use crate::services::edit::apply_edit_v2;
 
     fn seed(db: &Database) -> (Uuid, Uuid) {
         let project = Uuid::new_v4();

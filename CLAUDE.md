@@ -152,7 +152,8 @@ User types in TargetEditor
 ## Extending the Codebase
 
 **Adding an operation:** new operations go in the action registry,
-`crates/housecat-core/src/services/actions.rs`: one entry (id, title,
+`crates/housecat-core/src/services/actions/` (the engine in `mod.rs`, the
+actions one module per area beside it): one entry (id, title,
 description, parameters, a function over a service) and the MCP tool, the
 `housecat-headless do <action>` subcommand and the Slint palette entry are
 generated from it. A write must honour `dry_run`, report `changed`, be safe to

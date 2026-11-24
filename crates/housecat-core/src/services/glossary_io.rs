@@ -8,7 +8,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::db::{glossary_repo, Database, DbError, GlossaryRepository};
+use crate::db::{glossary_repo, Commit, Database, DbError, GlossaryRepository};
 use crate::models::{GlossaryEntry, PartOfSpeech};
 use crate::parser::{ParsedTermEntry, ParsedTermbase, ParserError, TermbaseParser, TbxParser};
 
@@ -95,11 +95,46 @@ pub fn import_tbx(
     glossary_id: Uuid,
     path: &Path,
 ) -> Result<usize, TbxIoError> {
+    let options = TbxImportOptions { commit: Commit::Write, skip_existing: true };
+    Ok(import_tbx_with(db, glossary_id, path, options)?.imported)
+}
+
+/// How [`import_tbx_with`] treats what it read.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TbxImportOptions {
+    /// Keep the import or roll it back (a preview).
+    pub commit: Commit,
+    /// Leave out an entry the glossary already holds with the same terms and
+    /// descriptive fields, so importing the same file again adds nothing.
+    /// [`import_tbx`], which the desktop app, the CLI and the registry action
+    /// all reach, sets it.
+    pub skip_existing: bool,
+}
+
+/// What [`import_tbx_with`] did, or with a rollback what it would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct TbxImportReport {
+    /// Entries in the file that have a source term.
+    pub read: usize,
+    /// Entries added to the glossary.
+    pub imported: usize,
+    /// Entries left out because the glossary already held them.
+    pub skipped: usize,
+}
+
+/// [`import_tbx`] with a say in whether the import is kept and whether
+/// entries the glossary already holds are added again. One transaction.
+pub fn import_tbx_with(
+    db: &Database,
+    glossary_id: Uuid,
+    path: &Path,
+    options: TbxImportOptions,
+) -> Result<TbxImportReport, TbxIoError> {
     let repo = GlossaryRepository::new(db);
     repo.get_glossary(&glossary_id)?.ok_or(TbxIoError::GlossaryNotFound)?;
 
     let parsed = TbxParser::new().parse_file(path)?;
-    let entries: Vec<GlossaryEntry> = parsed
+    let mut entries: Vec<GlossaryEntry> = parsed
         .entries
         .iter()
         // An untranslated term is pending work, not absent data: entries keep
@@ -109,7 +144,16 @@ pub fn import_tbx(
         .map(|parsed| imported_entry(glossary_id, parsed))
         .collect();
 
-    Ok(repo.bulk_add_entries(&entries)?)
+    let read = entries.len();
+    let mut conn = db.get()?;
+    let tx = conn.transaction().map_err(DbError::from)?;
+    if options.skip_existing {
+        let stored = glossary_repo::stored_entry_keys(&tx, &glossary_id)?;
+        entries.retain(|entry| !stored.contains(&glossary_repo::entry_key(entry)));
+    }
+    let imported = glossary_repo::insert_entries(&tx, &entries)?;
+    options.commit.finish(tx).map_err(DbError::from)?;
+    Ok(TbxImportReport { read, imported, skipped: read - imported })
 }
 
 /// Export the glossary `glossary_id` to a TBX file at `path`.

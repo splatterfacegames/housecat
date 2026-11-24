@@ -384,16 +384,14 @@ async fn stdio_handshake_lists_tools_and_honors_the_session_project() {
 
     // --- project_open then segment_list without a project_id --------------
     // Without a session project and without an explicit id there is nothing
-    // to resolve, so the call must be rejected rather than guess.
-    let rejected = server
-        .try_request(
-            "tools/call",
-            json!({ "name": "segment_list", "arguments": {} }),
-        )
-        .await;
+    // to resolve, so the call is refused rather than guessed at: a tool
+    // result with `isError` that says what to pass, not a protocol error.
+    let (failed, rejected) = server.call_tool_outcome("segment_list", json!({})).await;
+    assert!(failed, "segment_list should fail before project_open: {rejected}");
+    assert_eq!(rejected["error"], "`segment_list` needs `project_id`.");
     assert!(
-        rejected.is_err(),
-        "segment_list should fail before project_open: {rejected:?}"
+        rejected["next"].as_str().is_some_and(|next| next.contains("project_list")),
+        "{rejected}"
     );
 
     let opened = server
@@ -505,21 +503,51 @@ async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
         .await;
     assert!(failed, "a stale edit is a structured tool error: {conflict}");
     assert_eq!(conflict["outcome"]["conflict"]["entity_ids"][0], first);
+    // ...that also says what to do about it.
+    assert!(
+        conflict["next"].as_str().is_some_and(|next| next.contains("segment_get")),
+        "{conflict}"
+    );
 
-    // A forged actor is refused at the protocol boundary.
-    let forged = server
-        .try_request(
-            "tools/call",
-            json!({ "name": "segment_edit_v2", "arguments": {
+    // A forged actor is refused before anything runs: the tool has no such
+    // argument, and the refusal lists the ones it has.
+    let (failed, forged) = server
+        .call_tool_outcome(
+            "segment_edit_v2",
+            json!({
                 "segment_id": first,
                 "operation_id": uuid::Uuid::new_v4().to_string(),
                 "expected_revision": 1,
                 "patch": { "target": "unset" },
                 "actor_id": "mcp:forged",
-            }}),
+            }),
         )
         .await;
-    assert!(forged.is_err(), "forged actor_id must be rejected: {forged:?}");
+    assert!(failed, "forged actor_id must be rejected: {forged}");
+    assert!(forged["error"].as_str().is_some_and(|error| error.contains("`actor_id`")), "{forged}");
+
+    // A dry run of an edit says what it would do, writes nothing, and leaves
+    // its operation id free for the real call.
+    let dry_id = uuid::Uuid::new_v4().to_string();
+    let dry_args = json!({
+        "segment_id": first,
+        "operation_id": dry_id,
+        "expected_revision": 1,
+        "patch": { "target": { "set": "Hello again" } },
+    });
+    let mut dry = dry_args.clone();
+    dry["dry_run"] = json!(true);
+    let (failed, preview) = server.call_tool_outcome("segment_edit_v2", dry).await;
+    assert!(!failed, "{preview}");
+    assert_eq!(preview["changed"], false, "{preview}");
+    assert_eq!(preview["outcome"]["applied"]["value"]["segment"]["target"], "Hello again");
+    let unchanged = server.call_tool("segment_get", json!({ "id": first })).await;
+    assert_eq!(unchanged["current"]["revision"], 1, "a dry run wrote the segment");
+    assert_eq!(unchanged["current"]["target"], "");
+    let (failed, real) = server.call_tool_outcome("segment_edit_v2", dry_args).await;
+    assert!(!failed, "the dry run used up the operation id: {real}");
+    assert_eq!(real["changed"], true);
+    assert_eq!(real["outcome"]["applied"]["value"]["segment"]["revision"], 2);
 
     // The V1 tool name still runs V1 and its receipt carries no presence.
     let (failed, v1) = server

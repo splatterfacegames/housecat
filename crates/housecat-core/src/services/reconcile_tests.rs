@@ -515,6 +515,7 @@ fn a_failure_mid_reconciliation_leaves_the_project_exactly_as_it_was() {
         &fixture.db,
         &fixture.request(),
         Some(&|| Err(ReconcileError::SourceUnavailable(PathBuf::from("injected")))),
+        crate::db::Commit::Write,
     )
     .unwrap_err();
     assert_eq!(error.code(), "source_unavailable");

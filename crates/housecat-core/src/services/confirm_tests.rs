@@ -438,6 +438,7 @@ fn a_failed_tm_write_rolls_back_the_status() {
         &fx.db,
         &request(seg.id),
         Some(&|| Err(ConfirmError::SegmentNotFound(Uuid::nil()))),
+        crate::db::Commit::Write,
     );
 
     assert!(result.is_err(), "{result:?}");
@@ -714,6 +715,7 @@ fn a_failed_confirm_leaves_neither_a_journal_row_nor_a_unit() {
         &fx.db,
         &request(seg.id),
         Some(&|| Err(ConfirmError::SegmentNotFound(Uuid::nil()))),
+        crate::db::Commit::Write,
     );
 
     assert!(result.is_err(), "{result:?}");

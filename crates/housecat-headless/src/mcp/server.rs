@@ -14,6 +14,12 @@
 //! **stdout is the JSON-RPC transport.** Nothing in this process may print to
 //! stdout while the server is running; diagnostics go to stderr.
 //!
+//! Most tools are not written here at all: every action in
+//! `housecat_core::services::actions` is a tool, with the schema, the
+//! description, the dry run and the `{ error, next }` refusals the registry
+//! gives it (`run_action`). What is written here is `project_open` (session
+//! state) and the tools that have not moved yet.
+//!
 //! Business logic lives in `housecat_core::services`. The tools here parse
 //! arguments, call a service or a repository, and serialize the result — they
 //! do not reimplement orchestration. In particular `pretranslate` calls
@@ -87,36 +93,6 @@ fn p_bool(description: &str) -> Value {
 
 fn p_str_array(description: &str) -> Value {
     json!({ "type": "array", "items": { "type": "string" }, "description": description })
-}
-
-/// Schema for a schema-2 segment patch. `target` is the presence-carrying
-/// field; the rest mirror the schema-1 patch and default to keep.
-fn p_patch_v2() -> Value {
-    json!({
-        "type": "object",
-        "description": "Schema-2 patch. `target` states presence explicitly and is required \
-                        to be one of: \"keep\", {\"set\": \"text\"} (present, may be empty), \
-                        \"unset\" (absent). Other fields default to \"keep\".",
-        "properties": {
-            "target": {
-                "oneOf": [
-                    {"type": "string", "enum": ["keep", "unset"]},
-                    {"type": "object", "properties": {"set": {"type": "string"}},
-                        "required": ["set"], "additionalProperties": false}
-                ],
-                "description": "\"keep\" | {\"set\": \"text\"} | \"unset\""
-            },
-            "status": {"description": "\"keep\" | {\"set\": \"draft|translated|reviewed|approved|rejected\"}"},
-            "locked": {"description": "\"keep\" | {\"set\": true|false}"},
-            "notes": {"description": "\"keep\" | {\"set\": [note...]}"},
-            "match_info": {"description": "\"keep\" | {\"set\": match|null}"},
-            "voice": {"description": "\"keep\" | {\"set\": voice assignment}"},
-            "append_note": {"type": "object", "properties": {
-                "content": {"type": "string"},
-                "note_type": {"type": "string", "enum": ["comment", "instruction", "warning", "context"]}
-            }}
-        }
-    })
 }
 
 /// Description appended to every `project_id` argument that may be omitted.
@@ -229,29 +205,6 @@ fn outcome_response(envelope: Value, applied: bool) -> Result<CallToolResponse, 
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct McpEditRequestV2 {
-    segment_id: Uuid,
-    operation_id: housecat_core::models::OperationId,
-    expected_revision: housecat_core::models::RevisionToken,
-    patch: housecat_core::models::SegmentPatchV2,
-    #[serde(default)]
-    draft_key: Option<housecat_core::models::DraftKey>,
-}
-
-/// Arguments for `segment_confirm`. `tm_id` names a destination outright;
-/// omitted, the project's own links decide.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpConfirmRequest {
-    segment_id: Uuid,
-    operation_id: housecat_core::models::OperationId,
-    expected_revision: housecat_core::models::RevisionToken,
-    #[serde(default)]
-    tm_id: Option<Uuid>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct McpBatchRequestV2 {
     operation_id: housecat_core::models::OperationId,
     #[serde(default)]
@@ -286,19 +239,6 @@ struct McpResumeRequestV2 {
     operation_id: housecat_core::models::OperationId,
     #[serde(default)]
     project_id: Option<Uuid>,
-}
-
-fn parse_status(raw: &str) -> Result<housecat_core::models::SegmentStatus, ErrorData> {
-    use housecat_core::models::SegmentStatus;
-    match raw {
-        "draft" => Ok(SegmentStatus::Draft),
-        "translated" => Ok(SegmentStatus::Translated),
-        "reviewed" => Ok(SegmentStatus::Reviewed),
-        "approved" => Ok(SegmentStatus::Approved),
-        other => Err(invalid(format!(
-            "unknown status `{other}`; expected draft, translated, reviewed or approved"
-        ))),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,25 +322,38 @@ impl HousecatMcp {
         spec: &housecat_core::services::actions::Spec,
         params: &JsonObject,
     ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::actions::{self, Context};
+        use housecat_core::services::actions;
 
         let mut arguments = params.clone();
-        let wants_project = spec
-            .params
-            .iter()
-            .any(|param| param.name == "project_id" && param.context == Some(Context::Project));
-        if wants_project && arguments.get("project_id").is_none_or(Value::is_null) {
-            if let Some(project_id) = self.session.read().await.project_id {
-                arguments.insert("project_id".into(), Value::String(project_id.to_string()));
+        if let Some(param) = session_project_param(spec) {
+            // Absent, null and the empty string all mean "not given", under
+            // the parameter's own name or any older spelling of it.
+            let given = std::iter::once(param.name).chain(param.aliases.iter().copied()).any(|name| {
+                arguments
+                    .get(name)
+                    .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+            });
+            if !given {
+                if let Some(project_id) = self.session.read().await.project_id {
+                    arguments.insert(param.name.into(), Value::String(project_id.to_string()));
+                }
             }
         }
-        Ok(match actions::run(&self.rt.db, spec.id, &arguments, "mcp:local") {
-            Ok(value) => CallToolResult::structured(value),
-            Err(failure) => CallToolResult::structured_error(
+        // An action is synchronous and may be long (a 100,000-unit TMX
+        // import), so it runs off the async workers.
+        let db = Arc::clone(&self.rt.db);
+        let id = spec.id;
+        let outcome =
+            tokio::task::spawn_blocking(move || actions::run(&db, id, &arguments, "mcp:local"))
+                .await
+                .map_err(internal)?;
+        match outcome {
+            Ok(value) => Self::json_response(value),
+            Err(failure) => Ok(CallToolResult::structured_error(
                 serde_json::to_value(&failure).map_err(internal)?,
-            ),
+            )
+            .into()),
         }
-        .into())
     }
 
     /// A successful result. A JSON object is returned as structured content
@@ -438,21 +391,28 @@ fn tools() -> Vec<Tool> {
 /// `project_id` the session project can stand in for is not `required`,
 /// because after `project_open` a caller may leave it out.
 fn action_schema(spec: &housecat_core::services::actions::Spec) -> JsonObject {
-    use housecat_core::services::actions::{input_schema, Context};
+    use housecat_core::services::actions::input_schema;
     let mut schema = match input_schema(spec) {
         Value::Object(map) => map,
         _ => JsonObject::new(),
     };
-    let session_backed = spec
-        .params
-        .iter()
-        .any(|param| param.name == "project_id" && param.context == Some(Context::Project));
-    if session_backed {
+    if let Some(param) = session_project_param(spec) {
         if let Some(Value::Array(required)) = schema.get_mut("required") {
-            required.retain(|name| name != "project_id");
+            required.retain(|name| name != param.name);
         }
     }
     schema
+}
+
+/// The parameter of an action that the session project (`project_open`) can
+/// stand in for: the one the registry says the open project supplies. It is
+/// `project_id` everywhere except `project_get`, which has always called it
+/// `id`.
+fn session_project_param(
+    spec: &housecat_core::services::actions::Spec,
+) -> Option<&'static housecat_core::services::actions::Param> {
+    use housecat_core::services::actions::Context;
+    spec.params.iter().find(|param| param.context == Some(Context::Project))
 }
 
 /// The tools that predate the action registry and are still dispatched by
@@ -467,128 +427,7 @@ fn hand_written_tools() -> Vec<Tool> {
                 &["project_id"],
             ),
         ),
-        Tool::new(
-            "project_list",
-            "List all translation projects",
-            no_args(),
-        ),
-        Tool::new(
-            "project_get",
-            "Get a project by ID",
-            schema(json!({ "id": p_str(SESSION_PROJECT_NOTE) }), &[]),
-        ),
-        Tool::new(
-            "project_create",
-            "Create a new translation project (initializes a git repository)",
-            schema(
-                json!({
-                    "name": p_str("Project name"),
-                    "source_lang": p_str("Source language code (e.g. ja-JP)"),
-                    "target_lang": p_str("Target language code (e.g. en-US)"),
-                    "path": p_str("Directory path for the project"),
-                }),
-                &["name", "source_lang", "target_lang", "path"],
-            ),
-        ),
-        Tool::new(
-            "project_stats",
-            "Get detailed project statistics",
-            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
-        ),
-        Tool::new(
-            "project_files",
-            "List files in a project",
-            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
-        ),
-        Tool::new(
-            "segment_list",
-            "List segments in a project with optional status filter",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "status": p_str("Filter: draft, translated, reviewed, approved"),
-                    "limit": p_int("Max results (default 20)"),
-                }),
-                &[],
-            ),
-        ),
-        Tool::new(
-            "segment_get",
-            "Get a segment together with its neighbouring segments",
-            schema(json!({ "id": p_str("Segment UUID") }), &["id"]),
-        ),
-        Tool::new(
-            "segment_update",
-            "Update a segment using its caller-observed revision and a stable retry operation UUID",
-            schema(
-                json!({
-                    "id": p_str("Segment UUID"),
-                    "target": p_str("Translated text"),
-                    "status": {"type": "string", "enum": ["draft", "translated", "reviewed", "approved", "rejected"],
-                        "description": "Segment status (default translated)"},
-                    "expected_revision": p_int("Revision returned by the segment read this edit is based on"),
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact edit"},
-                }),
-                &["id", "target", "expected_revision", "operation_id"],
-            ),
-        ),
-        Tool::new(
-            "segment_find",
-            "Find and optionally replace text in project segment targets",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "find": p_str("Text to find"),
-                    "replace": p_str("Text to replace with (omit for a dry run)"),
-                    "regex": p_bool("Treat `find` as a regular expression"),
-                    "case_sensitive": p_bool("Case sensitive matching"),
-                }),
-                &["find"],
-            ),
-        ),
         // -- schema 2: explicit target presence ------------------------------
-        Tool::new(
-            "segment_edit_v2",
-            "Edit one segment with an explicit target presence. `patch.target` must be \
-             `\"keep\"`, `{\"set\": \"text\"}` (present; an empty string is an intentionally \
-             empty translation) or `\"unset\"` (absent, untranslated). Presence is never \
-             inferred from the text. Returns `{operation_id, outcome}`; an applied receipt \
-             carries the segment with `target_present`.",
-            schema(
-                json!({
-                    "segment_id": p_str("Segment UUID"),
-                    "expected_revision": p_int("Revision returned by the segment read this edit is based on"),
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact edit"},
-                    "patch": p_patch_v2(),
-                    "draft_key": p_str("Optional draft key"),
-                }),
-                &["segment_id", "expected_revision", "operation_id", "patch"],
-            ),
-        ),
-        Tool::new(
-            "segment_confirm",
-            "Confirm one segment: mark it reviewed and file its translation in the project's \
-             writable project TM, in a single transaction — if the TM write is refused the \
-             status change is rolled back with it. The destination is resolved from the \
-             project's own links (a Master or Reference memory, and a read-only link, are \
-             never destinations); pass `tm_id` to name one instead, and an ineligible one \
-             fails the confirm. Target presence is read as a pair and never inferred from \
-             the text: a confirm whose target is absent, or present but empty (a deliberate \
-             empty translation), succeeds and learns nothing. Returns a receipt: \
-             `{revision, status, status_changed, tm, learned, not_learned}`.",
-            schema(
-                json!({
-                    "segment_id": p_str("Segment UUID"),
-                    "expected_revision": p_int("Revision returned by the segment read this confirm is based on"),
-                    "operation_id": {"type": "string", "format": "uuid",
-                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact confirm"},
-                    "tm_id": p_str("Optional project TM UUID to file the unit in"),
-                }),
-                &["segment_id", "expected_revision", "operation_id"],
-            ),
-        ),
         Tool::new(
             "segment_batch_v2",
             "Propagate a donor's target to recipients with the same source, with explicit \
@@ -658,18 +497,6 @@ fn hand_written_tools() -> Vec<Tool> {
                 &["operation_id"],
             ),
         ),
-        Tool::new("tm_list", "List all translation memories", no_args()),
-        Tool::new(
-            "tm_import_tmx",
-            "Import a local TMX file into a translation memory",
-            schema(
-                json!({
-                    "tm_id": p_str("Translation memory UUID"),
-                    "file_path": p_str("Path to the local TMX file"),
-                }),
-                &["tm_id", "file_path"],
-            ),
-        ),
         Tool::new(
             "tm_import_bilingual",
             "Import a bilingual document (XLIFF, CSV, PO, XLSX, ...) into a translation memory.              One transaction: a failure anywhere leaves the memory exactly as it was. Rows with              no source or no translation are skipped, but still count as neighbours, so imported              units carry context and can reach 101%/102% later.",
@@ -693,155 +520,6 @@ fn hand_written_tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
-            "tm_find_matches",
-            "Find TM matches for a source text (102/101/100/fuzzy hierarchy)",
-            schema(
-                json!({
-                    "text": p_str("Source text to match"),
-                    "source_lang": p_str("Source language code"),
-                    "target_lang": p_str("Target language code"),
-                    "tm_ids": p_str_array("TM UUIDs to search"),
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "preceding": p_str("Source text of the preceding segment (enables 101%/102%)"),
-                    "following": p_str("Source text of the following segment (enables 102%)"),
-                    "threshold": p_int("Fuzzy threshold (default 75)"),
-                    "segment_id": p_str(
-                        "Optional segment UUID to match in that segment's voice scope. \
-                         When given, an exact match stored under a different character or \
-                         phase comes back as `exact_out_of_voice` at a reduced score instead \
-                         of a clean 100%. Omit it and matching behaves exactly as before.",
-                    ),
-                }),
-                &["text", "source_lang", "target_lang", "tm_ids"],
-            ),
-        ),
-        Tool::new(
-            "tm_concordance",
-            "Full-text search across translation memories",
-            schema(
-                json!({
-                    "query": p_str("Search query"),
-                    "source_lang": p_str("Source language code"),
-                    "target_lang": p_str("Target language code"),
-                    "tm_ids": p_str_array("TM UUIDs to search"),
-                    "limit": p_int("Max results (default 50)"),
-                }),
-                &["query", "source_lang", "target_lang", "tm_ids"],
-            ),
-        ),
-        Tool::new(
-            "project_tm_links",
-            "List the memories linked to a project, in priority order, with read_only",
-            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
-        ),
-        Tool::new(
-            "project_tm_link",
-            "Link a translation memory to a project. `project_tm_links` is the authority \
-             for which memories a project has; ProjectSettings.tm_ids is a mirror the same \
-             service rewrites in the same transaction. Linking a memory that does not exist, \
-             or one that is already linked, is an error.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "tm_id": p_str("TM UUID to link"),
-                    "priority": p_int("Search priority, lower first; defaults to appended"),
-                    "read_only": p_bool(
-                        "The project may search this memory but must never write to it. \
-                         A read-only link is never a confirm destination.",
-                    ),
-                }),
-                &["tm_id"],
-            ),
-        ),
-        Tool::new(
-            "project_tm_unlink",
-            "Unlink a translation memory from a project. The memory itself is untouched.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "tm_id": p_str("TM UUID to unlink"),
-                }),
-                &["tm_id"],
-            ),
-        ),
-        Tool::new(
-            "project_tm_relink",
-            "Change a project TM link's priority or its read-only flag; an omitted field \
-             is left as it is",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "tm_id": p_str("TM UUID whose link to change"),
-                    "priority": p_int("New search priority"),
-                    "read_only": p_bool("New read-only flag"),
-                }),
-                &["tm_id"],
-            ),
-        ),
-        Tool::new("glossary_list", "List all glossaries", no_args()),
-        Tool::new(
-            "glossary_entries",
-            "List entries in a glossary",
-            schema(
-                json!({ "glossary_id": p_str("Glossary UUID") }),
-                &["glossary_id"],
-            ),
-        ),
-        Tool::new(
-            "glossary_match",
-            "Recognize a project's approved glossary terms in text, with spans",
-            schema(
-                json!({
-                    "text": p_str("Source text to recognize terms in"),
-                    "target": p_str("Optional target text, for target-side hits"),
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                }),
-                &["text"],
-            ),
-        ),
-        Tool::new(
-            "project_glossary_links",
-            "List the glossaries linked to a project, in priority order",
-            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
-        ),
-        Tool::new(
-            "project_glossary_link",
-            "Link a glossary to a project. `project_glossary_links` is the authority for              which glossaries a project has; ProjectSettings.glossary_ids is a mirror the              same service rewrites in the same transaction. Linking a glossary that does              not exist, or one that is already linked, is an error.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "glossary_id": p_str("Glossary UUID to link"),
-                    "priority": p_int(
-                        "Precedence, lower first; defaults to appended. When two linked                          glossaries define the same term, the lower priority wins.",
-                    ),
-                }),
-                &["glossary_id"],
-            ),
-        ),
-        Tool::new(
-            "project_glossary_unlink",
-            "Unlink a glossary from a project. The glossary itself is untouched.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "glossary_id": p_str("Glossary UUID to unlink"),
-                }),
-                &["glossary_id"],
-            ),
-        ),
-        Tool::new(
-            "project_glossary_reprioritise",
-            "Change a project glossary link's priority, which decides which glossary wins              when two define the same term",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "glossary_id": p_str("Glossary UUID whose link to change"),
-                    "priority": p_int("New precedence, lower first"),
-                }),
-                &["glossary_id", "priority"],
-            ),
-        ),
-        Tool::new(
             "segmentation_preview",
             "Show the sentence boundaries a project's segmentation rules would produce for a              text, without changing anything. Use it to check an abbreviation exception before              it rewrites a file",
             schema(
@@ -853,17 +531,6 @@ fn hand_written_tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
-            "glossary_import_tbx",
-            "Import a local TBX file into a glossary",
-            schema(
-                json!({
-                    "glossary_id": p_str("Glossary UUID"),
-                    "file_path": p_str("Path to the local TBX file"),
-                }),
-                &["glossary_id", "file_path"],
-            ),
-        ),
-        Tool::new(
             "glossary_export_tbx",
             "Export a glossary to a local TBX file",
             schema(
@@ -872,17 +539,6 @@ fn hand_written_tools() -> Vec<Tool> {
                     "output_path": p_str("Path for the local TBX file"),
                 }),
                 &["glossary_id", "output_path"],
-            ),
-        ),
-        Tool::new(
-            "qa_check",
-            "Run QA checks on a segment or on a whole project",
-            schema(
-                json!({
-                    "segment_id": p_str("Segment UUID (checks one segment)"),
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                }),
-                &[],
             ),
         ),
         Tool::new(
@@ -967,27 +623,6 @@ fn hand_written_tools() -> Vec<Tool> {
                     }),
                 }),
                 &["provider", "text", "source_lang", "target_lang"],
-            ),
-        ),
-        Tool::new(
-            "file_import",
-            "Import a bilingual or localization file into a project as segments",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "file_path": p_str("Path to the file to import"),
-                }),
-                &["file_path"],
-            ),
-        ),
-        Tool::new(
-            "file_reimport",
-            "Reimport a project file from disk, reconciling it against the stored segments              instead of replacing them. Incoming units are matched by the parser-supplied              external id where the format gives a stable one, then by exact source text, then by              position; an unchanged unit keeps its identity, target presence pair, status, notes,              lock, speaker, phase and revision history; a unit whose source changed keeps its              translation and is flagged `rejected` for review; a unit that left the source and              carried work is retained in the operation ledger. One transaction, one ledger              operation. A preserved DOCX is refused: a second import is a new document epoch.",
-            schema(
-                json!({
-                    "file_id": p_str("Project file UUID"),
-                }),
-                &["file_id"],
             ),
         ),
         Tool::new(
@@ -1292,50 +927,20 @@ impl HousecatMcp {
         }
         match name {
             "project_open" => self.project_open(params).await,
-            "project_list" => self.project_list().await,
-            "project_get" => self.project_get(params).await,
-            "project_create" => self.project_create(params).await,
-            "project_stats" => self.project_stats(params).await,
-            "project_files" => self.project_files(params).await,
-            "segment_list" => self.segment_list(params).await,
-            "segment_get" => self.segment_get(params).await,
-            "segment_update" => self.segment_update(params).await,
-            "segment_find" => self.segment_find(params).await,
-            "segment_edit_v2" => self.segment_edit_v2(params).await,
-            "segment_confirm" => self.segment_confirm(params).await,
             "segment_batch_v2" => self.segment_batch_v2(params).await,
             "segment_grid_v2" => self.segment_grid_v2(params).await,
             "segment_undo_v2" => self.segment_undo_v2(params).await,
             "segment_resume_v2" => self.segment_resume_v2(params).await,
-            "tm_list" => self.tm_list().await,
-            "tm_import_tmx" => self.tm_import_tmx(params).await,
             "tm_import_bilingual" => self.tm_import_bilingual(params).await,
             "tm_export_tmx" => self.tm_export_tmx(params).await,
-            "tm_find_matches" => self.tm_find_matches(params).await,
-            "tm_concordance" => self.tm_concordance(params).await,
-            "project_tm_links" => self.project_tm_links(params).await,
-            "project_tm_link" => self.project_tm_link(params).await,
-            "project_tm_unlink" => self.project_tm_unlink(params).await,
-            "project_tm_relink" => self.project_tm_relink(params).await,
-            "glossary_list" => self.glossary_list().await,
-            "glossary_entries" => self.glossary_entries(params).await,
-            "glossary_match" => self.glossary_match(params).await,
-            "glossary_import_tbx" => self.glossary_import_tbx(params).await,
             "glossary_export_tbx" => self.glossary_export_tbx(params).await,
-            "project_glossary_links" => self.project_glossary_links(params).await,
-            "project_glossary_link" => self.project_glossary_link(params).await,
-            "project_glossary_unlink" => self.project_glossary_unlink(params).await,
-            "project_glossary_reprioritise" => self.project_glossary_reprioritise(params).await,
             "segmentation_preview" => self.segmentation_preview(params).await,
-            "qa_check" => self.qa_check(params).await,
             "character_list" => self.character_list(params).await,
             "character_get" => self.character_get(params).await,
             "prompt_list" => self.prompt_list().await,
             "prompt_render" => self.prompt_render(params).await,
             "pretranslate" => self.pretranslate(params).await,
             "mt_translate" => self.mt_translate(params).await,
-            "file_import" => self.file_import(params).await,
-            "file_reimport" => self.file_reimport(params).await,
             "segment_variants" => self.segment_variants(params).await,
             "segment_variant_edit" => self.segment_variant_edit(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
@@ -1384,253 +989,20 @@ impl HousecatMcp {
         }))
     }
 
-    // -- projects ---------------------------------------------------------
-
-    async fn project_list(&self) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::ProjectRepository;
-        let projects = ProjectRepository::new(&self.rt.db)
-            .list_projects()
-            .map_err(internal)?;
-        Self::ok(projects)
-    }
-
-    async fn project_get(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::ProjectRepository;
-        let id = self.project_id(params, &["id", "project_id"]).await?;
-        let project = ProjectRepository::new(&self.rt.db)
-            .get_project_with_live_stats(&id)
-            .map_err(internal)?;
-        Self::ok(project)
-    }
-
-    async fn project_create(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::ProjectRepository;
-        use housecat_core::models::{LanguageCode, Project};
-
-        let name = req_str(params, "name")?;
-        let source = LanguageCode::new(&req_str(params, "source_lang")?).map_err(invalid)?;
-        let target = LanguageCode::new(&req_str(params, "target_lang")?).map_err(invalid)?;
-        let path = PathBuf::from(req_str(params, "path")?);
-
-        if !path.exists() {
-            std::fs::create_dir_all(&path).map_err(internal)?;
-        }
-        if !housecat_core::git::GitRepo::is_repo(&path) {
-            housecat_core::git::GitRepo::init(&path).map_err(internal)?;
-        }
-
-        let project = Project::new(name, source, target, path);
-        ProjectRepository::new(&self.rt.db)
-            .create_project(&project)
-            .map_err(internal)?;
-        Self::ok(project)
-    }
-
-    async fn project_stats(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::core::segmentation::word_count;
-        use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::models::SegmentStatus;
-
-        let id = self.project_id(params, &["project_id"]).await?;
-        ProjectRepository::new(&self.rt.db)
-            .get_project(&id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("Project not found"))?;
-
-        let segments = SegmentRepository::new(&self.rt.db)
-            .list_segments_by_project(&id)
-            .map_err(internal)?;
-
-        let total = segments.len() as u32;
-        // Translated is presence, not text; word counts stay text-based.
-        let translated = segments.iter().filter(|s| s.target_present).count() as u32;
-        let total_words: u32 = segments.iter().map(|s| word_count(&s.source) as u32).sum();
-        let translated_words: u32 = segments
-            .iter()
-            .filter(|s| s.target_present)
-            .map(|s| word_count(&s.source) as u32)
-            .sum();
-        let count_status = |status: SegmentStatus| {
-            segments.iter().filter(|s| s.status == status).count() as u32
-        };
-
-        Self::json_response(json!({
-            "total_segments": total,
-            "translated": translated,
-            "approved": count_status(SegmentStatus::Approved),
-            "draft": count_status(SegmentStatus::Draft),
-            "reviewed": count_status(SegmentStatus::Reviewed),
-            "locked": segments.iter().filter(|s| s.locked).count() as u32,
-            "total_source_words": total_words,
-            "translated_source_words": translated_words,
-            "segment_progress": if total > 0 {
-                (translated as f32 / total as f32) * 100.0
-            } else {
-                0.0
-            },
-        }))
-    }
-
-    async fn project_files(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::ProjectRepository;
-        let id = self.project_id(params, &["project_id"]).await?;
-        let files = ProjectRepository::new(&self.rt.db)
-            .list_files(&id)
-            .map_err(internal)?;
-        Self::ok(files)
-    }
-
-    // -- segments ---------------------------------------------------------
-
-    async fn segment_list(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::SegmentRepository;
-
-        let id = self.project_id(params, &["project_id"]).await?;
-        let limit = opt_u64(params, "limit").unwrap_or(20) as usize;
-        let repo = SegmentRepository::new(&self.rt.db);
-
-        let segments = match opt_str(params, "status") {
-            Some(raw) => repo
-                .list_segments_by_status(&id, parse_status(&raw)?)
-                .map_err(internal)?,
-            None => repo.list_segments_by_project(&id).map_err(internal)?,
-        };
-
-        let total = segments.len();
-        let displayed: Vec<_> = segments.into_iter().take(limit).collect();
-
-        Self::json_response(json!({
-            "total": total,
-            "count": displayed.len(),
-            "segments": serde_json::to_value(&displayed).map_err(internal)?,
-        }))
-    }
-
-    async fn segment_get(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::SegmentRepository;
-
-        let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
-        let found = SegmentRepository::new(&self.rt.db)
-            .get_segment_with_context(&id)
-            .map_err(internal)?;
-
-        match found {
-            Some((previous, current, next)) => Self::json_response(json!({
-                "previous": serde_json::to_value(&previous).map_err(internal)?,
-                "current": serde_json::to_value(&current).map_err(internal)?,
-                "next": serde_json::to_value(&next).map_err(internal)?,
-            })),
-            None => Ok(CallToolResult::error(vec![ContentBlock::text("Segment not found")]).into()),
-        }
-    }
-
-    async fn segment_update(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::{
-            ActorId, ApplyOutcome, EditSegmentRequest, FieldChange, OperationId,
-            RevisionToken, SegmentPatch, SegmentStatus,
-        };
-        use housecat_core::services::edit::apply_edit;
-
-        let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
-        let operation_id = OperationId(
-            Uuid::parse_str(&req_str(params, "operation_id")?).map_err(invalid)?,
-        );
-        let expected_revision = params.get("expected_revision")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| invalid("expected_revision must be a caller-supplied integer"))?;
-        let target = params
-            .get("target")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("missing required argument `target`"))?
-            .to_string();
-        // Only omission defaults; explicit malformed values must never write.
-        let status = match params.get("status") {
-            Some(raw) => serde_json::from_value::<SegmentStatus>(raw.clone()).map_err(invalid)?,
-            None => SegmentStatus::Translated,
-        };
-
-        let outcome = apply_edit(&self.rt.db, &EditSegmentRequest {
-            operation_id,
-            actor_id: ActorId("mcp:local".into()),
-            segment_id: id,
-            expected_revision: RevisionToken(expected_revision),
-            patch: SegmentPatch {
-                target: FieldChange::Set(target),
-                status: FieldChange::Set(status),
-                ..SegmentPatch::default()
-            },
-            draft_key: None,
-        }).map_err(internal)?;
-        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
-        let envelope = json!({"operation_id": operation_id, "outcome": outcome});
-        Ok(if applied {
-            CallToolResult::structured(envelope)
-        } else {
-            CallToolResult::structured_error(envelope)
-        }.into())
-    }
-
-    // -- segments, schema 2 (explicit target presence) ----------------------
+    // -- segments, schema 2 batches (explicit target presence) ---------------
     //
     // Arguments are decoded strictly into the core V2 request minus
     // `actor_id`: an unknown field, a caller-supplied actor included, is an
     // invalid-params error before anything is read. The adapter attributes
-    // every write to `mcp:local`, as `segment_update` does. Outcomes are the
-    // tool's value (structured content); a conflict or rejection is a
-    // structured tool error carrying the same envelope, never a protocol error.
+    // every write to `mcp:local`. Outcomes are the tool's value (structured
+    // content); a conflict or rejection is a structured tool error carrying
+    // the same envelope, never a protocol error.
 
     async fn session_or(&self, project_id: Option<Uuid>) -> Result<Uuid, ErrorData> {
         match project_id {
             Some(id) => Ok(id),
             None => self.project_id(&JsonObject::new(), &[]).await,
         }
-    }
-
-    async fn segment_edit_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::models::EditSegmentRequestV2;
-        use housecat_core::services::edit::apply_edit_v2;
-
-        let request: McpEditRequestV2 = decode_args(params)?;
-        let operation_id = request.operation_id;
-        let core = EditSegmentRequestV2 {
-            operation_id,
-            actor_id: mcp_actor(),
-            segment_id: request.segment_id,
-            expected_revision: request.expected_revision,
-            patch: request.patch,
-            draft_key: request.draft_key,
-        };
-        let db = Arc::clone(&self.rt.db);
-        let outcome = tokio::task::spawn_blocking(move || apply_edit_v2(&db, &core))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
-        outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
-    }
-
-    /// Confirm a segment through the one confirm service the desktop command
-    /// and the CLI subcommand also call.
-    async fn segment_confirm(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::confirm::{confirm_segment, ConfirmRequest};
-        use housecat_core::services::tm_write::ConfirmTmPolicy;
-
-        let request: McpConfirmRequest = decode_args(params)?;
-        let core = ConfirmRequest {
-            segment_id: request.segment_id,
-            actor_id: mcp_actor(),
-            operation_id: request.operation_id,
-            expected_revision: Some(request.expected_revision),
-            policy: request
-                .tm_id
-                .map(|tm_id| ConfirmTmPolicy::ProjectResource { tm_id }),
-        };
-        let db = Arc::clone(&self.rt.db);
-        let receipt = tokio::task::spawn_blocking(move || confirm_segment(&db, &core))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        Self::ok(receipt)
     }
 
     async fn segment_batch_v2(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
@@ -1721,91 +1093,7 @@ impl HousecatMcp {
         outcome_response(json!({"operation_id": operation_id, "outcome": outcome}), applied)
     }
 
-    async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::SegmentRepository;
-        use housecat_core::services::find_replace::{
-            build_pattern, replace_in_project, ReplaceOptions, ReplaceReport,
-        };
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let find = req_str(params, "find")?;
-        // An empty replacement is a real replacement (it empties the text
-        // and leaves the target present), so `""` is not read as "absent".
-        let replace = params
-            .get("replace")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let use_regex = opt_bool(params, "regex").unwrap_or(false);
-        let case_sensitive = opt_bool(params, "case_sensitive").unwrap_or(false);
-
-        let pattern = build_pattern(&find, use_regex, case_sensitive)
-            .map_err(|e| invalid(format!("Invalid pattern: {e}")))?;
-
-        let repo = SegmentRepository::new(&self.rt.db);
-        let segments = repo
-            .list_segments_by_project(&project_id)
-            .map_err(internal)?;
-
-        let mut matches = Vec::new();
-        for segment in &segments {
-            for m in pattern.find_iter(&segment.target) {
-                matches.push(json!({
-                    "segment_id": segment.id.to_string(),
-                    "segment_index": segment.index,
-                    "matched": m.as_str(),
-                }));
-            }
-        }
-        // `replace` goes through the shared service: one journaled schema-2
-        // edit per changed segment carrying the exact pair, absent targets
-        // untouched, an emptied target present-empty. The actor is the
-        // adapter's, as for every other MCP write.
-        let report = match replace {
-            Some(repl) => {
-                let db = Arc::clone(&self.rt.db);
-                let actor = mcp_actor();
-                tokio::task::spawn_blocking(move || {
-                    replace_in_project(&db, &actor, project_id, &pattern, &repl, ReplaceOptions::default())
-                })
-                .await
-                .map_err(internal)?
-                .map_err(internal)?
-            }
-            None => ReplaceReport::default(),
-        };
-
-        Self::json_response(json!({
-            "total_matches": matches.len(),
-            "replaced": report.applied.len(),
-            "matches": matches,
-            "replacements": report.applied,
-            "skipped": report.skipped,
-        }))
-    }
-
     // -- translation memory ------------------------------------------------
-
-    async fn tm_list(&self) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::TmRepository;
-        let tms = TmRepository::new(&self.rt.db)
-            .list_tms()
-            .map_err(internal)?;
-        Self::ok(tms)
-    }
-
-    async fn tm_import_tmx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::tmx_io;
-
-        let tm_id = req_uuid(params, "tm_id")?;
-        let file_path = PathBuf::from(req_str(params, "file_path")?);
-        let db = Arc::clone(&self.rt.db);
-        let imported =
-            tokio::task::spawn_blocking(move || tmx_io::import_tmx(&db, tm_id, &file_path, None))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-        Self::ok(json!({ "tm_id": tm_id, "imported": imported }))
-    }
 
     /// The same bilingual import the desktop command and the CLI call.
     async fn tm_import_bilingual(
@@ -1840,209 +1128,7 @@ impl HousecatMcp {
         Self::ok(json!({ "tm_id": tm_id, "exported": output_path }))
     }
 
-    async fn tm_find_matches(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::tm_match::{self, TmMatchQuery};
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let query = TmMatchQuery {
-            source_text: req_str(params, "text")?,
-            source_lang: req_str(params, "source_lang")?,
-            target_lang: req_str(params, "target_lang")?,
-            tm_ids: str_list(params, "tm_ids"),
-            project_id: project_id.to_string(),
-            preceding_source: opt_str(params, "preceding"),
-            following_source: opt_str(params, "following"),
-            fuzzy_threshold: opt_u64(params, "threshold").map(|v| v as u8),
-            // Optional, and absent by default: a query carrying neither of
-            // these returns before the engine touches voice at all, so an
-            // existing caller's results are unchanged.
-            segment_id: opt_str(params, "segment_id"),
-            voice_scope: None,
-        };
-
-        let matches = tm_match::find_matches(&self.rt.db, &query).map_err(internal)?;
-        Self::ok(matches)
-    }
-
-    async fn tm_concordance(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::tm_match::{self, ConcordanceQuery};
-
-        let query = ConcordanceQuery {
-            query: req_str(params, "query")?,
-            source_lang: req_str(params, "source_lang")?,
-            target_lang: req_str(params, "target_lang")?,
-            tm_ids: str_list(params, "tm_ids"),
-            limit: opt_u64(params, "limit").map(|v| v as usize),
-        };
-
-        let results = tm_match::concordance_search(&self.rt.db, &query).map_err(internal)?;
-        Self::ok(results)
-    }
-
-    // -- which memories a project has (L04-06) -----------------------------
-
-    async fn project_tm_links(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let links = project_resources::list_tm_links(&self.rt.db, &project_id).map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    async fn project_tm_link(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let tm_id = req_uuid(params, "tm_id")?;
-        let links = project_resources::link_tm(
-            &self.rt.db,
-            &project_id,
-            &tm_id,
-            opt_i64(params, "priority").map(|value| value as i32),
-            opt_bool(params, "read_only").unwrap_or(false),
-        )
-        .map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    async fn project_tm_unlink(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let tm_id = req_uuid(params, "tm_id")?;
-        let links =
-            project_resources::unlink_tm(&self.rt.db, &project_id, &tm_id).map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    async fn project_tm_relink(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let tm_id = req_uuid(params, "tm_id")?;
-        let links = project_resources::set_tm_link(
-            &self.rt.db,
-            &project_id,
-            &tm_id,
-            opt_i64(params, "priority").map(|value| value as i32),
-            opt_bool(params, "read_only"),
-        )
-        .map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    // -- which glossaries a project has (L05-04) ---------------------------
-
-    async fn project_glossary_links(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let links =
-            project_resources::list_glossary_links(&self.rt.db, &project_id).map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    async fn project_glossary_link(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let glossary_id = req_uuid(params, "glossary_id")?;
-        let links = project_resources::link_glossary(
-            &self.rt.db,
-            &project_id,
-            &glossary_id,
-            opt_i64(params, "priority").map(|value| value as i32),
-        )
-        .map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    async fn project_glossary_unlink(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let glossary_id = req_uuid(params, "glossary_id")?;
-        let links = project_resources::unlink_glossary(&self.rt.db, &project_id, &glossary_id)
-            .map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
-    async fn project_glossary_reprioritise(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::project_resources;
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let glossary_id = req_uuid(params, "glossary_id")?;
-        let priority = opt_i64(params, "priority").ok_or_else(|| {
-            ErrorData::invalid_params("priority is required".to_string(), None)
-        })? as i32;
-        let links = project_resources::set_glossary_link_priority(
-            &self.rt.db,
-            &project_id,
-            &glossary_id,
-            priority,
-        )
-        .map_err(internal)?;
-        Self::ok(json!({ "links": links }))
-    }
-
     // -- glossary ----------------------------------------------------------
-
-    async fn glossary_list(&self) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::GlossaryRepository;
-        let glossaries = GlossaryRepository::new(&self.rt.db)
-            .list_glossaries()
-            .map_err(internal)?;
-        Self::ok(glossaries)
-    }
-
-    async fn glossary_entries(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::GlossaryRepository;
-        let id = Uuid::parse_str(&req_str(params, "glossary_id")?).map_err(invalid)?;
-        let entries = GlossaryRepository::new(&self.rt.db)
-            .list_entries(&id)
-            .map_err(internal)?;
-        Self::ok(entries)
-    }
-
-    async fn glossary_match(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let text = req_str(params, "text")?;
-        let target = opt_str(params, "target");
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let db = Arc::clone(&self.rt.db);
-        // The MCP tool is a thin caller of the one recognizer, like the CLI
-        // subcommand and the desktop command.
-        let recognized = tokio::task::spawn_blocking(move || {
-            housecat_core::services::terminology::recognize_project_text(
-                &db,
-                &project_id,
-                &text,
-                target.as_deref(),
-            )
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
-        Self::ok(recognized)
-    }
-
-    async fn glossary_import_tbx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::glossary_io;
-
-        let glossary_id = req_uuid(params, "glossary_id")?;
-        let file_path = PathBuf::from(req_str(params, "file_path")?);
-        let db = Arc::clone(&self.rt.db);
-        let imported = tokio::task::spawn_blocking(move || {
-            glossary_io::import_tbx(&db, glossary_id, &file_path)
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
-        Self::ok(json!({ "glossary_id": glossary_id, "imported": imported }))
-    }
 
     async fn glossary_export_tbx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::services::glossary_io;
@@ -2058,7 +1144,7 @@ impl HousecatMcp {
         Self::ok(json!({ "glossary_id": glossary_id, "exported": output_path }))
     }
 
-    // -- QA ----------------------------------------------------------------
+    // -- segmentation -------------------------------------------------------
 
     /// The preview API, reachable by an agent. Reads the project row and
     /// nothing else; writes nothing at all.
@@ -2076,30 +1162,6 @@ impl HousecatMcp {
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;
-        Self::ok(result)
-    }
-
-    async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::qa;
-
-        if let Some(raw) = opt_str(params, "segment_id") {
-            let id = Uuid::parse_str(&raw).map_err(invalid)?;
-            let db = Arc::clone(&self.rt.db);
-            let result = tokio::task::spawn_blocking(move || qa::run_segment_qa(&db, &id, None))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-            return Self::ok(result);
-        }
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let db = Arc::clone(&self.rt.db);
-        let result = tokio::task::spawn_blocking(move || {
-            qa::run_project_qa(&db, &project_id, None)
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
         Self::ok(result)
     }
 
@@ -2329,28 +1391,6 @@ impl HousecatMcp {
 
     // -- files -------------------------------------------------------------
 
-    async fn file_import(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::file_io::{self, OutsidePlacement};
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let path = PathBuf::from(req_str(params, "file_path")?);
-        // One implementation for desktop, CLI and MCP: an agent importing a
-        // file reaches the same database state a human does. A path the
-        // project already holds is reconciled, not duplicated.
-        let outcome = file_io::import_file(
-            &self.rt.db,
-            project_id,
-            &path,
-            OutsidePlacement::ReferenceInPlace,
-            "mcp:reimport",
-        )
-        .map_err(|error| match error {
-            file_io::FileIoError::ProjectNotFound => invalid("Project not found"),
-            other => internal(other),
-        })?;
-        Self::json_response(crate::cli::file::import_outcome_json(&outcome).map_err(internal)?)
-    }
-
     /// L08-04: the third adapter over `services::variant`. Before this, a
     /// plural form beyond zero could not be written by anything at all.
     async fn segment_variants(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
@@ -2403,16 +1443,6 @@ impl HousecatMcp {
             }),
             applied,
         )
-    }
-
-    /// L02-11: the third adapter over `services::reconcile`. Before this,
-    /// neither headless surface could reimport at all.
-    async fn file_reimport(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
-        // The same body the CLI subcommand runs; the service does the work.
-        let receipt =
-            crate::cli::file::reconcile(&self.rt.db, file_id, "mcp:reimport").map_err(internal)?;
-        Self::json_response(crate::cli::file::reimport_json(&receipt).map_err(internal)?)
     }
 
     async fn file_export_preserved(
@@ -2991,11 +2021,28 @@ mod tests {
     /// and `file_restore_removed`: 67; the action registry's seven Byron kit
     /// actions: 74; `kit_segment_list`, `kit_record_list`, `tm_create` and
     /// `glossary_create`: 78 (`file_export` moved into the registry, which
-    /// does not change the count).
+    /// does not change the count; nor did moving the thirty project, segment,
+    /// memory, glossary, link, QA and file tools of the Ship journey, which
+    /// left 34 written by hand).
     #[test]
     fn tool_catalogue_count_is_recorded() {
         assert_eq!(tools().len(), 78);
         assert_eq!(EXPECTED.len(), 78);
+        assert_eq!(hand_written_tools().len(), 34);
+        assert_eq!(housecat_core::services::actions::all().len(), 44);
+    }
+
+    /// A tool is described in exactly one place: nothing the registry holds
+    /// is also written by hand.
+    #[test]
+    fn no_registry_action_is_also_hand_written() {
+        for tool in hand_written_tools() {
+            assert!(
+                housecat_core::services::actions::find(&tool.name).is_none(),
+                "{} is in the registry and still hand-written",
+                tool.name
+            );
+        }
     }
 
     #[test]
@@ -3364,6 +2411,10 @@ mod tests {
             json!({
                 "tm_id": destination_tm.id,
                 "imported": REGULAR_COUNT + 1,
+                "skipped": 0,
+                "read": REGULAR_COUNT + 1,
+                "changed": true,
+                "dry_run": false,
             })
         );
 
@@ -3494,10 +2545,8 @@ mod tests {
             ),
         ] {
             let params = params.as_object().expect("object").clone();
-            assert!(
-                mcp.dispatch("tm_import_tmx", &params).await.is_err(),
-                "{label} must be an MCP error"
-            );
+            let refused = refusal(&mcp, "tm_import_tmx", &params).await;
+            assert!(refused.get("imported").is_none(), "{label} imported something: {refused}");
         }
         let (_, units) = housecat_core::db::TmRepository::new(&mcp.rt.db)
             .export_snapshot(&destination.id)
@@ -3517,15 +2566,7 @@ mod tests {
         )
         .expect("write empty TMX");
 
-        assert!(
-            mcp.dispatch(
-                "tm_import_tmx",
-                &tmx_params(Uuid::new_v4(), "file_path", &input),
-            )
-            .await
-            .is_err(),
-            "an empty import must not hide an unknown destination"
-        );
+        refusal(&mcp, "tm_import_tmx", &tmx_params(Uuid::new_v4(), "file_path", &input)).await;
     }
 
     #[tokio::test]
@@ -3554,15 +2595,7 @@ mod tests {
         )
         .expect("write truncated TMX");
 
-        assert!(
-            mcp.dispatch(
-                "tm_import_tmx",
-                &tmx_params(destination.id, "file_path", &truncated),
-            )
-            .await
-            .is_err(),
-            "truncated import must be an MCP error"
-        );
+        refusal(&mcp, "tm_import_tmx", &tmx_params(destination.id, "file_path", &truncated)).await;
         let (tm, units) = repo
             .export_snapshot(&destination.id)
             .expect("destination snapshot")
@@ -3601,15 +2634,7 @@ mod tests {
         )
         .expect("write malformed TMX");
 
-        assert!(
-            mcp.dispatch(
-                "tm_import_tmx",
-                &tmx_params(destination.id, "file_path", &malformed),
-            )
-            .await
-            .is_err(),
-            "trailing content must be an MCP error"
-        );
+        refusal(&mcp, "tm_import_tmx", &tmx_params(destination.id, "file_path", &malformed)).await;
         let (tm, units) = repo
             .export_snapshot(&destination.id)
             .expect("destination snapshot")
@@ -3649,15 +2674,7 @@ mod tests {
         )
         .expect("write malformed TMX");
 
-        assert!(
-            mcp.dispatch(
-                "tm_import_tmx",
-                &tmx_params(destination.id, "file_path", &malformed),
-            )
-            .await
-            .is_err(),
-            "malformed import must be an MCP error"
-        );
+        refusal(&mcp, "tm_import_tmx", &tmx_params(destination.id, "file_path", &malformed)).await;
         let (tm, units) = repo
             .export_snapshot(&destination.id)
             .expect("destination snapshot")
@@ -4198,8 +3215,7 @@ mod tests {
 
     fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {
         json!({"id": segment_id, "target": "Updated translation", "status": "translated",
-            "operation_id": operation_id, "expected_revision": 0,
-            "actor_id": "untrusted-caller"}).as_object().unwrap().clone()
+            "operation_id": operation_id, "expected_revision": 0}).as_object().unwrap().clone()
     }
 
     async fn edit_result(mcp: &HousecatMcp, params: &JsonObject) -> (bool, Value) {
@@ -4216,6 +3232,14 @@ mod tests {
         let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
         let operation_id = Uuid::new_v4();
         let params = edit_params(segment_id, operation_id);
+        // A caller cannot name the actor: the tool has no such argument, and
+        // the call is refused before anything is written (it used to be
+        // ignored). The write is attributed to the adapter.
+        let mut forged = params.clone();
+        forged.insert("actor_id".into(), json!("untrusted-caller"));
+        let refused = refusal(&mcp, "segment_update", &forged).await;
+        assert!(refused["error"].as_str().unwrap().contains("`actor_id`"), "{refused}");
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 0);
         let (failed, first) = edit_result(&mcp, &params).await;
         assert!(!failed);
         assert_eq!(first["operation_id"], json!(operation_id));
@@ -4257,17 +3281,17 @@ mod tests {
         for status in [json!("typo"), json!(""), json!(null), json!(42)] {
             let mut malformed = params.clone();
             malformed.insert("status".into(), status);
-            assert!(mcp.dispatch("segment_update", &malformed).await.is_err());
+            refusal(&mcp, "segment_update", &malformed).await;
         }
         for key in ["expected_revision", "operation_id"] {
             let mut missing = params.clone();
             missing.remove(key);
-            assert!(mcp.dispatch("segment_update", &missing).await.is_err());
+            refusal(&mcp, "segment_update", &missing).await;
         }
         for revision in [json!("0"), json!(0.5), json!(null)] {
             let mut malformed = params.clone();
             malformed.insert("expected_revision".into(), revision);
-            assert!(mcp.dispatch("segment_update", &malformed).await.is_err());
+            refusal(&mcp, "segment_update", &malformed).await;
         }
         assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 0);
     }
@@ -4467,9 +3491,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         // missing argument is invalid params, before the service.
         let mut unknown = JsonObject::new();
         unknown.insert("file_id".into(), json!(Uuid::new_v4().to_string()));
-        let error = mcp.dispatch("file_reimport", &unknown).await.unwrap_err();
-        assert!(error.message.starts_with("file_not_found: "), "{}", error.message);
-        assert!(mcp.dispatch("file_reimport", &JsonObject::new()).await.is_err());
+        let refused = refusal(&mcp, "file_reimport", &unknown).await;
+        assert!(refused["error"].as_str().unwrap().starts_with("file_not_found: "), "{refused}");
+        assert!(refused["next"].as_str().unwrap().contains("project_files"), "{refused}");
+        refusal(&mcp, "file_reimport", &JsonObject::new()).await;
     }
 
     /// `file_export_preserved` reaches the service: a legacy DOCX import is
@@ -4565,6 +3590,17 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(result.structured_content.as_ref(), Some(&body));
         (result.is_error.unwrap_or(false), body)
+    }
+
+    /// A registry tool's refusal: a tool result with `isError` and structured
+    /// `{ error, next }`, never a protocol error.
+    async fn refusal(mcp: &HousecatMcp, name: &str, params: &JsonObject) -> Value {
+        let (failed, body) = structured_result(mcp, name, params).await;
+        assert!(failed, "{name} should have been refused: {body}");
+        for key in ["error", "next"] {
+            assert!(body[key].as_str().is_some_and(|text| !text.is_empty()), "{name}: no `{key}` in {body}");
+        }
+        body
     }
 
     fn object(value: Value) -> JsonObject {
@@ -4688,19 +3724,27 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
         }))).await;
 
-        let repeat = mcp
-            .dispatch("project_tm_link", &object(json!({
-                "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
-            })))
-            .await;
-        assert!(format!("{repeat:?}").contains("already linked"), "{repeat:?}");
+        // The same link again is safe to repeat: the links as they are, and
+        // nothing changed.
+        let (failed, repeat) = structured_result(&mcp, "project_tm_link", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
+        }))).await;
+        assert!(!failed, "{repeat}");
+        assert_eq!(repeat["changed"], false, "{repeat}");
+        assert_eq!(repeat["links"].as_array().unwrap().len(), 1, "{repeat}");
 
-        let ghost = mcp
-            .dispatch("project_tm_link", &object(json!({
-                "project_id": project_id.to_string(), "tm_id": Uuid::new_v4().to_string(),
-            })))
-            .await;
-        assert!(format!("{ghost:?}").contains("not found"), "{ghost:?}");
+        // Linking it again differently would discard what the link says, so
+        // it is still refused by name, with the tool that changes a link.
+        let different = refusal(&mcp, "project_tm_link", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": tm.id.to_string(), "priority": 9,
+        }))).await;
+        assert!(different["error"].as_str().unwrap().contains("already linked"), "{different}");
+        assert!(different["next"].as_str().unwrap().contains("project_tm_relink"), "{different}");
+
+        let ghost = refusal(&mcp, "project_tm_link", &object(json!({
+            "project_id": project_id.to_string(), "tm_id": Uuid::new_v4().to_string(),
+        }))).await;
+        assert!(ghost["error"].as_str().unwrap().contains("not found"), "{ghost}");
     }
 
     // ====================================================================
@@ -4808,19 +3852,27 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
         }))).await;
 
-        let repeat = mcp
-            .dispatch("project_glossary_link", &object(json!({
-                "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
-            })))
-            .await;
-        assert!(format!("{repeat:?}").contains("already linked"), "{repeat:?}");
+        // The same link again is safe to repeat: the links as they are, and
+        // nothing changed.
+        let (failed, repeat) = structured_result(&mcp, "project_glossary_link", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
+        }))).await;
+        assert!(!failed, "{repeat}");
+        assert_eq!(repeat["changed"], false, "{repeat}");
+        assert_eq!(repeat["links"].as_array().unwrap().len(), 1, "{repeat}");
 
-        let ghost = mcp
-            .dispatch("project_glossary_link", &object(json!({
-                "project_id": project_id.to_string(), "glossary_id": Uuid::new_v4().to_string(),
-            })))
-            .await;
-        assert!(format!("{ghost:?}").contains("not found"), "{ghost:?}");
+        // Linking it again differently would discard what the link says, so
+        // it is still refused by name, with the tool that changes a link.
+        let different = refusal(&mcp, "project_glossary_link", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(), "priority": 9,
+        }))).await;
+        assert!(different["error"].as_str().unwrap().contains("already linked"), "{different}");
+        assert!(different["next"].as_str().unwrap().contains("project_glossary_reprioritise"), "{different}");
+
+        let ghost = refusal(&mcp, "project_glossary_link", &object(json!({
+            "project_id": project_id.to_string(), "glossary_id": Uuid::new_v4().to_string(),
+        }))).await;
+        assert!(ghost["error"].as_str().unwrap().contains("not found"), "{ghost}");
     }
 
     /// A project with one file and three segments sharing a source, all absent.
@@ -4913,8 +3965,9 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         assert_eq!(unbound_or_present, 0, "every segment is absent and bound; no legacy row");
         assert_eq!(body["unit_count"].as_i64().unwrap(), conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM segments WHERE file_id = ?", [&file_id], |r| r.get(0)).unwrap());
         drop(conn);
-        let error = mcp.dispatch("file_import", &import_params(&project_id, &source)).await.unwrap_err();
-        assert!(error.message.contains("already_imported"), "{error:?}");
+        let refused = refusal(&mcp, "file_import", &import_params(&project_id, &source)).await;
+        assert!(refused["error"].as_str().unwrap().contains("already_imported"), "{refused}");
+        assert_eq!(refused["file_id"], file_id.as_str(), "the refusal names the file it already is");
     }
 
     /// Packet L00-02, item 1: `segment_find` with `replace` persists the
@@ -4996,16 +4049,16 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         assert_eq!(conflict["operation_id"], json!(stale_id));
         assert_eq!(conflict["outcome"]["conflict"]["entity_ids"], json!([ids[0]]));
 
-        // Forged actor and missing revision are protocol errors before any write.
+        // A forged actor and a missing revision are refused before any write.
         let mut forged = params.clone();
         forged.insert("actor_id".into(), json!("mcp:forged"));
-        assert!(mcp.dispatch("segment_edit_v2", &forged).await.is_err());
+        refusal(&mcp, "segment_edit_v2", &forged).await;
         let mut missing = params.clone();
         missing.remove("expected_revision");
-        assert!(mcp.dispatch("segment_edit_v2", &missing).await.is_err());
+        refusal(&mcp, "segment_edit_v2", &missing).await;
         let mut bare = params.clone();
         bare.insert("patch".into(), json!({"target": ""}));
-        assert!(mcp.dispatch("segment_edit_v2", &bare).await.is_err());
+        refusal(&mcp, "segment_edit_v2", &bare).await;
         assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
 
         // The V1 name still runs V1: a V1 receipt carries no presence field.
@@ -5021,7 +4074,7 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let mut v2_to_v1 = params.clone();
         v2_to_v1.insert("operation_id".into(), json!(Uuid::new_v4()));
         v2_to_v1.insert("expected_revision".into(), json!(1));
-        assert!(mcp.dispatch("segment_update", &v2_to_v1).await.is_err());
+        refusal(&mcp, "segment_update", &v2_to_v1).await;
         assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
     }
 
@@ -5129,13 +4182,13 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             // Identical to the registry's schema, except that a project the
             // session can supply is not required.
             let mut expected = actions::input_schema(&action.spec);
-            if let Some(required) = expected["required"].as_array_mut() {
-                let session_backed = action.spec.params.iter().any(|param| {
-                    param.name == "project_id" && param.context == Some(actions::Context::Project)
-                });
-                if session_backed {
-                    required.retain(|name| name != "project_id");
-                }
+            let session_backed = action
+                .spec
+                .params
+                .iter()
+                .find(|param| param.context == Some(actions::Context::Project));
+            if let (Some(param), Some(required)) = (session_backed, expected["required"].as_array_mut()) {
+                required.retain(|name| name != param.name);
             }
             assert_eq!(Value::Object((*tool.input_schema).clone()), expected, "{}", action.spec.id);
             assert_eq!(tool.description.as_deref(), Some(action.spec.about));
