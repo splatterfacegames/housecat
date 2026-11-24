@@ -76,6 +76,7 @@ impl std::fmt::Display for EditProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormField {
     pub name: &'static str,
+    pub required: bool,
     pub label: String,
     pub hint: &'static str,
 }
@@ -264,6 +265,7 @@ impl Workspace {
             .filter(|param| param.context.is_none())
             .map(|param| FormField {
                 name: param.name,
+                required: param.required,
                 label: if param.required {
                     param.name.replace('_', " ")
                 } else {
