@@ -11,13 +11,11 @@ use uuid::Uuid;
 
 use crate::db::archive_store::archive_store_tests::{workspace, Workspace};
 use crate::db::archive_store::{DocumentContext, Phase};
-use crate::db::archive_store::OwnerTable;
 use crate::models::{
     ActorId, ApplyOutcome, BatchEditIntent, BatchSegmentEditRequestV2, BatchSegmentPatchV2,
     EditSegmentRequest, EditSegmentRequestV2, FieldChange, OperationId, RevisionToken,
     SegmentPatch, SegmentPatchV2, SegmentStatus, TargetChangeV2,
 };
-use crate::services::assets::{AssetProducers, OwnerRef};
 use crate::services::archive::backup_project_v3;
 use crate::services::batch_edit::apply_segment_batch_v2;
 use crate::services::docx_delivery::import_docx_preserved;
@@ -269,12 +267,8 @@ fn a_v2_edit_on_a_preserved_segment_records_the_epoch_reference_and_backup_survi
     let source = root.join("target-graph.docx");
     std::fs::write(&source, DOCX).unwrap();
     let receipt = import_docx_preserved(&ws.db, &ws.store, project, &source).unwrap();
-    // The successor backup requires every project file to hold an adopted
-    // current source generation; no import path adopts one yet (reported
-    // with this packet), so the test adopts it the way the archive seed does.
-    AssetProducers::new(&ws.db, &ws.store)
-        .adopt(OwnerRef { table: OwnerTable::ProjectFiles, id: receipt.file_id }, Some(DOCX))
-        .unwrap();
+    // The successor backup requires every project file to hold a current
+    // source generation; the import records it.
     let segment: (String, i64) = ws
         .db
         .get()
