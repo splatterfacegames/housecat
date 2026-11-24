@@ -223,8 +223,71 @@ and re-pinning to jethaForge `085e26f`, with a headless binary built from the
 same `master` and the harness at `085e26f`: **11 window checks and 7 database
 checks passed, 0 failed**, on the first run.
 
-This is the selftest pattern for later slices: a scenario script per slice,
-window state through UI Automation, stored state from the database.
+That script stays as the real-key check of the editor on Windows. The journey
+scenarios are the self-test below.
+
+## Journey self-test (`housecat-slint --selftest`)
+
+`housecat-slint --selftest <empty dir> [journey ids]` runs the user-journey
+scenarios against the real window and exits 0 only if every journey asked for
+passed. The shape is Byron's `byron-studio --selftest`, so one report format
+serves both apps:
+
+- Steps are in `crates/housecat-slint/src/selftest.rs`. Each belongs to one
+  journey from the journey list and is a function over the app; they run one
+  per timer tick so the window renders between them.
+- Keys are injected into the process's own window (`dispatch_event`), so a
+  run needs no harness lock and types into nothing else. It therefore says
+  nothing about the real IME or a screen reader; those remain the harness
+  checks below, on Windows.
+- Everything is under `<dir>`: the database, the project folder, `report.txt`
+  (one line per step, one per journey, then "N of M journeys passed") and a
+  screenshot per step. A folder that is not empty, or one inside the real
+  application's data folders, is refused with exit code 2 before anything is
+  created.
+- A journey is listed only when the window can take it from start to finish.
+  Where the window cannot do a thing yet (create a project, import a file) the
+  scenario seeds it through the core service and the step's line says
+  "seeded".
+
+### The action form
+
+Every action in the registry is a palette command (Ctrl+K) and an entry in
+the Actions menu. One whose arguments the window knows (the open project, the
+open file) runs at once and reports in a toast. One that needs more opens the
+**action form**: a dialog generated from the registry's description of the
+action, with one field per argument the window cannot supply, the action's
+own description above them, **Preview** (the action's dry run) when it writes,
+and **Run**. The result, or the refusal with its next step, is shown in the
+form. Enter in a field runs; Escape closes. Nothing in the form is written
+per action, so an action added to the registry is usable from the window the
+moment it exists; a purpose-built screen can replace the form for an action
+later without changing what runs.
+
+This is how export (H-04), kit import, returns export, and creating a memory
+or a glossary are reachable from the window today.
+
+Journeys in it now: **H-08** (translate a line and confirm it: arrow keys and
+Enter, typing, the autosaved draft at revision 1, Ctrl+Enter, the reviewed
+line at revision 2 with two ledger operations by `desktop:local`, and a line
+changed by another writer not being overwritten) and **H-31** (the status bar
+counts equal the database's, before and after a confirm) and **H-04** (hand
+back files the engine still loads: translate one string of a nested JSON
+string table, find "Export this file" in the palette by typing, type the
+destination into the action form, preview writes nothing, Enter writes, and
+the delivered bytes are the source's with that one value replaced). Each
+later slice adds its journey here.
+
+On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
+(it waits for the UI harness lock to be free, because the window takes the
+foreground). In CI the `slint` job runs it under `xvfb-run` with
+`SLINT_BACKEND=winit-skia-software`.
+
+Run on 2026-11-24, Windows 11, debug build, with H-04 added: 18 steps, 3 of 3
+journeys passed. The first run, before H-04: 10 steps, 2 of 2 journeys passed;
+`h-31` alone: 1 of 1; the three refusals (non-empty folder, unknown journey,
+a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
+has not run on the Linux runner yet.
 
 ## IME check (automated)
 

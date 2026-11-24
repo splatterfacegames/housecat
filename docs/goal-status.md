@@ -531,6 +531,65 @@ Gates on `5b140c0`, Windows: `cargo test --workspace --no-fail-fast`
 `npm run test:release` 15 passed. `typecheck`, `lint`, `npm test` and
 `tauri:build` were not run: no file under `src/` or `src-tauri/` changed.
 
+## The journey self-test of the Slint app
+
+Branch `slint/selftest-runner`. PR #49 (the H-40 work above) merged as
+`1a44bf5`; deleted branch `agent/h40-mcp-scenario`, tip
+`cbe25b9c2534dc81ae97f2fe723ea7864a94cd47`. After that merge the CI run for
+`37c8b73` finished with `backend`, the MSRV job, the macOS compile and the
+`slint` job green on the self-hosted runner: the first time the Slint job has
+been seen to pass there.
+
+`housecat-slint --selftest <dir> [journey ids]` (see `docs/slint-port.md`)
+drives the real window through journeys with injected keys, in Byron's
+report format, on scratch data it creates under `<dir>`. Journeys: H-08 and
+H-31. Run on Windows: 2 of 2 journeys passed (10 steps). The `slint` CI job
+now checks the runner has `xvfb-run`, fontconfig and xkbcommon, builds the
+app and runs the self-test on a virtual display; that step has not run yet,
+and if the runner lacks those packages it fails saying which.
+
+A mistake made and fixed while writing it: the first version created the
+folder before checking where it was, so a refused run against
+`%APPDATA%\housecat\selftest-x` left an empty folder there. The folder was
+removed by hand (it was empty and nothing else was touched), the check now
+runs before anything is created, and the refusal was rerun to confirm nothing
+is left behind.
+
+Two sub-agents work in their own worktrees (`B:\lab\worktrees\hc-registry`,
+`B:\lab\worktrees\hc-archive`) on the registry migration and on carrying
+the Byron tables in the project archive; their PRs are recorded here when
+they merge.
+
+## The action form and journey H-04 in the Slint app
+
+Branch `slint/action-form`. PR #50 (the self-test runner) merged as
+`e2610a7`; deleted branch `slint/selftest-runner`, tip
+`03cd86d74a08813405b34b478c5dba4dc623d706`.
+
+- **Action form** (`docs/slint-port.md`): every registry action is now a
+  palette command, and one that needs an argument the window cannot supply
+  opens a dialog generated from the registry (fields, description, Preview,
+  Run). That closes "no action that needs a path can run from the Slint
+  window".
+- **H-04 in the self-test:** 8 steps, driving the palette and the form by
+  keys; the delivered JSON equals the source with one value replaced. The
+  Preview button is invoked through its handler, not a simulated pointer.
+- **Defect found by writing it: a plain-text file could not be exported**
+  from the desktop or the CLI ("Unsupported export format: txt"); the shared
+  writer had no arm for it. The MCP tool could until #49 moved it onto the
+  shared service, so #49 briefly took that away from MCP as well. Fixed in
+  `services::file_io::write_parsed_file`, with a registry test.
+- Reported to the jethaForge lane: the shell's `Modal` does not close on
+  Escape once a field inside it has focus (worked around in the form), and a
+  single palette match is not selected until Down is pressed.
+- The `cross-app` CI job now pins Byron `e9f34fd`, whose scenario uses
+  `kit_segment_list` and `kit_record_list`.
+
+Run on Windows: self-test 18 steps, 3 of 3 journeys passed;
+`cargo test --manifest-path crates/housecat-slint/Cargo.toml` 8 passed;
+`cargo test -p housecat-core --test actions_registry --test b6_joint_gate`
+passed. The workspace suite was not rerun for this branch.
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted
