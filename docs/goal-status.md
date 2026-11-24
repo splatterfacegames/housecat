@@ -864,8 +864,10 @@ build: the six-journey self-test passed 20 of 20 consecutive runs while other
 lanes and two sub-agents were building, against 38 of 40 on the previous pin
 under similar load. That is consistent with the inactive-window shortcut loss
 being gone, but no run was shown to have lost the foreground, so it is not
-proof. Slint crate tests: 9 passed. The IME, NVDA and real-key checks have to
-be rerun on this Slint revision before the branch merges.
+proof. Slint crate tests: 9 passed. Real-input checks on this build, with the
+harness from the same jethaForge commit and no compiler running: real-key
+editor check 11 window and 7 database checks passed, IME 23 of 23, NVDA 29
+of 29, one run each.
 
 ## Open items
 
