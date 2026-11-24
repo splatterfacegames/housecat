@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
@@ -69,6 +70,82 @@ rule_patterns! {
         \d+(?:[.,]\d+)?\s*(?:MB|GB|TB|KB|kB)                   # Digital storage
         ";
     REPEATED_PUNCTUATION_PATTERN => r"([.!?,;:]{2,})";
+}
+
+/// What kind of thing a [`ProtectedSpan`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectedKind {
+    /// Inline markup: `<b>`, `</b>`, `<x id="1"/>`.
+    Tag,
+    /// A value the program fills in: `{key}`, `{0}`, `%s`, `%1$d`, `${name}`.
+    Placeholder,
+}
+
+/// A run of text a translator must carry into the target whole: an inline
+/// tag or a placeholder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedSpan {
+    /// Byte offsets into the text.
+    pub start: usize,
+    pub end: usize,
+    pub kind: ProtectedKind,
+    pub text: String,
+}
+
+/// The tags and placeholders in `text`, in order, never overlapping.
+///
+/// These are found with the same patterns the tag and placeholder QA rules
+/// use, so what an editor protects is exactly what QA will later check:
+/// there is no second definition of "a tag" to drift from this one. Where two
+/// patterns claim overlapping text the earlier, longer match wins.
+///
+/// One narrowing: the printf pattern admits a space flag, which makes
+/// `"100% sure"` contain the conversion `% s`. A match with whitespace in it
+/// is prose far more often than a format, so it is not protected here (the QA
+/// rule still sees it).
+pub fn protected_spans(text: &str) -> Vec<ProtectedSpan> {
+    let mut found: Vec<ProtectedSpan> = Vec::new();
+    let patterns: [(&LazyLock<Option<Regex>>, ProtectedKind); 4] = [
+        (&TAG_PATTERN, ProtectedKind::Tag),
+        (&PLACEHOLDER_PATTERN, ProtectedKind::Placeholder),
+        (&MESSAGEFORMAT_PATTERN, ProtectedKind::Placeholder),
+        (&PRINTF_PATTERN, ProtectedKind::Placeholder),
+    ];
+    for (pattern, kind) in patterns {
+        let Some(pattern) = pattern.as_ref() else { continue };
+        for hit in pattern.find_iter(text) {
+            let matched = hit.as_str();
+            if kind == ProtectedKind::Placeholder && (matched.chars().any(char::is_whitespace) || matched == "%%") {
+                continue;
+            }
+            found.push(ProtectedSpan { start: hit.start(), end: hit.end(), kind, text: matched.to_string() });
+        }
+    }
+    found.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    let mut spans: Vec<ProtectedSpan> = Vec::new();
+    for span in found {
+        if spans.last().is_none_or(|last| span.start >= last.end) {
+            spans.push(span);
+        }
+    }
+    spans
+}
+
+/// The source's tags and placeholders the target does not have yet, in source
+/// order. A tag that occurs twice in the source is wanted twice.
+pub fn missing_protected(source: &str, target: &str) -> Vec<ProtectedSpan> {
+    let mut present: Vec<String> = protected_spans(target).into_iter().map(|span| span.text).collect();
+    protected_spans(source)
+        .into_iter()
+        .filter(|wanted| match present.iter().position(|have| *have == wanted.text) {
+            Some(index) => {
+                present.swap_remove(index);
+                false
+            }
+            None => true,
+        })
+        .collect()
 }
 
 /// QA Engine for running quality checks
@@ -1778,6 +1855,50 @@ mod tests {
 
     /// The refusal path exists so a rule can disable itself instead of an
     /// `unwrap` taking down a QA run; this proves no rule actually takes it.
+    #[test]
+    fn protected_spans_are_the_tags_and_placeholders_in_order() {
+        let text = "Press <b>{key}</b> to pay %1$d of %s (100% sure, 50%%).";
+        let found: Vec<(&str, ProtectedKind)> =
+            protected_spans(text).iter().map(|span| (&text[span.start..span.end], span.kind)).collect();
+        assert_eq!(
+            found,
+            [
+                ("<b>", ProtectedKind::Tag),
+                ("{key}", ProtectedKind::Placeholder),
+                ("</b>", ProtectedKind::Tag),
+                ("%1$d", ProtectedKind::Placeholder),
+                ("%s", ProtectedKind::Placeholder),
+            ],
+            "prose percent signs are not placeholders"
+        );
+        for span in protected_spans(text) {
+            assert_eq!(span.text, &text[span.start..span.end]);
+        }
+        // Offsets are bytes, also after multi-byte text.
+        let japanese = "提灯を{count}個見つけた";
+        let spans = protected_spans(japanese);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&japanese[spans[0].start..spans[0].end], "{count}");
+        assert!(protected_spans("No markup here.").is_empty());
+        // A placeholder inside a tag belongs to the tag.
+        let nested = "<a href=\"{url}\">link</a>";
+        let texts: Vec<String> = protected_spans(nested).into_iter().map(|span| span.text).collect();
+        assert_eq!(texts, ["<a href=\"{url}\">", "</a>"]);
+    }
+
+    #[test]
+    fn missing_protected_counts_repeats_and_keeps_source_order() {
+        let source = "<b>{key}</b> and <b>{other}</b>";
+        let missing = |target: &str| -> Vec<String> {
+            missing_protected(source, target).into_iter().map(|span| span.text).collect()
+        };
+        assert_eq!(missing(""), ["<b>", "{key}", "</b>", "<b>", "{other}", "</b>"]);
+        assert_eq!(missing("<b>{key}</b>"), ["<b>", "{other}", "</b>"]);
+        assert_eq!(missing("{other}<b></b>{key}<b></b>"), Vec::<String>::new());
+        // What QA's missing-tag rule reports is a subset of this.
+        assert_eq!(missing("{key} {other} <b></b>"), ["<b>", "</b>"]);
+    }
+
     #[test]
     fn every_rule_pattern_compiles() {
         for (name, pattern) in ALL_RULE_PATTERNS {

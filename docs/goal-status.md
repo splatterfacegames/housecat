@@ -590,6 +590,61 @@ Run on Windows: self-test 18 steps, 3 of 3 journeys passed;
 `cargo test -p housecat-core --test actions_registry --test b6_joint_gate`
 passed. The workspace suite was not rerun for this branch.
 
+## Paused on 2026-11-24 (Jetha's instruction): where each piece stopped
+
+PR #51 (the action form, H-04, plain-text export) merged as `2dc0b7e`;
+deleted branch `slint/action-form`, tip
+`ada41ee24adeec1aacc41a5e21de0c79e6e14996`.
+
+CI, as last seen: the `slint` job on `e2610a7` failed at the new self-test
+step with "xvfb-run is not installed on the runner (packages: xvfb,
+pkg-config)"; the crate's `cargo test` step before it passed. The runner
+needs `sudo apt-get install -y xvfb` (with Jetha). The `cross-app` job has
+never executed: every run that carried it was superseded in the queue. The
+run for `2dc0b7e` was queued when work stopped.
+
+### Branch `slint/tags` (journey H-09), work in progress, pushed, no PR
+
+Done on the branch:
+
+- `housecat-slint` re-pinned to jethaForge `7c98cd5` and Slint `3818b09`
+  (atomic marks); the root `.slint` exports `EditorMark` and `MarkStyle`.
+- Core: `core::qa_engine::{protected_spans, missing_protected}` find tags
+  and placeholders with the QA rules' own patterns, so the editor protects
+  what QA checks. Two unit tests, passing
+  (`cargo test -p housecat-core --lib protected`).
+- Slint: tags and placeholders are atomic marks in the target editor and
+  marked in the source pane and grid; a "Tags N of M" counter beside the
+  Target title; F9 inserts the next missing tag at the caret; Ctrl+Insert
+  copies the source into the target. (Ctrl+Alt+Down was tried first and is
+  not dispatched as a shortcut, at least not from injected keys; it may be
+  read as AltGr.)
+- Self-test journey H-09, 8 steps (counter, F9 three times, the caret
+  stepping over a tag, Backspace taking a tag whole and Ctrl+Z restoring it,
+  QA clean on the confirmed line, QA flagging a line that lost `{count}`, F9
+  fixing it, exported JSON with the markup whole).
+
+Evidence so far, Windows: the self-test passed 4 of 4 journeys (26 steps) in
+two consecutive runs. One earlier run failed at H-08 step 8 ("the grid row
+was not reloaded") while two sub-agents were compiling; the step was then
+changed to wait for the reload. **That last change is committed but was
+neither built nor run**: the build was stopped for the pause.
+
+Next steps, in order: build and rerun the self-test at least three times;
+run `cargo test --manifest-path crates/housecat-slint/Cargo.toml`; find out
+why Ctrl+S did not reload the row at once in the failed run (a dropped
+shortcut would be a defect, not a timing matter); add a read-only registry
+action for an agent to check a segment's tags (`segment_tag_check`), after
+the registry migration's first PR has split `actions.rs`; rerun the IME and
+NVDA harness checks on the new pin when no sub-agent is compiling; update
+`docs/slint-port.md`; open the PR. When jethaForge's `controls/field-names`
+branch lands (Modal Escape, palette Enter), re-pin and remove the two
+workarounds in the action form and the self-test.
+
+### Sub-agents
+
+Each wrote its own state below when it stopped.
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted

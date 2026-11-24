@@ -5,9 +5,9 @@
 // ListView with one fixed row height over a lazy Rust model, and one
 // ProseEditor for the active segment's target.
 import { ListView } from "std-widgets.slint";
-import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField } from "@jethaforge";
+import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark } from "@jethaforge";
 // The globals and structs the Rust side drives.
-export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus } from "@jethaforge";
+export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
 export struct SegmentRow {
     number: int,
@@ -50,6 +50,9 @@ component FormField inherits TextField {
 component PaneTitle inherits Rectangle {
     in property <string> text;
     in property <string> hint;
+    /// A short state shown after the title (the tag counter).
+    in property <string> note;
+    in property <bool> note-good;
     height: 26px;
     background: Theme.color.surface;
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
@@ -58,6 +61,13 @@ component PaneTitle inherits Rectangle {
         padding-right: 10px;
         spacing: 10px;
         Label { text: root.text; font-size: 11px; font-weight: 650; }
+        if root.note != "": Label {
+            text: root.note;
+            font-size: 11px;
+            color: root.note-good ? Theme.color.success : Theme.color.warning;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.note;
+        }
         Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
     }
 }
@@ -124,6 +134,14 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> target-text <=> target.text;
     in property <bool> target-read-only;
     out property <bool> target-focused: target.has-focus;
+    /// The tags and placeholders in the target, as atomic marks: the caret
+    /// steps over each and Backspace removes it whole.
+    in property <[EditorMark]> target-decorations;
+    /// "Tags 2 of 3": how many of the source's tags and placeholders the
+    /// target has. Empty when the source has none.
+    in property <string> tag-counter;
+    in property <bool> tags-complete;
+    out property <int> target-cursor: target.cursor-offset;
 
     // The action form: a dialog generated from a registry action's
     // description, for the arguments the window cannot supply by itself (a
@@ -148,6 +166,14 @@ export component AppWindow inherits WorkspaceShell {
     callback row-selected(index: int);
 
     public function focus-target() { target.focus-input(); }
+    /// Insert at the caret (replacing a selection), as one undo step.
+    public function insert-in-target(text: string) { target.replace-selection(text); }
+    /// Replace the whole target, as one undo step (unlike assigning the text,
+    /// which loads a new document and forgets the undo history).
+    public function replace-target(text: string) {
+        target.select-all();
+        target.replace-selection(text);
+    }
     public function focus-grid() { grid-keys.focus(); }
     public function select-row(index: int) {
         if (index < 0 || index >= root.segments.length) { return; }
@@ -283,7 +309,7 @@ export component AppWindow inherits WorkspaceShell {
             Rectangle { height: 1px; background: Theme.color.border; }
             // While the IME is composing, the hint shows the text being composed. It is
             // also how the automated IME check (jethaForge tools/ui-harness) sees it.
-            PaneTitle { text: "Target"; hint: target.composing ? "IME composing: " + target.preedit-text : "Esc back to grid · Alt+↓ / Alt+↑ next / previous · Ctrl+Enter confirm"; }
+            PaneTitle { text: "Target"; note: root.tag-counter; note-good: root.tags-complete; hint: target.composing ? "IME composing: " + target.preedit-text : "Esc back to grid · F9 next tag · Ctrl+Insert copy source · Ctrl+Enter confirm"; }
             target := ProseEditor {
                 height: 150px;
                 label: "Target text";
@@ -292,6 +318,7 @@ export component AppWindow inherits WorkspaceShell {
                 font-size: 14px;
                 content-padding: 10px;
                 measure: 2000px;
+                decorations: root.target-decorations;
                 edited(text) => { root.target-edited(text); }
                 key-pressed(event) => {
                     if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
