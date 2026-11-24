@@ -1227,6 +1227,15 @@ mod tests {
         "kit_record_list",
         "tm_create",
         "glossary_create",
+        // Journey H-19: character cards.
+        "card_list",
+        "card_get",
+        "card_create",
+        "card_import",
+        "card_save",
+        "card_revision_list",
+        "card_revision_compare",
+        "card_export",
         // L08-04: a plural form is an editable thing with an identity.
         "segment_variants",
         "segment_variant_edit",
@@ -1285,13 +1294,14 @@ mod tests {
     /// memory, glossary, link, QA and file tools of the Ship journey, which
     /// left 34 written by hand; nor the eighteen of the second move, which
     /// left 16: `project_open`, `mt_translate`, the eleven `voice_*` tools,
-    /// `file_export_preserved`, `project_backup` and `project_restore`).
+    /// `file_export_preserved`, `project_backup` and `project_restore`); the
+    /// eight card actions of journey H-19: 86.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 78);
-        assert_eq!(EXPECTED.len(), 78);
+        assert_eq!(tools().len(), 86);
+        assert_eq!(EXPECTED.len(), 86);
         assert_eq!(hand_written_tools().len(), 16);
-        assert_eq!(housecat_core::services::actions::all().len(), 62);
+        assert_eq!(housecat_core::services::actions::all().len(), 70);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
