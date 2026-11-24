@@ -786,17 +786,26 @@ Branch `agent/registry-migration`.
   sources as well).
 
 Gates, Windows, low priority, target `D:\build\housecat\target-registry`:
-`cargo test --workspace --no-fail-fast` 1568 passed, 0 failed (log
-`D:\build\housecat\logs\reg-ws2.out`); `cargo clippy --workspace --all-targets`
-exit 0; `cargo test --manifest-path crates/housecat-slint/Cargo.toml` 9
-passed; Byron's `cross_app_mcp` at `e9f34fd` against this binary 1 passed.
-An earlier workspace run on a loaded machine had two failures that passed on
-their own and in the second run and are not from this change:
-`db::project_backup::tests::recovery_publication_zero_row_transition_keeps_promoted_destination`
-and a 30-second response timeout in
-`stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1`. `npm` checks
-were not run beyond `npm run build` (for `dist/`): nothing under `src/`
-changed.
+
+- `cargo test --workspace --no-fail-fast` before merging `b4e48c7`: 1568
+  passed, 0 failed (log `D:\build\housecat\logs\reg-ws2.out`).
+- The same after merging `b4e48c7`: 1567 passed, 3 failed
+  (`reg-ws3.out`). The three are the scenarios in
+  `crates/housecat-headless/tests/mcp_stdio.rs`, each a 30-second timeout
+  waiting for the server while the machine was at full load and this run was
+  at below-normal priority. Run again on their own straight afterwards: 3
+  passed (`reg-r4.out`). An earlier loaded run showed the same timeout once,
+  and one failure in
+  `db::project_backup::tests::recovery_publication_zero_row_transition_keeps_promoted_destination`
+  that passed on its own and in both later runs.
+- `cargo clippy --workspace --all-targets`: finished with no errors (read
+  from the log; the wrapper script does not report cargo's exit code
+  reliably).
+- `cargo test --manifest-path crates/housecat-slint/Cargo.toml`: 9 passed.
+- Byron's `cross_app_mcp` at `e9f34fd` against this branch's binary (before
+  the merge of `b4e48c7`, which changed no headless code): 1 passed.
+- `npm` checks were not run beyond `npm run build` (for `dist/`): nothing
+  under `src/` changed.
 
 ## Open items
 
