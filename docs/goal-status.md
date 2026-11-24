@@ -919,7 +919,9 @@ project with files, through any front end. Three separate faults, all in core:
   included) and `byron_kit::import_kit` insert the file row and adopt its
   bytes in one transaction (`AssetProducers::add_file_with_source`), and a
   reimport records the bytes it reconciled in its own transaction
-  (`assets::record_file_source_in_tx`): unchanged bytes write nothing,
+  (`assets::record_file_source_in_tx`): unchanged bytes add no generation
+  (the chain still gains an `update` event, because a reimport changes the
+  file row's statistics and modification time),
   changed bytes become a new generation and the old one is kept as history.
   The store is the one beside the database, derived in the service, so the
   desktop, the CLI and MCP do the same thing without knowing about it.
@@ -936,8 +938,15 @@ project with files, through any front end. Three separate faults, all in core:
   pass the database's own directory as the restore root, and the restore
   requires a root that does not exist, so each failed with "restore
   destination must not exist". `restore_project_v3` now reads that directory
-  as "beside the database" and restores into `projects/<project-id>` there.
-  The adapters are unchanged.
+  as "beside the database" and restores into `projects/<project-id>` there,
+  as an absolute path whatever `--db` was given as. A folder already at that
+  name is never an error and never touched: if the project is still in the
+  database the restore says so ("collision: projects <id> already exists"),
+  and if it was deleted the restore takes `<id>-2`, `<id>-3` and so on.
+  Nothing is deleted to make room. The restore's owner sentinel is removed
+  at activation, so nothing on disk proves a folder is an untouched earlier
+  restore, and the user may have saved files in it since. The adapters are
+  unchanged.
 - **Byron kits** are carried: the archive of a project with kit rows has four
   more table members (`byron_kits`, `byron_segment_chunks`,
   `byron_kit_records`, `byron_notes`), 39 instead of 35, and they go through
@@ -953,11 +962,38 @@ project with files, through any front end. Three separate faults, all in core:
   from the database except `byron diff`, which says the folder is not on this
   machine; `byron relocate-kit <kit-id> <folder>` points the kit at a
   hash-checked copy. `docs/byron-integration.md`, "Backup and restore".
-- One change inside the asset producers: `OwnerContext::open` reconciled the
-  owner's chain after taking the project lease, and the reconciliation takes
-  the same lease, so any producer on an owner whose row had been edited
-  outside the producers failed with `LeaseHeld`. A reimport is the first
-  production caller to reach it. The chain is now reconciled first.
+- One change inside the asset producers: a producer took the project lease
+  and then reconciled the owner's chain, and the reconciliation took the same
+  lease again, so any producer on an owner whose row had been edited outside
+  the producers failed with `LeaseHeld`. A reimport is the first production
+  caller to reach it. `reconcile_chain` now uses the lease its caller holds,
+  in all three callers (`OwnerContext::open`, `transfer_card_in_tx`, the
+  unshare path); the order of lease and reads is as it was.
+- The bytes recorded are the bytes parsed, as far as two reads can show it.
+  The parsers take a path, not bytes, and changing that is a large change, so
+  import and reimport read the file before the parse and again after it and
+  refuse (`source_changed`) unless the two reads are identical. Those bytes
+  are what is copied into the project and recorded. An import whose source
+  cannot be recorded stores nothing and removes the copy it placed in the
+  project folder (a file it replaced there is not put back).
+- Messages: a missing source for a preserved DOCX says to put the original
+  back (it cannot be imported over itself) instead of "import it again"; an
+  archive of a later format is refused as that before its member names are
+  judged.
+- Known and not fixed:
+  - Two imports of identical bytes into one project that overlap, where the
+    first fails: staged bytes are content-addressed, so the failing import's
+    discard can remove the file the other import is about to reference. It
+    needs two connections and a narrow window, and the consequence is a later
+    backup failing on a missing asset file, not silent loss. The race is in
+    the producers' staging and predates this branch; imports now reach it.
+  - A DOCX is stored twice in the asset store, as the file's source
+    generation and as the preserved original, under different identities.
+  - A restore through an adapter that is refused can leave an empty
+    `projects/` folder beside the database.
+  - `ProjectRepository::delete_file` deletes the row without ending the
+    file's chain; no front end calls it, and whatever does must go through
+    `assets::delete_owner_in_tx`.
 - Tests: `services/archive_sources_tests.rs` (5: import of txt, json, xliff
   and docx, a translated segment, backup, restore into a fresh database and
   store, comparing files, segments, targets, statuses and the restored source
@@ -975,13 +1011,19 @@ project with files, through any front end. Three separate faults, all in core:
   `relocate-kit`. The restore root is chosen in core for the three adapters;
   none of them lets the user pick one.
 
-Gates on `2604f9a`, Windows:
+Gates on `41137bb` (after merging `177e8dc`), Windows, low priority:
 
 | Command | Result |
 |---|---|
-| `cargo test -p housecat-core --no-fail-fast` | not run on its own after the merge; the workspace run below includes it (lib 1317 passed, 1 failed; its eight integration suites 74 passed, 0 failed). Before the merge, inside the workspace run on `de3a9b6`: 1380 passed, 0 failed |
+| `cargo test --workspace --no-fail-fast` | exit 0: 1605 passed, 0 failed, 23 test binaries |
 | `cargo clippy -p housecat-core --all-targets` | exit 0, 108 warnings, none in lines this branch added |
-| `cargo test --workspace --no-fail-fast` | 1582 passed, 4 failed, at low priority on a machine at 94 to 100% CPU: `a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves` (a 100 ms head start between two threads) and the three `mcp_stdio` tests (30 s response timeout). The same built binaries at normal priority: `mcp_stdio` 3 passed in 1.9 s, the lease test 10 passed of 10. Before the merge, on `de3a9b6`: 1573 passed, 0 failed |
+| `cargo test -p housecat-headless --test cli_backup_restore` | 1 passed (inside the workspace run) |
+| `cargo test -p housecat-core --no-fail-fast` | not run on its own; inside the workspace run: lib 1324 passed, 0 failed, and its eight integration suites 87 passed, 0 failed |
+
+Earlier runs on this branch: 1573 passed, 0 failed on `de3a9b6`; 1582 passed,
+4 failed on `2604f9a` with the machine at 94 to 100% CPU (the lease timing
+test in `assets_tests` and the three `mcp_stdio` tests, all of which passed
+from the same binaries at normal priority).
 
 ## Re-pin to jethaForge 72e41e1, the CI cache cap, and the review of PR #53
 
