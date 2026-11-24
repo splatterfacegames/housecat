@@ -643,7 +643,74 @@ workarounds in the action form and the self-test.
 
 ### Sub-agents
 
-Each wrote its own state below when it stopped.
+What follows is each sub-agent's own report at the pause, not checked by the
+lane agent.
+
+**Registry migration** (branch `agent/registry-migration`, pushed at
+`fd5cb6a`, worktree `B:\lab\worktrees\hc-registry`, no PR). `master`
+(`2dc0b7e`) is merged in.
+
+- Written and compiling: `services/actions.rs` split into
+  `services/actions/mod.rs` plus one module per area; new parameter kinds
+  (text that may be empty, list of strings, integer, boolean, JSON object);
+  the 30 Ship-journey tools moved (the registry holds 44 actions, 34 tools
+  remain hand-written, 78 in total as before); exact dry runs by running the
+  service's real transaction and rolling it back (`db::Commit`, `_with`
+  variants of the edit, confirm, reconcile, link, find/replace and import
+  services); project creation and statistics moved into a core service.
+- Tested: `cargo test -p housecat-core --test actions_registry` 18 passed, 1
+  failed (a fixture mistake, since fixed and not rerun); the Slint crate's 7
+  tests before the merge of `master`.
+- Not tested: `cargo test -p housecat-headless` (so none of the rewritten
+  MCP tests, nor `h_40`, has run against this code), the workspace suite,
+  clippy, the Slint crate after the merge, `src-tauri` with the changed
+  `create_project`.
+- Behaviour changes it reports for clients: unknown arguments refused on the
+  moved tools; reads of something that does not exist are refusals rather
+  than null or an empty list; a repeated link or unlink succeeds with
+  `changed: false`; `tm_import_tmx` and `glossary_import_tbx` skip units the
+  target already holds (the desktop and CLI importers still append: a
+  decision is needed); `project_create` returns the existing project for the
+  same folder, name and languages; `tm_ids` optional on `tm_find_matches`.
+- Exceptions to the rules it reports: `file_import` of a `.docx` has no dry
+  run; `file_reimport` and a repeated `file_import` write a ledger operation
+  even when nothing changed.
+- Known gap for the Slint lane: the action form sends every field as a
+  string, so an action with an integer, boolean or object argument is
+  refused from the form until `run_action_with` converts by parameter kind.
+- Next: rerun the registry test and `cargo test -p housecat-headless`, fix
+  what fails, run the workspace suite, clippy and the Slint tests, write its
+  goal-status section, open PR 1.
+
+**H-29, the archive carries the Byron tables** (branch
+`core/archive-byron-tables`, pushed at `0345341`, worktree
+`B:\lab\worktrees\hc-archive`, no PR). `master` (`2dc0b7e`) is merged in.
+
+- Written: codecs and row validation for the four `byron_*` tables; the
+  archive stays format 3 and has 35 tables, or 39 when the project holds a
+  kit, so an archive of a project without kits is written as before. (A
+  format 4 was rejected after probing `master`'s reader: it sends a format-4
+  file to the format-2 reader, which calls it corrupt, while a 39-table
+  format-3 file is refused with "manifest lists 39 tables, the codec has
+  35".) `refuse_byron_kit_content` is removed; kit rows join the closure, the
+  semantic checks and the collision plan. `diff_kit` reports a missing kit
+  folder by name, and there is a new `relocate_kit` with a CLI subcommand
+  (beyond the brief; no registry action).
+- Tested: `cargo test -p housecat-core --lib archive_kits` 9 passed, before
+  the merge of `master`; an earlier `--lib archive` run was 83 passed, 1
+  failed (a test setup fault, since fixed).
+- Not tested: anything on the merged tree; the full core suite (its log
+  `D:\build\housecat\logs\archive-core-full.*` is from a run cut off by
+  the pause and is not valid); the `relocate-kit` subcommand has never been
+  compiled; clippy; the workspace suite.
+- **A finding it reports, not verified by the lane agent and not fixed:**
+  no production code adopts a project file's source generation into the
+  asset store (only tests do), so `backup_project_v3` of any project that
+  has files stops with `asset_snapshot_unavailable`, kit or no kit. If that
+  is right, journey H-29 does not work for a real project today and that is
+  the next thing to establish.
+- Next: `cargo test -p housecat-core --no-fail-fast`, clippy, the workspace
+  suite, the goal-status section, open the PR.
 
 ## Open items
 
