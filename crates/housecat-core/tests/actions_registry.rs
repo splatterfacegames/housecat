@@ -2169,6 +2169,21 @@ fn the_voice_model_has_dry_runs_and_is_safe_to_repeat() {
     assert_eq!(from_file["changed"], false, "the same card text, from a file: {from_file}");
     assert_eq!(from_file["phase"]["id"], act1.as_str());
 
+    // With neither id nor key, the card's name makes a new character; a
+    // second, different card of that name is refused rather than attached to
+    // her on the strength of the name, and an identical one is a repeat.
+    let by_name = run(&w, "voice_import_card", json!({ "json": CARD })).unwrap();
+    assert_eq!(by_name["created_character"], true, "{by_name}");
+    let named_id = by_name["character"]["id"].clone();
+    let repeat = run(&w, "voice_import_card", json!({ "json": CARD })).unwrap();
+    assert_eq!(repeat["changed"], false, "{repeat}");
+    let guessed = run(&w, "voice_import_card", json!({ "json": CARD.replace("act 1", "act 2") })).unwrap_err();
+    assert!(guessed.next.contains("character_id"), "{guessed}");
+    assert_eq!(guessed.detail["character_id"], named_id);
+    let explicit =
+        run(&w, "voice_import_card", json!({ "character_id": named_id, "json": CARD.replace("act 1", "act 2") })).unwrap();
+    assert_eq!(explicit["changed"], true, "{explicit}");
+
     // The tag resolves to her: both lines are attributed.
     let alias = dry_real_repeat(
         &w,
@@ -2513,31 +2528,42 @@ fn card_files_are_migrated_into_the_database_once() {
     assert!(nobody.next.contains("project_list"), "{nobody}");
 }
 
-/// Some of the cards are already in the database: one a person made by the
-/// same name, one from an earlier migration. Neither is duplicated.
+/// One card is already in the database from an earlier migration, and a
+/// person made another by the same name as a file. The migrated one is not
+/// duplicated; the same-named one is not taken to be the file's character (a
+/// name alone identifies nothing), so the file becomes its own card and the
+/// report names the other.
 #[test]
-fn card_files_whose_card_is_already_in_the_database_are_not_duplicated() {
+fn card_files_are_matched_by_their_id_never_by_name() {
     let w = world();
     let project = json!(w.project_id);
-    // Someone already made Miyako's card in the app. The match is by name,
-    // without case or surrounding space.
+    // Someone already made a card called Miyako in the app.
     let existing = run(&w, "card_create", json!({ "project_id": project, "name": "miyako " })).unwrap();
     write_file_cards(&w, &[("a1b2c3d4", "Miyako"), ("e5f6a7b8", "Aoi")]);
 
     let migrated = run(&w, "card_migrate_files", json!({ "project_id": project })).unwrap();
-    assert_eq!(migrated["imported"].as_array().unwrap().len(), 1, "{migrated}");
-    assert_eq!(migrated["imported"][0]["name"], "Aoi");
-    assert_eq!(migrated["already_present"][0]["name"], "Miyako");
-    assert_eq!(migrated["already_present"][0]["card_id"], existing["id"], "{existing}");
-    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap()["count"], 2);
+    assert_eq!(migrated["imported"].as_array().unwrap().len(), 2, "{migrated}");
+    assert!(migrated["already_present"].as_array().unwrap().is_empty(), "{migrated}");
+    let miyako = migrated["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Miyako")
+        .expect("Miyako's file was imported");
+    assert_eq!(miyako["same_name_as"], existing["id"], "{migrated}");
+    assert_ne!(miyako["card_id"], existing["id"]);
+    let aoi = migrated["imported"].as_array().unwrap().iter().find(|entry| entry["name"] == "Aoi").unwrap();
+    assert!(aoi.get("same_name_as").is_none(), "{aoi}");
+    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap()["count"], 3);
 
-    // A third file arrives later; an explicit migration picks up only it.
+    // A third file arrives later; an explicit migration picks up only it, and
+    // the two migrated before are matched by their short ids.
     write_file_cards(&w, &[("0a0b0c0d", "Ren")]);
     let later = run(&w, "card_migrate_files", json!({ "project_id": project })).unwrap();
     assert_eq!(later["imported"].as_array().unwrap().len(), 1, "{later}");
     assert_eq!(later["imported"][0]["name"], "Ren");
     assert_eq!(later["already_present"].as_array().unwrap().len(), 2);
-    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap()["count"], 3);
+    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap()["count"], 4);
 }
 
 /// The first read of a project's cards brings its files in, whichever tool

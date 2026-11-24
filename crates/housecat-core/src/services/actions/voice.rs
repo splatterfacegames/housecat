@@ -108,7 +108,9 @@ pub(super) const ACTIONS: &[Action] = &[
              or from raw `json`. The card is stored byte for byte and never rewritten; a \
              distilled voice spec is derived from it. Importing a second card for an \
              existing character adds another phase rather than forking the character, so \
-             pass `character_id` or `character_key` when the character already exists. \
+             pass `character_id` or `character_key` when the character already exists; \
+             without either, a card whose name is already a character's is refused (a \
+             name alone does not identify a character). \
              Returns `character`, `phase` and `created_character`. Importing exactly the \
              same card text for the same character again returns the phase it already \
              made, with `changed: false`. (This makes a narrative phase for the voice \
@@ -567,10 +569,29 @@ fn import_card(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         {
             // The same card text on the same character: the phase it made.
             Some(existing) => (existing, false),
-            None => (
-                character::import_sillytavern_card(db, &raw, &opts).map_err(character_failure)?,
-                true,
-            ),
+            None => {
+                // A name alone never identifies a character: attaching a phase
+                // to whichever character happens to share the card's name would
+                // change that character's voice on a guess.
+                if let Some(existing) = character::character_matched_by_name_only(db, &raw, &opts)
+                    .map_err(character_failure)?
+                {
+                    return Err(Failure::new(
+                        format!(
+                            "A character named `{}` already exists (key `{}`), and a name alone does not say \
+                             the card is theirs.",
+                            existing.name, existing.key
+                        ),
+                        "Pass `character_id` (or `character_key`) of that character to add the card as \
+                         another of its phases, or a new `character_key` to make a different character.",
+                    )
+                    .with("character_id", existing.id));
+                }
+                (
+                    character::import_sillytavern_card(db, &raw, &opts).map_err(character_failure)?,
+                    true,
+                )
+            }
         };
         Ok(json!({
             "character": to_value(&imported.character)?,

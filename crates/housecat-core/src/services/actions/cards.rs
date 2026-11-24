@@ -187,7 +187,9 @@ pub(super) const ACTIONS: &[Action] = &[
              the command line and these tools show the same characters. The files are read \
              and never changed or deleted. A file whose card the database already holds is \
              not imported again: one that was migrated before (the card records the file's \
-             short id), or failing that one with the same name. Returns `folder`, `found`, \
+             short id). A card that only has the same name is not taken to be the file's \
+             character: the file becomes its own card and its entry names the other in \
+             `same_name_as`. Returns `folder`, `found`, \
              `imported`, `already_present` and `unreadable`, each file with the `card_id` it \
              became or matched; what was done is also recorded with the project. The first \
              read of a project's cards runs this once by itself, so calling it is only \

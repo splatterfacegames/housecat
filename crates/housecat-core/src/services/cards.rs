@@ -217,6 +217,12 @@ pub struct MigratedFileCard {
     pub name: String,
     /// The database card: the one created for it, or the one it matched.
     pub card_id: Option<Uuid>,
+    /// A card of this project that already had this name when the file was
+    /// brought in. A name alone does not say they are the same character, so
+    /// the file still becomes its own card; this is here so a person can
+    /// compare the two and delete one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_name_as: Option<Uuid>,
 }
 
 /// What a migration of a project's card files did, or with a preview would do.
@@ -229,7 +235,8 @@ pub struct FileCardMigration {
     /// Files that became a new database card.
     pub imported: Vec<MigratedFileCard>,
     /// Files whose card the database already holds: one that records this
-    /// file's short id, or failing that one with the same name.
+    /// file's short id (it was migrated before). A card with the same name
+    /// does not count: see [`MigratedFileCard::same_name_as`].
     pub already_present: Vec<MigratedFileCard>,
     /// Files that could not be read, with the reason. They are reported, not
     /// fatal, and are tried again by the next explicit migration.
@@ -363,12 +370,12 @@ pub fn file_card_migration_record(db: &Database, project_id: &Uuid) -> Result<Op
 /// Bring the card files in a project's folder into the database.
 ///
 /// * **Nothing on disk is deleted or changed.** The files are read.
-/// * **No duplicates.** A file is already in the database when a card of this
-///   project records the file's short id (it was migrated before), or,
-///   failing that, when a card of this project has the same name (compared
-///   without case or surrounding space: a card someone already made for that
-///   character). Such a file is listed under `already_present` and nothing is
-///   written for it. So the migration can be run any number of times.
+/// * **Safe to repeat.** A file is already in the database when a card of
+///   this project records the file's short id (it was migrated before); such
+///   a file is listed under `already_present` and nothing is written for it.
+///   A card that merely has the same name (compared without case or
+///   surrounding space) is not taken to be the same character: the file still
+///   becomes a card, and the entry names the other one in `same_name_as`.
 /// * **What it did is recorded** under `card_file_migration:<project id>` in
 ///   `app_settings`: every file, and the card it became or matched.
 ///
@@ -390,27 +397,28 @@ pub fn migrate_file_cards(db: &Database, project_id: &Uuid, store: Store) -> Res
 
     let mut report = FileCardMigration { folder, found: files.len() + unreadable.len(), unreadable, ..Default::default() };
     for file in files {
-        let matched = existing
-            .iter()
-            .find(|card| legacy_file_id(&card.data) == Some(file.id.as_str()))
-            .or_else(|| existing.iter().find(|card| same_name(&card.data.name, &file.name)));
+        // Only the file's own id identifies its card; a name never does.
+        let matched = existing.iter().find(|card| legacy_file_id(&card.data) == Some(file.id.as_str()));
         let mut entry = MigratedFileCard {
             file: file.path.clone(),
             legacy_id: file.id.clone(),
             name: file.name.clone(),
             card_id: matched.map(|card| card.id),
+            same_name_as: None,
         };
         if matched.is_some() {
             report.already_present.push(entry);
             continue;
         }
+        entry.same_name_as =
+            existing.iter().find(|card| same_name(&card.data.name, &file.name)).map(|card| card.id);
         let mut card = CharacterCard::new(*project_id, file.name.clone());
         card.data = card_data_from_file(&file);
         if store == Store::Write {
             repo.create_card(&card)?;
             entry.card_id = Some(card.id);
         }
-        // Two files for one character in the same run are one card too.
+        // A second file with the same short id in this run is the same card.
         existing.push(card);
         report.imported.push(entry);
     }

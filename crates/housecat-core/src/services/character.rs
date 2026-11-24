@@ -513,6 +513,28 @@ pub fn import_sillytavern_card(db: &Database, raw_json: &str, opts: &CardImport)
     })
 }
 
+/// The existing character an import with these options would attach to only
+/// because its key is derived from a name (no `character_id` and no
+/// `character_key` given). A name alone does not identify a character, so a
+/// caller that must not guess refuses when this is `Some`.
+pub fn character_matched_by_name_only(db: &Database, raw_json: &str, opts: &CardImport) -> Result<Option<Character>> {
+    if opts.character_id.is_some() || opts.character_key.is_some() {
+        return Ok(None);
+    }
+    let card = CharacterCardV2::from_json_str(raw_json).map_err(CharacterServiceError::InvalidJson)?;
+    let card_name = card.data.name.trim();
+    let Some(name) = opts
+        .character_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(if card_name.is_empty() { None } else { Some(card_name) })
+    else {
+        return Ok(None);
+    };
+    Ok(CharacterRepository::new(db).get_character_by_key(&slugify_or(name, "character"))?)
+}
+
 /// The phase an earlier import of exactly this card text made on the
 /// character these options name, if there is one. Importing a card always
 /// adds a phase, so an import that means to be safe to repeat asks this
