@@ -251,7 +251,7 @@ pub fn import_file_as_with(
     if format == FileFormat::Docx {
         if commit.is_preview() {
             return Err(FileIoError::NoPreview(
-                "a Word document is registered with its original bytes in the asset store,                  which cannot be rolled back",
+                "a Word document is registered with its original bytes in the asset store, which cannot be rolled back",
             ));
         }
         let store = AssetStore::for_database(db);

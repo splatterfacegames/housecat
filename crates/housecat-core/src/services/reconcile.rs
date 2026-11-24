@@ -282,6 +282,13 @@ pub struct ReconcileReceipt {
     /// How each surviving unit was matched, keyed by segment id. Ordered by
     /// the new file order.
     pub matches: Vec<(Uuid, MatchedBy)>,
+    /// How many segment rows the reconciliation wrote: every unit added,
+    /// removed or re-sourced, and every preserved unit whose stored row
+    /// differs afterwards (it moved, or the file now carries other metadata
+    /// for it). Zero means the file's segments are exactly as they were.
+    /// Absent from receipts recorded before this field existed.
+    #[serde(default)]
+    pub rows_changed: usize,
 }
 
 /// One `segment_revisions` row, retained verbatim beside a removed segment.
@@ -903,6 +910,7 @@ fn apply_plan(
             removed_retained,
             removed_empty,
             matches,
+            rows_changed: changes.len(),
         },
         changes,
     })

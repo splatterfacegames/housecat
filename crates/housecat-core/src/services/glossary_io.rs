@@ -87,7 +87,9 @@ fn pos_from_tbx(value: &str) -> PartOfSpeech {
 
 /// Import a TBX file into the glossary `glossary_id`.
 ///
-/// Returns the number of entries inserted. The whole batch lands in a single
+/// Returns the number of entries **added**: an entry the glossary already
+/// holds is not added again ([`TbxImportOptions::skip_existing`] says what
+/// that means). The whole batch lands in a single
 /// transaction, so a malformed file or a late write failure leaves the
 /// glossary untouched.
 pub fn import_tbx(
@@ -104,8 +106,11 @@ pub fn import_tbx(
 pub struct TbxImportOptions {
     /// Keep the import or roll it back (a preview).
     pub commit: Commit,
-    /// Leave out an entry the glossary already holds with the same terms and
-    /// descriptive fields, so importing the same file again adds nothing.
+    /// Leave out an entry the glossary already holds, so importing the same
+    /// file again adds nothing. "Already holds" is: the same source term,
+    /// target term, part of speech, both definitions, subject, notes, and the
+    /// three lists (source synonyms, target synonyms, forbidden terms). Status,
+    /// examples, case and exact-match flags and dates are not compared.
     /// [`import_tbx`], which the desktop app, the CLI and the registry action
     /// all reach, sets it.
     pub skip_existing: bool,
@@ -146,7 +151,10 @@ pub fn import_tbx_with(
 
     let read = entries.len();
     let mut conn = db.get()?;
-    let tx = conn.transaction().map_err(DbError::from)?;
+    // IMMEDIATE: it reads what the glossary holds before it writes.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(DbError::from)?;
     if options.skip_existing {
         let stored = glossary_repo::stored_entry_keys(&tx, &glossary_id)?;
         entries.retain(|entry| !stored.contains(&glossary_repo::entry_key(entry)));
@@ -162,6 +170,17 @@ pub fn import_tbx_with(
 /// atomically published — a serialization or write failure never truncates a
 /// termbase the client already has.
 pub fn export_tbx(db: &Database, glossary_id: Uuid, path: &Path) -> Result<(), TbxIoError> {
+    export_tbx_with(db, glossary_id, path, Commit::Write).map(|_| ())
+}
+
+/// [`export_tbx`], written or previewed. Returns how many entries the file
+/// holds. With [`Commit::RollBack`] every check runs and nothing is written.
+pub fn export_tbx_with(
+    db: &Database,
+    glossary_id: Uuid,
+    path: &Path,
+    commit: Commit,
+) -> Result<usize, TbxIoError> {
     let repo = GlossaryRepository::new(db);
     let glossary = repo
         .get_glossary(&glossary_id)?
@@ -192,11 +211,15 @@ pub fn export_tbx(db: &Database, glossary_id: Uuid, path: &Path) -> Result<(), T
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let entries = parsed.entries.len();
+    if commit.is_preview() {
+        return Ok(entries);
+    }
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     TbxParser::new().write_to(staged.as_file_mut(), &parsed)?;
     staged.as_file().sync_all()?;
     staged.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -227,6 +250,50 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    /// The import reads what the glossary holds and then writes. Another
+    /// connection committing in between must make it wait, not fail: the
+    /// transaction is IMMEDIATE.
+    #[test]
+    fn an_import_waits_for_a_concurrent_writer_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Database::new(dir.path().join("glossary.db")).unwrap());
+        let glossary = new_glossary(&db);
+        let entry = |source: &str, target: &str| {
+            format!(
+                r#"    <termEntry><langSet xml:lang="en"><tig><term>{source}</term></tig></langSet><langSet xml:lang="ja"><tig><term>{target}</term></tig></langSet></termEntry>"#
+            )
+        };
+        let options = TbxImportOptions { commit: Commit::Write, skip_existing: true };
+        let seed = write_tbx(&dir, &entry("cat", "neko"));
+        assert_eq!(import_tbx_with(&db, glossary.id, &seed, options).unwrap().imported, 1);
+        let next = write_tbx(&dir, &format!("{}\n{}", entry("cat", "neko"), entry("dog", "inu")));
+
+        let (locked, wait) = std::sync::mpsc::channel();
+        let writer = {
+            let db = std::sync::Arc::clone(&db);
+            let glossary_id = glossary.id;
+            std::thread::spawn(move || {
+                let mut conn = db.get().unwrap();
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                tx.execute(
+                    "UPDATE glossaries SET description = 'touched' WHERE id = ?",
+                    [glossary_id.to_string()],
+                )
+                .unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                tx.commit().unwrap();
+            })
+        };
+        wait.recv().unwrap();
+        let report = import_tbx_with(&db, glossary.id, &next, options)
+            .expect("the import waits for the other writer");
+        writer.join().unwrap();
+        assert_eq!((report.read, report.imported, report.skipped), (2, 1, 1));
     }
 
     #[test]

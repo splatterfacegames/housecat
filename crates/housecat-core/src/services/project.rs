@@ -72,9 +72,22 @@ pub fn create_project(
     Ok(project)
 }
 
-fn same_folder(a: &Path, b: &Path) -> bool {
+/// Whether a stored project folder is the folder asked for. A stored path
+/// that is relative (older projects have them) says nothing about where it
+/// is: resolving it against this process's working directory would compare
+/// it with an accident, so it is never the same folder.
+fn same_folder(stored: &Path, asked: &Path) -> bool {
+    if !stored.is_absolute() {
+        return false;
+    }
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    canonical(a) == canonical(b)
+    canonical(stored) == canonical(asked)
+}
+
+/// The nearest ancestor of `path` that exists, which is where creating it
+/// would start.
+fn nearest_existing(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|ancestor| ancestor.exists())
 }
 
 /// Create a project unless it is already there, kept or previewed.
@@ -94,15 +107,21 @@ pub fn create_project_with(
     commit: Commit,
 ) -> Result<CreatedProject, ProjectError> {
     let repo = ProjectRepository::new(db);
-    if let Some(existing) =
-        repo.list_projects()?.into_iter().find(|project| same_folder(&project.path, &path))
-    {
-        if existing.name == name
-            && existing.source_lang == source_lang
-            && existing.target_lang == target_lang
-        {
-            return Ok(CreatedProject { project: existing, created: false });
-        }
+    let mut in_folder: Vec<Project> = repo
+        .list_projects()?
+        .into_iter()
+        .filter(|project| same_folder(&project.path, &path))
+        .collect();
+    // The exact project first: several projects may share a folder (older
+    // builds allowed it), and the one asked for may not be the first.
+    if let Some(index) = in_folder.iter().position(|project| {
+        project.name == name
+            && project.source_lang == source_lang
+            && project.target_lang == target_lang
+    }) {
+        return Ok(CreatedProject { project: in_folder.swap_remove(index), created: false });
+    }
+    if let Some(existing) = in_folder.into_iter().next() {
         return Err(ProjectError::FolderTaken {
             path,
             id: existing.id,
@@ -111,8 +130,12 @@ pub fn create_project_with(
             target_lang: existing.target_lang.to_string(),
         });
     }
-    if path.exists() && !path.is_dir() {
-        return Err(ProjectError::NotAFolder(path));
+    // What creating the folder would trip over, checked without creating
+    // it: the path, or the nearest thing above it that exists, is a file.
+    if let Some(existing) = nearest_existing(&path) {
+        if !existing.is_dir() {
+            return Err(ProjectError::NotAFolder(existing.to_path_buf()));
+        }
     }
     if commit.is_preview() {
         let project = Project::new(name, source_lang, target_lang, path);
