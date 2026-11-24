@@ -1,0 +1,457 @@
+// The Characters view (journey H-19, "Keep a card for each character"):
+// the project's cards, an editor for the voice fields of one, its revisions
+// with a compare, and the export.
+//
+// The view holds no data of its own. Every list and field is a property the
+// Rust side fills from the registry's card actions (`card_list`, `card_get`,
+// `card_save`, `card_revision_list`, `card_revision_compare`, `card_export`).
+//
+// Keyboard: Tab walks cards, New, Import, the fields in reading order, the
+// save note, Save, the revisions, Compare, the export path and the two
+// export buttons. In a list, Up and Down move and Enter acts (opens the card
+// for editing; compares the revision with the one before it). Enter in the
+// save note saves; Enter in the export path exports. Escape leaves the view.
+import { ListView } from "std-widgets.slint";
+import { Theme, Label, Paragraph, Announcement, ProseEditor, TextField, Button, ButtonVariant, ControlSize } from "@jethaforge";
+import { ListEntry, PaneTitle } from "parts.slint";
+
+/// The fields of a card the view edits, by their SillyTavern names. `tags`
+/// is the list written with commas.
+export struct CardFields {
+    name: string,
+    description: string,
+    personality: string,
+    scenario: string,
+    first-mes: string,
+    mes-example: string,
+    creator-notes: string,
+    system-prompt: string,
+    post-history-instructions: string,
+    creator: string,
+    character-version: string,
+    tags: string,
+}
+
+export struct DifferenceView {
+    field: string,
+    before: string,
+    after: string,
+}
+
+/// A list driven from the keyboard: the focus stays on the list while the
+/// selection moves, and each row arrived at is announced.
+component KeyList inherits FocusScope {
+    in property <[ListEntry]> entries;
+    in property <int> current: -1;
+    in property <string> list-label;
+    in property <string> empty-text;
+    /// What Enter does, for the accessible description.
+    in property <string> enter-does;
+    /// The selection moved to `index`.
+    callback chosen(index: int);
+    /// Enter on the current row.
+    callback activated(index: int);
+
+    accessible-role: groupbox;
+    accessible-label: root.list-label;
+    accessible-description: "Up and Down move, Enter " + root.enter-does;
+    key-pressed(event) => {
+        if (root.entries.length == 0) { return reject; }
+        if (event.text == Key.DownArrow) { root.chosen(min(root.entries.length - 1, root.current + 1)); return accept; }
+        if (event.text == Key.UpArrow) { root.chosen(max(0, root.current - 1)); return accept; }
+        if (event.text == Key.Home) { root.chosen(0); return accept; }
+        if (event.text == Key.End) { root.chosen(root.entries.length - 1); return accept; }
+        if (event.text == Key.Return && root.current >= 0) { root.activated(root.current); return accept; }
+        reject
+    }
+    ListView {
+        width: parent.width;
+        height: parent.height;
+        accessible-label: root.list-label + ", " + root.entries.length + " rows";
+        for entry[index] in root.entries: Rectangle {
+            height: 40px;
+            background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
+            accessible-role: list-item;
+            accessible-label: entry.title + ", " + entry.detail;
+            accessible-item-index: index;
+            accessible-item-selectable: true;
+            accessible-item-selected: index == root.current;
+            accessible-action-default => { root.chosen(index); }
+            touch := TouchArea {
+                clicked => {
+                    root.focus();
+                    root.chosen(index);
+                }
+                double-clicked => { root.activated(index); }
+            }
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+                spacing: 2px;
+                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
+                Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+            }
+        }
+    }
+    if root.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
+    Announcement {
+        text: root.current >= 0 && root.current < root.entries.length ? root.entries[root.current].title + ", " + root.entries[root.current].detail : "";
+    }
+    if root.entries.length == 0: Paragraph {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        text: root.empty-text;
+        font-size: 11px;
+        color: Theme.color.text-muted;
+    }
+}
+
+/// A multi-line field of the card: its name above a scrolling editor. The
+/// editor carries the name for a screen reader.
+component VoiceField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <string> text <=> editor.text;
+    in property <length> editor-height: 64px;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: editor.has-focus;
+    callback edited();
+    public function focus-input() { editor.focus-input(); }
+    spacing: 3px;
+    HorizontalLayout {
+        spacing: 8px;
+        Label { text: root.label; font-size: 14px; font-weight: 500; accessible-role: none; }
+        Label { text: root.hint; font-size: 11px; vertical-alignment: center; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; accessible-role: none; }
+    }
+    Rectangle {
+        height: root.editor-height;
+        border-width: 1px;
+        border-radius: 4px;
+        border-color: editor.has-focus ? Theme.color.accent : Theme.color.border;
+        background: Theme.color.surface;
+        clip: true;
+        editor := ProseEditor {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            label: root.label;
+            read-only: !root.enabled;
+            font-size: 13px;
+            content-padding: 6px;
+            measure: 2000px;
+            edited(text) => { root.edited(); }
+        }
+    }
+}
+
+export component CharactersView inherits Rectangle {
+    in property <bool> project-open;
+    in property <[ListEntry]> cards;
+    in property <int> current-card: -1;
+    /// "Mika", and "r3" beside it.
+    in property <string> card-title;
+    in property <string> card-revision;
+    in-out property <CardFields> fields;
+    in-out property <string> save-note <=> note.text;
+    /// "Save as r4"
+    in property <string> save-label;
+    /// What the last save said, or why it was refused.
+    in property <string> save-result;
+    in property <bool> save-failed;
+    in property <[ListEntry]> revisions;
+    in property <int> current-revision: -1;
+    /// "Compare r3 and r4"; empty when there is nothing to compare with.
+    in property <string> compare-label;
+    in property <string> compare-title;
+    in property <[DifferenceView]> differences;
+    in-out property <string> export-path <=> path.text;
+    /// What the card holds that HouseCat does not use: "extensions.depth_prompt · character_book (12 entries) · 2 unknown keys".
+    in property <string> kept;
+    in property <string> export-result;
+    in property <bool> export-failed;
+
+    /// Which control has the keyboard, by name, for the self-test: `cards`,
+    /// a field's name, `note`, `revisions`, `export-path`, or empty (a
+    /// button, or nothing in this view).
+    out property <string> focus-name: card-list.has-focus ? "cards"
+        : name.has-focus ? "name"
+        : tags.has-focus ? "tags"
+        : description.has-focus ? "description"
+        : personality.has-focus ? "personality"
+        : mes-example.has-focus ? "mes_example"
+        : creator-notes.has-focus ? "creator_notes"
+        : scenario.has-focus ? "scenario"
+        : first-mes.has-focus ? "first_mes"
+        : system-prompt.has-focus ? "system_prompt"
+        : post-history.has-focus ? "post_history_instructions"
+        : creator.has-focus ? "creator"
+        : character-version.has-focus ? "character_version"
+        : note.has-focus ? "note"
+        : revision-list.has-focus ? "revisions"
+        : path.has-focus ? "export-path"
+        : "";
+
+    callback card-chosen(index: int);
+    callback new-card();
+    callback import-card();
+    callback save-requested();
+    callback revision-chosen(index: int);
+    callback compare-requested();
+    /// `format` is "json", "png" or empty (go by the path's extension).
+    callback export-requested(format: string);
+    callback close-requested();
+
+    public function focus-cards() { card-list.focus(); }
+    public function focus-name-field() { name.focus-input(); }
+    public function focus-note() { note.focus-input(); }
+    public function focus-revisions() { revision-list.focus(); }
+    public function focus-export-path() { path.focus-input(); }
+
+    private property <bool> has-card: root.current-card >= 0;
+
+    background: Theme.color.canvas;
+
+    // Escape from anywhere in the view goes back to the translation. It is
+    // not a stop of its own: the lists and fields inside take the keyboard.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.close-requested(); return accept; }
+            reject
+        }
+
+        HorizontalLayout {
+            // The project's cards.
+            VerticalLayout {
+                width: 250px;
+                PaneTitle { text: "Characters"; hint: "Esc back"; }
+                card-list := KeyList {
+                    vertical-stretch: 1;
+                    entries: root.cards;
+                    current: root.current-card;
+                    list-label: "Character cards";
+                    enter-does: "edits the card";
+                    empty-text: root.project-open ? "This project has no character cards yet. Create one, or import a SillyTavern card." : "Open a project to see its character cards.";
+                    chosen(index) => { root.card-chosen(index); }
+                    activated(index) => { name.focus-input(); }
+                }
+                Rectangle { height: 1px; background: Theme.color.border; }
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    vertical-stretch: 0;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "New card"; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.new-card(); } }
+                        Button { text: "Import card…"; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.import-card(); } }
+                    }
+                    Paragraph { text: "SillyTavern V2 or V3, as JSON or PNG."; font-size: 11px; color: Theme.color.text-muted; }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.color.border; }
+
+            // The card's voice fields, and the save.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PaneTitle {
+                    text: root.has-card ? root.card-title : "No card open";
+                    note: root.has-card ? root.card-revision : "";
+                    note-good: true;
+                    hint: "Tab between fields · Ctrl+S save · Ctrl+R revisions · Ctrl+E export";
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    vertical-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            spacing: 8px;
+                            alignment: start;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                name := TextField { label: "Name"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.name; horizontal-stretch: 1; }
+                                tags := TextField { label: "Tags"; size: ControlSize.sm; enabled: root.has-card; placeholder: "Comma separated"; text <=> root.fields.tags; horizontal-stretch: 1; }
+                            }
+                            description := VoiceField { label: "Description"; hint: "Who they are"; editor-height: 86px; enabled: root.has-card; text <=> root.fields.description; }
+                            personality := VoiceField { label: "Personality"; hint: "How they speak"; editor-height: 86px; enabled: root.has-card; text <=> root.fields.personality; }
+                            mes-example := VoiceField { label: "Example lines"; hint: "mes_example"; editor-height: 110px; enabled: root.has-card; text <=> root.fields.mes-example; }
+                            creator-notes := VoiceField { label: "Translator notes"; hint: "creator_notes"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.creator-notes; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            spacing: 8px;
+                            alignment: start;
+                            scenario := VoiceField { label: "Scenario"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.scenario; }
+                            first-mes := VoiceField { label: "First message"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.first-mes; }
+                            system-prompt := VoiceField { label: "System prompt"; hint: "Put before this character's lines for a model"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.system-prompt; }
+                            post-history := VoiceField { label: "Post-history instructions"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.post-history-instructions; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                creator := TextField { label: "Creator"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.creator; horizontal-stretch: 1; }
+                                character-version := TextField { label: "Character version"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.character-version; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.color.border; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        note := TextField {
+                            label: "Save note";
+                            size: ControlSize.sm;
+                            enabled: root.has-card;
+                            placeholder: "What changed, in a few words";
+                            horizontal-stretch: 1;
+                            // Enter in the note saves, as the button does.
+                            accepted(text) => { root.save-requested(); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            Button {
+                                text: root.save-label;
+                                size: ControlSize.sm;
+                                enabled: root.has-card;
+                                disabled-reason: "Open a card first";
+                                clicked => { root.save-requested(); }
+                            }
+                        }
+                    }
+                    if root.save-result != "": Rectangle {
+                        accessible-role: text;
+                        accessible-label: (root.save-failed ? "Not saved: " : "") + root.save-result;
+                        min-height: said.preferred-height;
+                        said := Paragraph {
+                            width: parent.width;
+                            text: root.save-result;
+                            font-size: 11px;
+                            color: root.save-failed ? Theme.color.danger : Theme.color.text-muted;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.color.border; }
+
+            // Revisions, compare and export.
+            VerticalLayout {
+                width: 360px;
+                PaneTitle { text: "Revisions"; hint: root.has-card ? root.card-title : ""; }
+                revision-list := KeyList {
+                    height: 170px;
+                    entries: root.revisions;
+                    current: root.current-revision;
+                    list-label: "Revisions";
+                    enter-does: "compares the revision with the one before it";
+                    empty-text: "Open a card to see its revisions.";
+                    chosen(index) => { root.revision-chosen(index); }
+                    activated(index) => { root.compare-requested(); }
+                }
+                Rectangle { height: 1px; background: Theme.color.border; }
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    vertical-stretch: 1;
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: root.compare-label == "" ? "Compare" : root.compare-label;
+                            variant: ButtonVariant.secondary;
+                            size: ControlSize.sm;
+                            enabled: root.compare-label != "";
+                            disabled-reason: "This card has only one revision";
+                            clicked => { root.compare-requested(); }
+                        }
+                    }
+                    if root.compare-title != "": Label {
+                        text: root.compare-title;
+                        font-size: 11px;
+                        font-weight: 600;
+                        accessible-role: text;
+                        accessible-label: root.compare-title;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 60px;
+                        clip: true;
+                        ListView {
+                            width: parent.width;
+                            height: parent.height;
+                            accessible-label: "Differences, " + root.differences.length + " fields";
+                            for difference in root.differences: Rectangle {
+                                height: 58px;
+                                accessible-role: list-item;
+                                accessible-label: difference.field + " was: " + difference.before + ". Now: " + difference.after;
+                                VerticalLayout {
+                                    padding-top: 2px;
+                                    padding-bottom: 4px;
+                                    spacing: 1px;
+                                    Label { text: difference.field; font-size: 11px; font-weight: 600; accessible-role: none; }
+                                    Label { text: "− " + difference.before; font-size: 11px; color: Theme.color.danger; overflow: elide; accessible-role: none; }
+                                    Label { text: "+ " + difference.after; font-size: 11px; color: Theme.color.success; overflow: elide; accessible-role: none; }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.color.border; }
+                PaneTitle { text: "Export card"; }
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    path := TextField {
+                        label: "Export to";
+                        size: ControlSize.sm;
+                        enabled: root.has-card;
+                        placeholder: "A path ending in .json or .png";
+                        helper-text: "Enter writes the format the path's ending names.";
+                        accepted(text) => { root.export-requested(""); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "SillyTavern V2 JSON"; size: ControlSize.sm; enabled: root.has-card; disabled-reason: "Open a card first"; clicked => { root.export-requested("json"); } }
+                        Button { text: "PNG"; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.has-card; disabled-reason: "Open a card first"; clicked => { root.export-requested("png"); } }
+                    }
+                    Rectangle {
+                        accessible-role: text;
+                        accessible-label: "Kept as imported: " + (root.kept == "" ? "nothing HouseCat does not use" : root.kept) + ". Unrecognised fields are written back verbatim.";
+                        background: Theme.color.surface-raised;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Theme.color.border;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 3px;
+                            Label { text: "Kept as imported"; font-size: 11px; font-weight: 600; accessible-role: none; }
+                            Paragraph { text: root.kept == "" ? "This card holds nothing HouseCat does not use." : root.kept; font-size: 11px; color: Theme.color.text-muted; accessible-role: none; }
+                            Paragraph { text: "Unrecognised fields are written back verbatim."; font-size: 11px; accessible-role: none; }
+                        }
+                    }
+                    if root.export-result != "": Rectangle {
+                        accessible-role: text;
+                        accessible-label: (root.export-failed ? "Not exported: " : "Exported: ") + root.export-result;
+                        min-height: wrote.preferred-height;
+                        wrote := Paragraph {
+                            width: parent.width;
+                            text: root.export-result;
+                            font-size: 11px;
+                            color: root.export-failed ? Theme.color.danger : Theme.color.text-muted;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
