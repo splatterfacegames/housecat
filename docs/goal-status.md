@@ -839,6 +839,36 @@ review" for lines a reimport flagged. Windows, debug build: 44 steps, 6 of 6
 journeys passed, twice after the last change; Slint crate tests 9 passed.
 Not run for this branch: the IME, NVDA and real-key checks.
 
+## Re-pin to jethaForge 72e41e1, the CI cache cap, and the review of PR #53
+
+- PR #54 (journeys H-03 and H-05) merged as ffb7a25; deleted branch
+  slint/import-reimport, tip 9074bd1ebfa598d780058241dc61a07f36dff342.
+- PR #55 (CI cache cap) merged as a57b7a9; deleted branch ci/cache-cap, tip
+  433e52db6993588c4cbbfe4c6202f7758cdb077f. The cache under
+  ~/.cache/housecat-ci had reached 28 GB and filled the runner host's root
+  disk; the coordinator deleted it. A guard now deletes it when it passes 15
+  GB, and the MSRV and platform jobs keep nothing. Not yet seen to run.
+- An independent, read-only review of PR #53 found no write escaping a dry
+  run and no early commit on a replay path. It found defects that are being
+  fixed on the second migration branch before more tools move: TMX and TBX
+  import read before writing in a deferred transaction, so a concurrent save
+  can fail the import with "database is locked" (desktop and CLI too); the
+  duplicate check loads the whole memory; an integer above the signed 64-bit
+  range is dropped after validation, which lets segment_confirm skip its
+  revision check; project_create can refuse an exact match when two projects
+  share a folder; and smaller ones listed in that branch's PR.
+
+Branch slint/repin-72e41e1: housecat-slint on jethaForge 72e41e1 and Slint
+688a805 (shortcuts survive a removed or hidden focus item). Windows, debug
+build: the six-journey self-test passed 20 of 20 consecutive runs while other
+lanes and two sub-agents were building, against 38 of 40 on the previous pin
+under similar load. That is consistent with the inactive-window shortcut loss
+being gone, but no run was shown to have lost the foreground, so it is not
+proof. Slint crate tests: 9 passed. Real-input checks on this build, with the
+harness from the same jethaForge commit and no compiler running: real-key
+editor check 11 window and 7 database checks passed, IME 23 of 23, NVDA 29
+of 29, one run each.
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted
