@@ -241,6 +241,10 @@ impl Workspace {
                 .ok()
                 .filter(Value::is_object)
                 .unwrap_or_else(as_typed),
+            ParamKind::ObjectList => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(Value::is_array)
+                .unwrap_or_else(as_typed),
             // Text, paths and ids go as typed; the registry checks them and
             // says what is wrong.
             _ => as_typed(),
@@ -685,6 +689,10 @@ mod tests {
             Workspace::typed_value(ParamKind::Object, r#"{"target": {"set": "Hello"}}"#),
             json!({ "target": { "set": "Hello" } })
         );
+        assert_eq!(
+            Workspace::typed_value(ParamKind::ObjectList, r#"[{"a": 1}, {"b": 2}]"#),
+            json!([{ "a": 1 }, { "b": 2 }])
+        );
         assert_eq!(Workspace::typed_value(ParamKind::Text, "20"), json!("20"));
         assert_eq!(Workspace::typed_value(ParamKind::AnyText, "yes"), json!("yes"));
         // What does not parse goes as typed, and the registry says why.
@@ -709,7 +717,7 @@ mod tests {
         // The calls only a program makes are not in the palette.
         let ids: Vec<&str> = Workspace::palette_actions().iter().map(|spec| spec.id).collect();
         assert!(ids.contains(&"segment_list") && ids.contains(&"project_stats"), "{ids:?}");
-        for id in ["segment_edit_v2", "segment_update", "segment_confirm"] {
+        for id in ["segment_edit_v2", "segment_update", "segment_confirm", "segment_batch_v2"] {
             assert!(!ids.contains(&id), "{id} takes an operation id; it is not a palette entry");
         }
     }

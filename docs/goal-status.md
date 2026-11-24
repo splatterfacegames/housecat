@@ -649,7 +649,7 @@ removed, and the self-test passed 4 of 4 journeys three times on that pin.
 The 30 ms timer that focuses the form's first field stays until jethaForge's
 `Modal.content-takes-focus` lands.
 
-**Real-input checks on the  pin** (Windows, the harness from the
+**Real-input checks on the `86fa16e` pin** (Windows, the harness from the
 same jethaForge commit, run while one sub-agent's test suite was executing):
 real-key editor check 11 window checks and 7 database checks passed; IME
 check 23 of 23 (the harness now also checks the candidate list sits at the
@@ -807,6 +807,62 @@ Gates, Windows, low priority, target `D:\build\housecat\target-registry`:
 - `npm` checks were not run beyond `npm run build` (for `dist/`): nothing
   under `src/` changed.
 
+## Eighteen more MCP tools on the registry, and the review of the first move
+
+Branch `agent/registry-migration-2`. Deleted branch tips, for the record:
+`slint/tags` `18112a5db4d253a5296a6a3161247f546d0b0777`,
+`agent/registry-migration` `87199e2e8e14097f0d8c69705f31a87860991eea`.
+
+- **The stdio scenarios no longer time out on a loaded machine.** In the run
+  that failed, all three died at 30.2 s waiting for `initialize`: what was
+  slow was the server starting (loading a 245 MB debug binary and creating a
+  database from schema 1 to 10, three at once, at below-normal priority with
+  the machine at full load), not any request. Start-up now has its own
+  allowance of 300 s, still a hard bound; each request after the first reply
+  keeps 30 s. `HOUSECAT_TEST_TIMEOUT_SCALE` multiplies both. A timeout names
+  the request it was waiting for and whether the server was still running.
+- **The low-priority wrapper reported exit code 0 for failing runs**
+  (`Start-Process -PassThru` loses the exit code unless the process handle is
+  taken first). Fixed; the codes below are cargo's own.
+- **Review of #53**, fixed in one commit with a test for each finding except
+  the TBX half of the first: imports that read before writing use an
+  IMMEDIATE transaction (a test holds a writer open across the import);
+  duplicate skipping probes by source hash; `project_create` finds the exact
+  project among several in a folder and never compares a stored relative
+  path; integers above `i64::MAX` and negative revisions are refused;
+  `segment_list` takes a null status as no filter; the command-line importers
+  print `imported`, `skipped` and `total`; a glossary entry stored with NULL
+  lists equals an imported empty list; `file_reimport` reports
+  `rows_changed` and `changed` covers a reorder; `kit_note_delete`'s dry run
+  checks the note exists. `docs/agents.md` has "Where an action bends a
+  rule", "What already holds means" and "Changes for clients".
+- **Moved (18):** `segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`,
+  `segment_resume_v2`, `segment_variants`, `segment_variant_edit`,
+  `tm_import_bilingual`, `tm_export_tmx`, `glossary_export_tbx`,
+  `segmentation_preview`, `pretranslate`, `prompt_list`, `prompt_render`,
+  `character_list`, `character_get`, `workspace_snapshot`,
+  `workspace_restore`, `git_checkpoint_create`. 62 actions are in the
+  registry and 16 tools are written by hand (78 in all).
+- **How the batch engine previews.** A real propagation stages its dispatch
+  on one transaction and writes on a second, so a crash between them can be
+  resumed. A dry run stages on the data transaction and rolls both back; the
+  envelope every batch path already carries says how the transaction ends,
+  so no rejection path had to change. A schema-1 dispatch has no dry run on
+  resume.
+- **Not moved, and why.** `file_export_preserved`: its receipt's `changed`
+  means "differs from the original", which collides with the registry's
+  `changed`. `project_backup` and `project_restore`: waiting for
+  `core/archive-byron-tables`.
+- **Names kept that are not `noun_verb`** (rename candidates, each with an
+  alias): `pretranslate` (`project_pretranslate`), `segment_batch_v2`,
+  `segment_grid_v2`, `segment_undo_v2`, `segment_resume_v2`,
+  `segment_edit_v2`, `segment_variants` (`segment_variant_list`),
+  `segmentation_preview` (`text_segment`), `project_tm_links`,
+  `project_glossary_links`, `glossary_entries` (`glossary_entry_list`),
+  `git_checkpoint_create`, `tm_find_matches`, `tm_concordance`.
+
+@@GATES2@@
+
 ## Open items
 
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted
@@ -819,7 +875,7 @@ Gates, Windows, low priority, target `D:\build\housecat\target-registry`:
 - H-29 follow-up: the project archive refuses a project that holds a Byron
   kit because it does not carry the Byron tables. Carry them in the archive;
   scheduled after the MCP kit tools.
-- The 34 MCP tools still written by hand (no dry runs, no `next`).
+- The 16 MCP tools still written by hand (no dry runs, no `next`).
 - The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.

@@ -33,8 +33,9 @@ end.
 
 The engine (argument checking, the schema, the palette, `Failure`) is
 `services/actions/mod.rs`. The actions are one module per area beside it
-(`kit.rs`, `project.rs`, `file.rs`, `segment.rs`, `tm.rs`, `glossary.rs`,
-`links.rs`, `qa.rs`), each exporting an `ACTIONS` list. To add an action, add
+(`kit.rs`, `project.rs`, `file.rs`, `segment.rs`, `batch.rs`, `tm.rs`,
+`glossary.rs`, `links.rs`, `qa.rs`, `prompt.rs`, `character.rs`,
+`workspace.rs`), each exporting an `ACTIONS` list. To add an action, add
 an entry and its function to the area's module; a new area is a new module
 named in `AREAS` in `mod.rs`.
 
@@ -117,6 +118,24 @@ Actions in the registry follow these rules, and tests hold them to it
 | `project_glossary_unlink` | H-15 | yes | `project_id`, `glossary_id` | `links`; not linked gives `changed: false` |
 | `project_glossary_reprioritise` | H-15 | yes | `project_id`, `glossary_id`, `priority` | `links` |
 | `qa_check` | H-40 | no | `segment_id` or `project_id` | the issues found |
+| `segment_batch_v2` | H-40 | yes | `operation_id`, `project_id`, `intent`, `changes` | `operation_id`, `outcome` |
+| `segment_grid_v2` | H-40 | yes | `operation_id`, `project_id`, `scope_file_id`, `groups` | `operation_id`, `outcome` |
+| `segment_undo_v2` | H-40 | yes | `operation_id`, `project_id`, `original_operation_id` | `operation_id`, `outcome` |
+| `segment_resume_v2` | H-40 | yes | `operation_id`, `project_id` | `operation_id`, `outcome` tagged with its `schema`; a dry run for a schema-2 dispatch only |
+| `segment_variants` | H-40 | no | `unit_id` | `unit`, `file_snapshot_revision`, `variants` |
+| `segment_variant_edit` | H-40 | yes | `unit_id`, `variant_id`, `text`, `expected_variant_revision`, `expected_source_epoch`, `operation_id` | `operation_id`, `outcome` |
+| `tm_import_bilingual` | H-12 | yes | `tm_id`, `file_path` | `tm_id`, `imported`, `skipped`, `read` |
+| `tm_export_tmx` | H-12 | yes | `tm_id`, `output_path` | `tm_id`, `exported`, `units`; the same bytes again gives `changed: false` |
+| `glossary_export_tbx` | H-15 | yes | `glossary_id`, `output_path` | `glossary_id`, `exported`, `entries`; the same bytes again gives `changed: false` |
+| `segmentation_preview` | H-40 | no | `project_id`, `text` | the segments the project's rules would make |
+| `pretranslate` | H-40 | yes | `project_id`, `tm_ids`, `threshold`, `only_untranslated`, `apply_exact_matches`, `apply_fuzzy_matches`, `lock`, `status` | `total_segments`, `processed_segments`, `exact_matches`, `fuzzy_matches`, `skipped_segments`, `errors` |
+| `prompt_list` | H-40 | no | none | a JSON array of prompts, latest version of each |
+| `prompt_render` | H-40 | no | `id`, `source`, `target`, `character`, `context_before`, `context_after` | `system_prompt`, `rendered_prompt` |
+| `character_list` | H-40 | no | `project_path` (or `path`) or `project_id` | a JSON array of cards |
+| `character_get` | H-40 | no | `id`, and `project_path` (or `path`) or `project_id` | the card |
+| `workspace_snapshot` | H-29 | yes | `destination` | `destination`; an existing destination is refused |
+| `workspace_restore` | H-29 | yes | `archive`, `workspace_dir` | `archive`, `workspace_dir`, `activated: false`; an existing directory is refused |
+| `git_checkpoint_create` | H-40 | yes | `message`, and `path` (or `project_path`) or `project_id` | `commit`, `path`; nothing to commit gives `changed: false` |
 
 Over MCP, `project_id` (and `project_get`'s `id`) may be left out once
 `project_open` has set a session project.
@@ -284,18 +303,46 @@ The same importer change reaches the desktop app and the command line:
 added, `file import-tmx` prints `imported`, `skipped` and `total`, and
 `glossary import` prints `imported`, `skipped` and `total`.
 
+### Moved onto the registry in the second move
+
+The 18 tools: `segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`,
+`segment_resume_v2`, `segment_variants`, `segment_variant_edit`,
+`tm_import_bilingual`, `tm_export_tmx`, `glossary_export_tbx`,
+`segmentation_preview`, `pretranslate`, `prompt_list`, `prompt_render`,
+`character_list`, `character_get`, `workspace_snapshot`, `workspace_restore`,
+`git_checkpoint_create`. The changes listed above for all moved tools apply to
+these too. Per tool:
+
+| Tool | What changed |
+|---|---|
+| `segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`, `segment_resume_v2` | a conflict or rejection carries `error` and `next` beside `operation_id` and `outcome`; `actor_id` and other unknown arguments are a refusal, not a protocol error; a dispatch that cannot be resumed is `{ error, next }` |
+| `segment_variants` | a segment with no variants, or no such segment, is a refusal (was `null`) |
+| `segment_variant_edit` | a rejection (`stale_variant_revision`, `unknown_variant`, ...) carries `error` and `next` beside the outcome |
+| `tm_import_bilingual` | units the memory already holds are skipped; `imported` counts what was added; new `skipped` and `read`. The desktop and command-line bilingual import do the same |
+| `tm_export_tmx`, `glossary_export_tbx` | `exported` is an absolute path; new `units` / `entries`; `changed` compares the bytes written |
+| `pretranslate` | `tm_ids` may be left out (the project's linked memories are used, as the service always allowed) and must be UUIDs; a `status` other than draft, translated or reviewed is refused (it was read as draft); `threshold` outside 0 to 100 is refused |
+| `prompt_render` | an unknown prompt is `{ error, next }` |
+| `character_get` | an unknown card is a refusal (was `null`) |
+| `character_list`, `character_get` | with neither a folder nor a project they are a refusal |
+| `workspace_snapshot`, `workspace_restore` | paths in the result are absolute |
+| `git_checkpoint_create` | when nothing changed no commit is made (it used to make an empty one): `commit` is the existing one and `changed` is false; `path` in the result is absolute |
+
 ## Tools that are not in the registry yet
 
-34 tools predate the registry: `project_open` (which stays hand-written: it
-is the MCP session's state, not an action), the rest of `segment_*`
-(`segment_batch_v2`, `segment_grid_v2`, `segment_undo_v2`,
-`segment_resume_v2`, `segment_variants`, `segment_variant_edit`),
-`tm_import_bilingual`, `tm_export_tmx`, `glossary_export_tbx`,
-`segmentation_preview`, `pretranslate`, `prompt_*`, `character_*`,
-`file_export_preserved`, `project_backup`, `project_restore`,
-`workspace_snapshot`, `workspace_restore`, `git_checkpoint_create`, `voice_*`
-and `mt_translate`. They are hand-written in
-`crates/housecat-headless/src/mcp/server.rs`, most have no `dry_run`, and they
-report a failure as an MCP error with a message rather than
-`{ error, next }`. They move into the registry one journey at a time; the
-catalogue test in that file names every tool, so a move is visible.
+16 tools are still written by hand in
+`crates/housecat-headless/src/mcp/server.rs`:
+
+- `project_open`, which stays: it is the MCP session's state, not an action.
+- `voice_*` (eleven tools) and `mt_translate`, the third move. `mt_translate`
+  is asynchronous and needs API keys.
+- `file_export_preserved`. Its receipt already has a field named `changed`
+  that means "the exported document differs from the original", which is not
+  what the registry's `changed` means ("this call changed something"). Moving
+  it needs a decision: rename the receipt's field, or let this one tool's
+  `changed` keep its older meaning.
+- `project_backup` and `project_restore`, whose internals are being changed
+  on another branch; they move once that has landed.
+
+Most have no `dry_run`, and they report a failure as an MCP error with a
+message rather than `{ error, next }`. The catalogue test in that file names
+every tool, so a move is visible.

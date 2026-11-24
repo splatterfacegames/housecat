@@ -70,6 +70,10 @@ fn subcommand(spec: &Spec) -> Command {
                 .value_parser(clap::value_parser!(bool)),
             // A JSON object, written as JSON: --patch '{"target": {"set": "..."}}'.
             ParamKind::Object => arg.action(ArgAction::Set).value_name("JSON").value_parser(json_object),
+            // One JSON object per flag: --changes '{...}' --changes '{...}'.
+            ParamKind::ObjectList => {
+                arg.action(ArgAction::Append).value_name("JSON").value_parser(json_object)
+            }
         };
         command = command.arg(arg);
     }
@@ -135,6 +139,11 @@ pub(crate) fn parse(rest: &[String]) -> Result<(String, Map<String, Value>), cla
             ParamKind::Object => {
                 if let Some(value) = sub.get_one::<Value>(param.name) {
                     arguments.insert(param.name.to_string(), value.clone());
+                }
+            }
+            ParamKind::ObjectList => {
+                if let Some(values) = sub.get_many::<Value>(param.name) {
+                    arguments.insert(param.name.to_string(), Value::Array(values.cloned().collect()));
                 }
             }
             _ => {
@@ -250,6 +259,13 @@ mod tests {
             "segment_edit_v2 --segment-id {id} --operation-id {id} --expected-revision 3 --patch not-json"
         )))
         .is_err());
+
+        // A list of JSON objects is one flag per object.
+        let (_, arguments) = parse(&words(&format!(
+            "segment_grid_v2 --project-id {id} --operation-id {id} --groups {{\"a\":1}} --groups {{\"b\":2}}"
+        )))
+        .unwrap();
+        assert_eq!(arguments["groups"], serde_json::json!([{ "a": 1 }, { "b": 2 }]));
 
         // Text may begin with a hyphen.
         let (_, arguments) =

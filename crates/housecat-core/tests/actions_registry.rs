@@ -367,10 +367,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
     );
     // An edit that carries an operation id and an expected revision is a
     // program's call; no palette lists it, whatever is open.
-    for id in [
-        "segment_update", "segment_edit_v2", "segment_confirm", "segment_variant_edit",
-        "segment_batch_v2", "segment_grid_v2", "segment_undo_v2", "segment_resume_v2",
-    ] {
+    for id in FOR_PROGRAMS {
         assert!(!actions::find(id).unwrap().spec.palette, "{id}");
     }
 }
@@ -607,6 +604,32 @@ const MOVED: &[(&str, bool)] = &[
     ("qa_check", false),
     ("file_import", true),
     ("file_reimport", true),
+    // The second move.
+    ("segment_batch_v2", true),
+    ("segment_grid_v2", true),
+    ("segment_undo_v2", true),
+    ("segment_resume_v2", true),
+    ("segment_variants", false),
+    ("segment_variant_edit", true),
+    ("tm_import_bilingual", true),
+    ("tm_export_tmx", true),
+    ("glossary_export_tbx", true),
+    ("segmentation_preview", false),
+    ("pretranslate", true),
+    ("prompt_list", false),
+    ("prompt_render", false),
+    ("character_list", false),
+    ("character_get", false),
+    ("workspace_snapshot", true),
+    ("workspace_restore", true),
+    ("git_checkpoint_create", true),
+];
+
+/// The calls only a program makes: an operation id, an expected revision, a
+/// JSON patch. No palette lists them.
+const FOR_PROGRAMS: &[&str] = &[
+    "segment_update", "segment_edit_v2", "segment_confirm", "segment_variant_edit",
+    "segment_batch_v2", "segment_grid_v2", "segment_undo_v2", "segment_resume_v2",
 ];
 
 /// A project with `scene.xlf` imported: its three segment ids, in order.
@@ -665,8 +688,7 @@ fn every_moved_tool_is_registered_as_the_read_or_write_it_is() {
     for (id, writes) in MOVED {
         let action = actions::find(id).unwrap_or_else(|| panic!("{id} is not in the registry"));
         assert_eq!(action.spec.writes, *writes, "{id}");
-        let for_programs = ["segment_update", "segment_edit_v2", "segment_confirm"].contains(id);
-        assert_eq!(action.spec.palette, !for_programs, "{id}");
+        assert_eq!(action.spec.palette, !FOR_PROGRAMS.contains(id), "{id}");
     }
 }
 
@@ -1488,4 +1510,521 @@ fn a_dry_run_delete_of_a_missing_note_predicts_nothing_to_delete() {
     let real = run(&w, "kit_note_delete", json!({ "note_id": "hc-not-a-note" })).unwrap();
     assert_eq!(real["changed"], false);
     assert!(real["deleted"].is_null());
+}
+
+// ============================================================
+// The second move: propagation, variants, bilingual import, exports,
+// pre-translation, prompts, character cards, snapshots and checkpoints
+// ============================================================
+
+const REPEATS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="ja" target-language="en" datatype="plaintext" original="repeats.txt">
+    <body>
+      <trans-unit id="a"><source>またね</source></trans-unit>
+      <trans-unit id="b"><source>またね</source></trans-unit>
+      <trans-unit id="c"><source>またね</source></trans-unit>
+    </body>
+  </file>
+</xliff>
+"#;
+
+const BILINGUAL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="ja" target-language="en" datatype="plaintext" original="done.txt">
+    <body>
+      <trans-unit id="a"><source>おはよう</source><target>Good morning</target></trans-unit>
+      <trans-unit id="b"><source>またね</source><target>See you</target></trans-unit>
+      <trans-unit id="c"><source>まだです</source></trans-unit>
+    </body>
+  </file>
+</xliff>
+"#;
+
+const PLURALS: &str = r#"msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "%d file"
+msgid_plural "%d files"
+msgstr[0] ""
+msgstr[1] ""
+"#;
+
+/// Import a file into the fixture project and return its segment ids.
+fn imported(w: &World, name: &str, text: &str) -> (String, Vec<String>) {
+    let path = w.dir.path().join("housecat-project").join(name);
+    std::fs::write(&path, text).unwrap();
+    let file =
+        run(w, "file_import", json!({ "project_id": w.project_id, "file_path": path })).unwrap();
+    let listed = run(w, "segment_list", json!({ "project_id": w.project_id, "limit": 100 })).unwrap();
+    let ids = listed["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|segment| segment["id"].as_str().unwrap().to_string())
+        .collect();
+    (file["file_id"].as_str().unwrap().to_string(), ids)
+}
+
+/// Propagation, grid fill, resume and undo: each dry run stages, plans and
+/// writes on one transaction and leaves nothing (not the dispatch either),
+/// and the real run that follows gives the outcome the dry run showed.
+#[test]
+fn propagation_has_dry_runs_and_replays_its_receipt() {
+    let w = world();
+    let (file_id, ids) = imported(&w, "repeats.xlf", REPEATS);
+    let donor_revision = translate(&w, &ids[0], "See you");
+    let project = json!(w.project_id);
+
+    let preview_then_run = |tool: &str, request: Value| -> Value {
+        let before = dump(&w.db);
+        let mut dry = request.clone();
+        dry["dry_run"] = json!(true);
+        let preview = run(&w, tool, dry).unwrap_or_else(|failure| panic!("{tool} dry run: {failure}"));
+        assert_eq!(preview["changed"], false, "{tool}: {preview}");
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(dump(&w.db), before, "{tool}: a dry run wrote a segment, an operation or a dispatch");
+        let applied = run(&w, tool, request.clone()).unwrap_or_else(|failure| panic!("{tool}: {failure}"));
+        assert_eq!(applied["changed"], true, "{tool}: {applied}");
+        let after = |value: &Value| value["outcome"]["applied"]["value"]["changes"][0]["after"]["target"].clone();
+        assert_eq!(after(&applied), after(&preview), "{tool}: the dry run predicted the change");
+        let rows = dump(&w.db);
+        let replay = run(&w, tool, request).unwrap();
+        assert_eq!(replay["outcome"], applied["outcome"], "{tool}: a repeat replays the receipt");
+        assert_eq!(dump(&w.db), rows, "{tool}: a replay wrote something");
+        applied
+    };
+
+    let batch = preview_then_run(
+        "segment_batch_v2",
+        json!({
+            "project_id": project, "operation_id": Uuid::new_v4(),
+            "intent": { "kind": "propagation", "source_segment_id": ids[0],
+                        "source_expected_revision": donor_revision, "scope_file_id": null },
+            "changes": [{ "segment_id": ids[1], "expected_revision": 0,
+                          "patch": { "target": { "set": "See you" }, "status": { "set": "draft" } } }],
+        }),
+    );
+    assert_eq!(batch["outcome"]["applied"]["value"]["changes"][0]["after"]["target_present"], true);
+
+    let grid_id = Uuid::new_v4();
+    let grid_request = json!({
+        "project_id": project, "operation_id": grid_id,
+        "groups": [{ "donor_file_id": file_id, "donor_segment_id": ids[0],
+                     "donor_expected_revision": donor_revision, "donor_expected_source": "またね",
+                     "targets": [{ "file_id": file_id, "segment_id": ids[2], "expected_revision": 0 }] }],
+    });
+    let grid = preview_then_run("segment_grid_v2", grid_request.clone());
+
+    // Resume: a dry run of a completed schema-2 dispatch reads its outcome
+    // and writes nothing; the real one replays it.
+    let before = dump(&w.db);
+    for dry_run in [true, false] {
+        let resumed = run(
+            &w,
+            "segment_resume_v2",
+            json!({ "project_id": project, "operation_id": grid_id, "dry_run": dry_run }),
+        )
+        .unwrap();
+        assert_eq!(resumed["outcome"]["schema"], "v2", "{resumed}");
+        assert_eq!(resumed["outcome"]["outcome"], grid["outcome"]);
+        assert_eq!(dump(&w.db), before, "a resume of a finished dispatch wrote something");
+    }
+
+    let undone = preview_then_run(
+        "segment_undo_v2",
+        json!({ "project_id": project, "operation_id": Uuid::new_v4(), "original_operation_id": grid_id }),
+    );
+    assert_eq!(undone["outcome"]["applied"]["value"]["changes"][0]["after"]["target_present"], false);
+
+    // Refusals: a stale batch (dry and real agree), arguments that are not
+    // the shape the tool takes, and a dispatch nobody started.
+    let before = dump(&w.db);
+    let mut stale = grid_request.clone();
+    stale["operation_id"] = json!(Uuid::new_v4());
+    stale["groups"][0]["donor_expected_revision"] = json!(0);
+    let mut stale_dry = stale.clone();
+    stale_dry["dry_run"] = json!(true);
+    let predicted = run(&w, "segment_grid_v2", stale_dry).unwrap_err();
+    assert_eq!(dump(&w.db), before, "a refused dry run wrote something");
+    let conflict = run(&w, "segment_grid_v2", stale).unwrap_err();
+    assert_eq!(conflict.error, predicted.error);
+    assert!(conflict.next.contains("segment_get"), "{conflict}");
+    assert!(conflict.detail["outcome"].is_object(), "{conflict:?}");
+
+    let before = dump(&w.db);
+    let bad_intent = run(
+        &w,
+        "segment_batch_v2",
+        json!({ "project_id": project, "operation_id": Uuid::new_v4(), "intent": { "kind": "guess" }, "changes": [] }),
+    )
+    .unwrap_err();
+    assert!(bad_intent.next.contains("source_segment_id"), "{bad_intent}");
+    let bad_groups = run(
+        &w,
+        "segment_grid_v2",
+        json!({ "project_id": project, "operation_id": Uuid::new_v4(), "groups": [{ "donor": 1 }] }),
+    )
+    .unwrap_err();
+    assert!(bad_groups.next.contains("donor_segment_id"), "{bad_groups}");
+    let not_objects = run(
+        &w,
+        "segment_grid_v2",
+        json!({ "project_id": project, "operation_id": Uuid::new_v4(), "groups": ["x"] }),
+    )
+    .unwrap_err();
+    assert!(not_objects.error.contains("array of JSON objects"), "{not_objects}");
+    let nobody = run(
+        &w,
+        "segment_resume_v2",
+        json!({ "project_id": project, "operation_id": Uuid::new_v4() }),
+    )
+    .unwrap_err();
+    assert!(nobody.next.contains("segment_batch_v2"), "{nobody}");
+    let no_original = run(
+        &w,
+        "segment_undo_v2",
+        json!({ "project_id": project, "operation_id": Uuid::new_v4(), "original_operation_id": Uuid::new_v4(), "dry_run": true }),
+    )
+    .unwrap_err();
+    assert!(!no_original.next.is_empty(), "{no_original}");
+    assert_eq!(dump(&w.db), before, "a refused call wrote something");
+}
+
+#[test]
+fn a_plural_form_can_be_listed_and_edited_with_a_dry_run() {
+    let w = world();
+    let (_, ids) = imported(&w, "plurals.po", PLURALS);
+    let unit = &ids[0];
+    let read = run(&w, "segment_variants", json!({ "unit_id": unit })).unwrap();
+    let variants = read["variants"].as_array().unwrap();
+    assert_eq!(variants.len(), 2, "{read}");
+    let plural = &variants[1];
+    let request = json!({
+        "unit_id": unit,
+        "variant_id": plural["variant_id"],
+        "text": "%d 個のファイル",
+        "expected_variant_revision": plural["revision"],
+        "expected_source_epoch": read["unit"]["source_epoch"],
+        "operation_id": Uuid::new_v4(),
+    });
+
+    let before = dump(&w.db);
+    let mut dry = request.clone();
+    dry["dry_run"] = json!(true);
+    let preview = run(&w, "segment_variant_edit", dry).unwrap();
+    assert_eq!(preview["changed"], false, "{preview}");
+    assert_eq!(preview["outcome"]["applied"]["value"]["changed"], true);
+    assert_eq!(dump(&w.db), before, "a dry run edited the variant");
+
+    let applied = run(&w, "segment_variant_edit", request.clone()).unwrap();
+    assert_eq!(applied["changed"], true, "{applied}");
+    let after = dump(&w.db);
+    assert_eq!(run(&w, "segment_variant_edit", request.clone()).unwrap(), applied, "a repeat replays the receipt");
+    assert_eq!(dump(&w.db), after);
+    let reread = run(&w, "segment_variants", json!({ "unit_id": unit })).unwrap();
+    assert_eq!(reread["variants"][1]["content"]["text"], "%d 個のファイル");
+
+    // The revision moved: the same edit under a new id is refused, with the
+    // read that gives the new one.
+    let mut stale = request.clone();
+    stale["operation_id"] = json!(Uuid::new_v4());
+    stale["text"] = json!("other");
+    let refused = run(&w, "segment_variant_edit", stale).unwrap_err();
+    assert!(refused.error.contains("stale_variant_revision"), "{refused}");
+    assert!(refused.next.contains("segment_variants"), "{refused}");
+    assert!(refused.detail["outcome"].is_object());
+    let mut wrong = request.clone();
+    wrong["operation_id"] = json!(Uuid::new_v4());
+    wrong["variant_id"] = json!(Uuid::new_v4());
+    wrong["dry_run"] = json!(true);
+    let unknown = run(&w, "segment_variant_edit", wrong).unwrap_err();
+    assert!(unknown.next.contains("segment_variants"), "{unknown}");
+    let nobody = run(&w, "segment_variants", json!({ "unit_id": Uuid::new_v4() })).unwrap_err();
+    assert!(nobody.next.contains("segment_list"), "{nobody}");
+}
+
+#[test]
+fn bilingual_import_and_the_exports_have_dry_runs_and_are_safe_to_repeat() {
+    let w = world();
+    let document = w.dir.path().join("done.xlf");
+    std::fs::write(&document, BILINGUAL).unwrap();
+    let tm_id = run(&w, "tm_create", json!({ "name": "done", "source_lang": "ja", "target_lang": "en" }))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let request = json!({ "tm_id": tm_id, "file_path": document });
+
+    let before = dump(&w.db);
+    let mut dry = request.clone();
+    dry["dry_run"] = json!(true);
+    let preview = run(&w, "tm_import_bilingual", dry).unwrap();
+    assert_eq!(preview["imported"], 2, "{preview}");
+    assert_eq!(preview["changed"], false);
+    assert_eq!(dump(&w.db), before, "a dry run imported something");
+    let imported = run(&w, "tm_import_bilingual", request.clone()).unwrap();
+    assert_eq!((imported["imported"].clone(), imported["changed"].clone()), (json!(2), json!(true)));
+    let after = dump(&w.db);
+    let again = run(&w, "tm_import_bilingual", request).unwrap();
+    assert_eq!((again["imported"].clone(), again["skipped"].clone()), (json!(0), json!(2)), "{again}");
+    assert_eq!(again["changed"], false);
+    assert_eq!(dump(&w.db), after);
+
+    let untranslated = w.dir.path().join("scene.xlf");
+    std::fs::write(&untranslated, SCENE).unwrap();
+    let nothing =
+        run(&w, "tm_import_bilingual", json!({ "tm_id": tm_id, "file_path": untranslated })).unwrap_err();
+    assert!(nothing.next.contains("file_import"), "{nothing}");
+    let unknown =
+        run(&w, "tm_import_bilingual", json!({ "tm_id": Uuid::new_v4(), "file_path": document })).unwrap_err();
+    assert!(unknown.next.contains("tm_list"), "{unknown}");
+
+    // Exports: a dry run writes no file, a repeat rewrites the same bytes.
+    let tbx = w.dir.path().join("terms.tbx");
+    std::fs::write(&tbx, TBX).unwrap();
+    let glossary_id = create(&w, "glossary_create", "terms");
+    run(&w, "glossary_import_tbx", json!({ "glossary_id": glossary_id, "file_path": tbx })).unwrap();
+    let out_dir = w.dir.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    for (action, key, id, count_key, count, lister) in [
+        ("tm_export_tmx", "tm_id", &tm_id, "units", 2, "tm_list"),
+        ("glossary_export_tbx", "glossary_id", &glossary_id, "entries", 1, "glossary_list"),
+    ] {
+        let out = out_dir.join(format!("{action}.xml"));
+        let request = json!({ key: id, "output_path": out });
+        let before = dump(&w.db);
+        let mut dry = request.clone();
+        dry["dry_run"] = json!(true);
+        let preview = run(&w, action, dry).unwrap();
+        assert_eq!(preview["would_export"], true, "{action}: {preview}");
+        assert_eq!(preview[count_key], count);
+        assert_eq!(preview["exists"], false);
+        assert!(!out.exists(), "{action}: a dry run wrote the file");
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 0, "{action}: or a staging file");
+
+        let exported = run(&w, action, request.clone()).unwrap();
+        assert_eq!(exported["changed"], true, "{action}: {exported}");
+        assert_eq!(exported["exported"], json!(out));
+        assert_eq!(exported[count_key], count);
+        let bytes = std::fs::read(&out).unwrap();
+        let again = run(&w, action, request).unwrap();
+        assert_eq!(again["changed"], false, "{action}: {again}");
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        assert_eq!(dump(&w.db), before, "{action}: an export wrote to the database");
+        std::fs::remove_file(&out).unwrap();
+
+        let unknown = run(&w, action, json!({ key: Uuid::new_v4(), "output_path": out })).unwrap_err();
+        assert!(unknown.next.contains(lister), "{action}: {unknown}");
+        assert!(!out.exists());
+    }
+    let master = run(
+        &w,
+        "tm_create",
+        json!({ "name": "career", "source_lang": "ja", "target_lang": "en", "tm_type": "master" }),
+    )
+    .unwrap();
+    for dry_run in [true, false] {
+        let refused = run(
+            &w,
+            "tm_export_tmx",
+            json!({ "tm_id": master["id"], "output_path": out_dir.join("master.tmx"), "dry_run": dry_run }),
+        )
+        .unwrap_err();
+        assert!(refused.next.contains("`project` memory"), "{refused}");
+    }
+    assert!(!out_dir.join("master.tmx").exists());
+}
+
+/// A project in the scene's own language pair, made through the registry,
+/// with the scene imported and a memory that knows two of its three lines.
+fn translated_world() -> (World, String, std::path::PathBuf) {
+    let w = world();
+    let folder = w.dir.path().join("ja-en");
+    let project = run(
+        &w,
+        "project_create",
+        json!({ "name": "ja-en", "source_lang": "ja", "target_lang": "en", "path": folder }),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(folder.join("scene.xlf"), SCENE).unwrap();
+    run(&w, "file_import", json!({ "project_id": project, "file_path": folder.join("scene.xlf") })).unwrap();
+    let tmx = w.dir.path().join("career.tmx");
+    std::fs::write(&tmx, TMX).unwrap();
+    let tm = run(&w, "tm_create", json!({ "name": "memory", "source_lang": "ja", "target_lang": "en" })).unwrap();
+    run(&w, "tm_import_tmx", json!({ "tm_id": tm["id"], "file_path": tmx })).unwrap();
+    run(&w, "project_tm_link", json!({ "project_id": project, "tm_id": tm["id"] })).unwrap();
+    (w, project, folder)
+}
+
+#[test]
+fn pretranslate_has_a_dry_run_and_is_safe_to_repeat() {
+    let (w, project, _) = translated_world();
+    let before = dump(&w.db);
+    let preview = run(&w, "pretranslate", json!({ "project_id": project, "dry_run": true })).unwrap();
+    assert_eq!(preview["total_segments"], 3, "{preview}");
+    assert_eq!(preview["processed_segments"], 2);
+    assert_eq!(preview["exact_matches"], 2);
+    assert_eq!(preview["would_change"], true);
+    assert_eq!(preview["changed"], false);
+    assert_eq!(dump(&w.db), before, "a dry run wrote a segment or recorded a use");
+
+    let applied = run(&w, "pretranslate", json!({ "project_id": project })).unwrap();
+    assert_eq!(applied["processed_segments"], preview["processed_segments"], "{applied}");
+    assert_eq!(applied["changed"], true);
+    let listed = run(&w, "segment_list", json!({ "project_id": project })).unwrap();
+    assert_eq!(listed["segments"][0]["target"], "Good morning");
+    assert_eq!(listed["segments"][1]["target_present"], false);
+
+    let after = dump(&w.db);
+    let again = run(&w, "pretranslate", json!({ "project_id": project })).unwrap();
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(again["processed_segments"], 0);
+    assert_eq!(dump(&w.db), after);
+
+    let bad = run(&w, "pretranslate", json!({ "project_id": project, "status": "approved" })).unwrap_err();
+    assert!(bad.next.contains("draft, translated or reviewed"), "{bad}");
+    let far = run(&w, "pretranslate", json!({ "project_id": project, "threshold": 101 })).unwrap_err();
+    assert!(far.next.contains("0 to 100"), "{far}");
+    let nobody = run(&w, "pretranslate", json!({ "project_id": Uuid::new_v4() })).unwrap_err();
+    assert!(nobody.next.contains("project_list"), "{nobody}");
+    assert_eq!(dump(&w.db), after);
+}
+
+#[test]
+fn prompts_cards_and_segmentation_read_and_refuse_usefully() {
+    let (w, project, folder) = translated_world();
+    assert!(run(&w, "prompt_list", json!({})).unwrap().as_array().unwrap().is_empty());
+    let prompt = housecat_core::db::PromptRepository::new(&w.db)
+        .create_prompt(
+            "Dialogue".into(),
+            None,
+            "You translate game dialogue.".into(),
+            "Translate: {source}".into(),
+            vec![],
+        )
+        .unwrap();
+    let listed = run(&w, "prompt_list", json!({})).unwrap();
+    assert_eq!(listed[0]["id"], json!(prompt.id), "{listed}");
+    assert_eq!(listed[0]["name"], "Dialogue");
+    let rendered = run(&w, "prompt_render", json!({ "id": prompt.id, "source": "おはよう" })).unwrap();
+    assert_eq!(rendered["rendered_prompt"], "Translate: おはよう");
+    assert_eq!(rendered["system_prompt"], "You translate game dialogue.");
+    let missing = run(&w, "prompt_render", json!({ "id": Uuid::new_v4(), "source": "x" })).unwrap_err();
+    assert!(missing.next.contains("prompt_list"), "{missing}");
+
+    // Cards: by project, by folder, and by the older spelling of the folder.
+    for arguments in [
+        json!({ "project_id": project }),
+        json!({ "project_path": folder }),
+        json!({ "path": folder }),
+    ] {
+        let cards = run(&w, "character_list", arguments.clone()).unwrap();
+        assert!(cards.as_array().unwrap().is_empty(), "{arguments}: {cards}");
+    }
+    let nowhere = run(&w, "character_list", json!({})).unwrap_err();
+    assert!(nowhere.next.contains("`project_path`"), "{nowhere}");
+    let no_card = run(&w, "character_get", json!({ "project_id": project, "id": "nobody" })).unwrap_err();
+    assert!(no_card.next.contains("character_list"), "{no_card}");
+    let nobody = run(&w, "character_list", json!({ "project_id": Uuid::new_v4() })).unwrap_err();
+    assert!(nobody.next.contains("project_list"), "{nobody}");
+
+    let preview = run(
+        &w,
+        "segmentation_preview",
+        json!({ "project_id": project, "text": "おはよう。またね。" }),
+    )
+    .unwrap();
+    assert!(preview.is_object(), "{preview}");
+    let nobody = run(&w, "segmentation_preview", json!({ "project_id": Uuid::new_v4(), "text": "x" })).unwrap_err();
+    assert!(nobody.next.contains("project_list"), "{nobody}");
+}
+
+#[test]
+fn a_checkpoint_has_a_dry_run_and_makes_no_empty_commit() {
+    let (w, project, folder) = translated_world();
+    // The import left the scene file new in the folder.
+    let preview = run(&w, "git_checkpoint_create", json!({ "project_id": project, "message": "scene", "dry_run": true })).unwrap();
+    assert_eq!(preview["would_commit"], true, "{preview}");
+    assert_eq!(preview["changed"], false);
+    let head = preview["commit"].as_str().unwrap().to_string();
+
+    let made = run(&w, "git_checkpoint_create", json!({ "project_id": project, "message": "scene" })).unwrap();
+    assert_eq!(made["changed"], true, "{made}");
+    assert_ne!(made["commit"], head.as_str(), "a dry run does not commit; the real run does");
+    assert!(std::path::Path::new(made["path"].as_str().unwrap()).is_absolute());
+
+    // Nothing changed since: no second commit, by folder or by project.
+    for arguments in [
+        json!({ "project_id": project, "message": "again" }),
+        json!({ "path": folder, "message": "again" }),
+        json!({ "project_path": folder, "message": "again", "dry_run": true }),
+    ] {
+        let again = run(&w, "git_checkpoint_create", arguments).unwrap();
+        assert_eq!(again["changed"], false, "{again}");
+        assert_eq!(again["commit"], made["commit"]);
+    }
+
+    let not_a_repo = run(
+        &w,
+        "git_checkpoint_create",
+        json!({ "path": w.dir.path().join("kits"), "message": "x" }),
+    )
+    .unwrap_err();
+    assert!(not_a_repo.next.contains("project_create"), "{not_a_repo}");
+    let nowhere = run(&w, "git_checkpoint_create", json!({ "message": "x" })).unwrap_err();
+    assert!(nowhere.next.contains("`path`"), "{nowhere}");
+}
+
+#[test]
+fn a_workspace_snapshot_and_its_restore_have_dry_runs() {
+    let (w, _, _) = translated_world();
+    let snapshot = w.dir.path().join("backups").join("all.housecat-workspace");
+    let before = dump(&w.db);
+
+    let preview = run(&w, "workspace_snapshot", json!({ "destination": snapshot, "dry_run": true })).unwrap();
+    assert_eq!(preview["would_snapshot"], true, "{preview}");
+    assert_eq!(preview["changed"], false);
+    assert!(!snapshot.exists() && !snapshot.parent().unwrap().exists(), "a dry run wrote at the destination");
+    let made = run(&w, "workspace_snapshot", json!({ "destination": snapshot })).unwrap();
+    assert_eq!(made["changed"], true, "{made}");
+    assert_eq!(made["destination"], json!(snapshot));
+    assert!(snapshot.exists());
+    assert_eq!(dump(&w.db), before, "a snapshot changed the project's data");
+    // A snapshot never replaces a file: a repeat is refused, dry or not.
+    for dry_run in [true, false] {
+        let refused =
+            run(&w, "workspace_snapshot", json!({ "destination": snapshot, "dry_run": dry_run })).unwrap_err();
+        assert!(refused.next.contains("does not exist yet"), "{refused}");
+    }
+
+    let restored = w.dir.path().join("restored");
+    let request = json!({ "archive": snapshot, "workspace_dir": restored });
+    let mut dry = request.clone();
+    dry["dry_run"] = json!(true);
+    let preview = run(&w, "workspace_restore", dry.clone()).unwrap();
+    assert_eq!(preview["would_restore"], true, "{preview}");
+    assert_eq!(preview["activated"], false);
+    assert!(!restored.exists(), "a dry run restored into the directory");
+    let done = run(&w, "workspace_restore", request.clone()).unwrap();
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(done["activated"], false);
+    assert!(restored.is_dir());
+    for arguments in [request, dry] {
+        let refused = run(&w, "workspace_restore", arguments).unwrap_err();
+        assert!(refused.next.contains("does not exist yet"), "{refused}");
+    }
+    let not_a_snapshot = run(
+        &w,
+        "workspace_restore",
+        json!({ "archive": w.dir.path().join("career.tmx"), "workspace_dir": w.dir.path().join("other"), "dry_run": true }),
+    )
+    .unwrap_err();
+    assert!(not_a_snapshot.next.contains("workspace_snapshot"), "{not_a_snapshot}");
+    assert!(!w.dir.path().join("other").exists());
 }
