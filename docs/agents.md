@@ -34,7 +34,7 @@ end.
 The engine (argument checking, the schema, the palette, `Failure`) is
 `services/actions/mod.rs`. The actions are one module per area beside it
 (`kit.rs`, `project.rs`, `file.rs`, `segment.rs`, `tm.rs`, `glossary.rs`,
-`links.rs`, `qa.rs`), each exporting an `ACTIONS` list. To add an action, add
+`links.rs`, `qa.rs`, `cards.rs`), each exporting an `ACTIONS` list. To add an action, add
 an entry and its function to the area's module; a new area is a new module
 named in `AREAS` in `mod.rs`.
 
@@ -117,6 +117,14 @@ Actions in the registry follow these rules, and tests hold them to it
 | `project_glossary_unlink` | H-15 | yes | `project_id`, `glossary_id` | `links`; not linked gives `changed: false` |
 | `project_glossary_reprioritise` | H-15 | yes | `project_id`, `glossary_id`, `priority` | `links` |
 | `qa_check` | H-40 | no | `segment_id` or `project_id` | the issues found |
+| `card_list` | H-19 | no | `project_id` | `count`, `cards`, each with its `id`, `name`, `revision`, `origin` (`json`, `png`, `created`) and `kept` |
+| `card_get` | H-19 | no | `card_id` | the card with `fields` (every field HouseCat edits, by its SillyTavern name) |
+| `card_create` | H-19 | yes | `project_id`, `name` | the card with its `id`; the same name again returns the existing one |
+| `card_import` | H-19 | yes | `project_id`, `path` (a `.json` or card `.png`) | the card with its `id`; a file with the same bytes as one already imported returns that card with `changed: false` |
+| `card_save` | H-19 | yes | `card_id`, any of `name`, `description`, `personality`, `scenario`, `first_mes`, `mes_example`, `creator_notes`, `system_prompt`, `post_history_instructions`, `creator`, `character_version`, `tags`; `note`; `project_id` (optional) | `revision`, `changed_fields`, `stale_segment_count`; nothing changed makes no revision and gives `changed: false` |
+| `card_revision_list` | H-19 | no | `card_id` | `count`, `revisions` (newest first), each with `revision`, `note`, `created_at` |
+| `card_revision_compare` | H-19 | no | `card_id`, `from`, `to` | `count`, `differences`, each with `field`, `before`, `after` |
+| `card_export` | H-19 | yes | `card_id`, `output_path`, `format` (`json` or `png`; by default from the path) | `path`, `bytes`, `kept`, `fidelity`; the same bytes again gives `changed: false` |
 
 Over MCP, `project_id` (and `project_get`'s `id`) may be left out once
 `project_open` has set a session project.
@@ -132,6 +140,31 @@ Three things about these that are not the general rule:
 - `file_reimport` and a repeated `file_import` record one ledger operation
   each time they run, even when the file has not changed and `changed` is
   `false`.
+
+About the card actions:
+
+- They are the SillyTavern card model (a card, a revision per save). The
+  `character_*` tools are a different model (narrative characters with voice
+  phases). The two are not merged; a card is not a character.
+- `card_export` says how the bytes relate to what was imported, in
+  `fidelity`: `as_imported` (the imported file byte for byte: the card has
+  not been edited since), `edited_in_place` (the imported JSON with only the
+  edited values replaced), `image_kept` (a PNG whose card chunks were
+  rewritten and every other chunk copied through) or `housecat_layout`
+  (HouseCat's own V2 JSON, every value kept: a card made here or imported
+  from a PNG). A PNG export needs a card imported from a card PNG whose file
+  is still in place.
+- `card_import` recognises a repeat by the file's bytes, not its path, and
+  only among cards the project owns. It returns the existing card even if
+  that card has been edited since (`revision` says so); it does not put the
+  imported text back.
+- `card_create` treats a name the project already has as the same card, so
+  two cards with one name cannot be made through it.
+- `card_save` cannot change `alternate_greetings` (a list given as one
+  string is split on commas, which a greeting contains) or the character
+  book. `tags: []` clears the tags.
+- A dry run of `card_export` reads the card and, for a PNG, the avatar file,
+  gives every refusal the export would, and writes nothing.
 
 `kit_diff` takes the id of the kit already imported and the path of the newer
 kit, not two paths: the database is what maps Byron chunks to delivered

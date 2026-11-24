@@ -869,13 +869,113 @@ harness from the same jethaForge commit and no compiler running: real-key
 editor check 11 window and 7 database checks passed, IME 23 of 23, NVDA 29
 of 29, one run each.
 
+## Journey H-19: keep a card for each character (Slint)
+
+Branch `slint/character-cards`. The Characters view in the Slint app, the
+core service and eight registry actions under it, and the seventh self-test
+journey. `docs/slint-port.md` ("Characters (H-19)") says what the view does
+and exactly what an export keeps; `docs/agents.md` lists the actions.
+
+- **Core:** card import, save with a note, revisions, compare and export
+  were orchestrated in `src-tauri/src/commands/character.rs`. They are now
+  `housecat_core::services::cards`; the Tauri commands call it and behave as
+  before (every import a new card, an export in HouseCat's layout with the
+  spec asked for). Registry actions in `services/actions/cards.rs`:
+  `card_list`, `card_get`, `card_create`, `card_import`, `card_save`,
+  `card_revision_list`, `card_revision_compare`, `card_export`. The MCP
+  catalogue is 86 tools (52 from the registry, 34 by hand).
+- **The byte-for-byte promise:** a JSON card exported without having been
+  edited is the imported file byte for byte; an edited one is the imported
+  text with only the changed values replaced; a PNG card keeps every chunk
+  that is not the card, and is the imported file byte for byte when not
+  edited. It does not cover: a card made in HouseCat, a PNG card written as
+  JSON, a PNG whose original file has moved, keys beside `data` in a card
+  embedded in a PNG once that card is edited, and the React app's export.
+- **Where the imported text lives:** the card model has no column for it.
+  It is recorded in the card under `extensions.housecat.import` and stripped
+  from every export. No schema change. This is a decision made on this
+  branch, not one that was handed down; see the open design question below.
+- **Slint:** Ctrl+Shift+C, the Characters menu or the palette. Card list,
+  New and Import (the action form), an editor for twelve fields with a save
+  note and "Save as rN", revisions with a compare against the one before,
+  export to a typed path as JSON or PNG with what is kept as imported.
+  `ui/characters.slint`, `src/characters.rs`; `PaneTitle`, `EntryList` and
+  `ListEntry` moved to `ui/parts.slint`.
+- **Self-test H-19** (20 steps): a SillyTavern V2 card with `extensions`, a
+  `character_book`, unknown keys in and beside `data`, an escape and a
+  number written as `1.0e2` is imported by typing its path; exported
+  unedited and compared byte for byte with the source; Personality is
+  reached by Tab and edited by keys; Tab walks the nine remaining fields to
+  the save note and Enter saves; the database holds revision 2 with the
+  note; Ctrl+S with nothing changed makes no revision; Enter on the revision
+  shows the one changed field; the edited export equals the source with that
+  value replaced in both places it occurs; a PNG card is imported from the
+  Import card button reached by Tab, exported unedited byte for byte, then
+  edited and exported with every non-card chunk identical; Escape is refused
+  while an edit is unsaved.
+
+Found in the existing card code while doing this (not all fixed):
+
+- `parse_card_json` drops everything at the top level of a V2/V3 file
+  outside `data` (SillyTavern writes `fav`, `talkativeness`, `create_date`
+  and others there). The recorded text keeps them for a JSON export; nothing
+  keeps them for a PNG card that has been edited.
+- `to_card_json` writes `spec` and `spec_version` inside `data` as well as
+  beside it, so a card HouseCat wrote and read back carries both as unknown
+  keys. Not changed; the "unknown keys" count leaves them out.
+- A card's avatar is a path, not a copy, although the asset store has a
+  `character_card_avatar` kind. A PNG export fails once the original file
+  moves. Not changed.
+- A JSON card that starts with a byte order mark was refused as invalid.
+  Fixed in the service.
+- The desktop import decided whether a file is a PNG by its content but
+  whether it is the avatar by its extension. Now both by content.
+- `CharacterCardRepository::list_revisions` shows a snapshot that does not
+  parse as an empty card, silently. Not changed.
+- The React app's save makes a revision even when nothing changed. Not
+  changed (`card_save` does not).
+
+Gates, Windows 11, below-normal priority, at commit `47d5155` (targets
+`D:\build\housecat\target-cards` and `target-cards-slint`, logs
+`D:\build\housecat\logs\cards-final-*`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `cargo test -p housecat-core --no-fail-fast` | 0 | 1397 passed, 0 failed (7 of them the new `tests/actions_cards.rs`) |
+| `cargo test -p housecat-headless --no-fail-fast` | 0 | 109 passed, 0 failed |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml` | 0 | 13 passed, 0 failed |
+| `cargo check -p housecat` | 0 | finished, no errors |
+| `cargo test -p housecat --lib commands::character` | 0 | 10 passed, 0 failed (the Tauri card command tests) |
+| `npm run typecheck` | 0 | clean |
+| Self-test, all seven journeys, five consecutive runs | 0 each | 64 steps, 7 of 7 journeys, five times out of five |
+
+Self-test history on this branch: the first two full runs failed in H-19
+(a path typed in the same step that opened the form, before its field had
+the keyboard; then a step that expected the keyboard on the card list after
+a form opened from the Import card button, where it rightly returns to the
+button). Both were faults in the steps. After those fixes: 11 full runs, 11
+passes (one, then five, then five on the final build).
+
+Not run for this branch: the jethaForge UI harness, the IME check, the NVDA
+check, `cargo clippy`, `npm run lint`, the vitest suite, and anything on
+Linux.
+
 ## Open items
 
+- Open design question: Housecat has two character models (SillyTavern cards
+  with revisions, used by H-19 to H-21; and narrative characters with voice
+  phases, used by H-22 to H-24). H-19 sits on the card model; the two are
+  linked through speaker mapping (H-20) rather than merged. Whether to unify
+  them is undecided.
+- H-19 keeps a JSON card's imported text inside the card
+  (`extensions.housecat.import`) because the card model has no column for
+  it. Decide whether that stays or becomes a column carried by the archive.
 - The Slint CI job (`slint`) has not been seen to run on the self-hosted
   runner. If it fails there for missing system libraries, the runner needs
   them installed.
-- #8 and #12 through the real app (self-test scenarios H-03, H-04, H-19): not
-  started.
+- #8 and #12 through the real app: H-03, H-04 and H-19 are self-test
+  journeys now. The harness, IME and NVDA checks have not been run on the
+  Characters view.
 - #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel
   does not show the new reply flags.
 - H-29 follow-up: the project archive refuses a project that holds a Byron

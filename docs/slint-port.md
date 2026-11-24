@@ -162,7 +162,16 @@ The eleven `glossary` commands (`GlossaryRepository`,
 The nineteen `character` commands and six `voice` commands
 (`services::character`, `services::voice`). The Byron kit panels (glossary,
 voice, reference, notes) belong here and in slice 4; the services exist on
-branch `byron/kit-integration`. Not started.
+branch `byron/kit-integration`.
+
+Started with the card commands (journey H-19, see "Characters" below):
+`list_character_cards`, `get_character_card`, `create_character_card`,
+`save_character_card`, `list_character_card_revisions`,
+`import_character_card` and `export_character_card` are mapped, through
+`services::cards` and the `card_*` registry actions. Not started: unlinking
+and deleting a card, the avatar picker, speaker mapping (H-20), stale lines
+and the rework queue (H-21), the voice check, and everything on the
+narrative-character model (`services::character`, `services::voice`).
 
 ### 6. Git and recovery
 
@@ -318,6 +327,101 @@ other common binding for inserting a tag, is not dispatched by the shell
 Not built: tag chips drawn as chips rather than boxed text, dragging a tag,
 and the QA panel's "Insert {count}" button from the storyboard (that is the
 QA slice, H-16). Tag pairing and order are checked by QA, not by the editor.
+
+### Characters (H-19)
+
+**Ctrl+Shift+C**, "Characters: a card for each character" in the palette, or
+the Characters menu, shows the Characters view over the translation
+(`ui/characters.slint`; the glue is `src/characters.rs`). Escape goes back.
+It has three columns:
+
+- **The project's cards**, each with its revision and how it came in, then
+  New card and Import card. Both open the action form on `card_create` and
+  `card_import`, so the name or the path is typed there, as for every other
+  action; the same two commands are in the palette. A card made or imported
+  is selected in the view.
+- **The card's fields**: name, tags, description, personality, example lines,
+  translator notes, scenario, first message, system prompt, post-history
+  instructions, creator and character version; then the save note and "Save
+  as rN". Enter in the note saves, and so does Ctrl+S. A save sends
+  `card_save` only the fields that changed, so everything else in the card,
+  known to HouseCat or not, is untouched. Saving with nothing changed makes
+  no revision and says so.
+- **Revisions** with their notes and dates; Enter on one (or the button)
+  compares it with the one before it, field by field. Then **Export**: a
+  path, "SillyTavern V2 JSON" and "PNG" (Enter in the path goes by its
+  ending), a box naming what the card holds that HouseCat does not use
+  ("extensions.depth_prompt · character_book (2 entries) · 2 unknown keys"),
+  and what was written.
+
+Every read and write in the view is a registry action; the view holds no card
+logic. Ctrl+R goes to the revisions and Ctrl+E to the export path. Leaving
+the view or opening another card is refused while the open card has unsaved
+edits ("Discard changes to the card" is in the Characters menu), and an
+export is refused too, because it writes the saved card.
+
+What an export keeps (`housecat_core::services::cards`):
+
+- **A JSON card that has not been edited since it was imported is written
+  byte for byte**: the bytes of the file that was imported, whatever its key
+  order, indentation, escapes, line endings or byte order mark, including
+  keys beside `data` in a V2/V3 file that HouseCat never reads. Editing a
+  field and then putting the old text back counts as not edited.
+- **A JSON card that has been edited is the imported text with only the
+  changed values replaced in place**, in `data` and in a top-level copy that
+  said the same thing; every other byte is the other tool's. A field the file
+  did not have is added after the last member of the object, written
+  compactly.
+- **A PNG card that has not been edited is the imported file byte for byte**,
+  as long as the file is still where it was imported from (the card model
+  keeps the avatar as a path, not as a copy).
+- **A PNG card that has been edited keeps every chunk that is not the card**
+  (image data, other text chunks, private chunks) byte for byte and in order;
+  the card chunks are rewritten as `chara` (V2) and `ccv3` (V3) in HouseCat's
+  own layout, which keeps every key inside `data` and loses any key the
+  embedded card had beside `data`.
+- **Everything else is HouseCat's V2 layout**, which keeps every value but
+  none of the original bytes: a card made in HouseCat, a PNG card exported as
+  JSON, a card whose import predates this change, a card edited through the
+  React app in a way that removed a key, and a source file over 4 MiB.
+
+How the bytes are kept: the card model has no column for them, so a JSON
+import records the file's text in the card itself, under
+`extensions.housecat.import` (the card format reserves `extensions` for an
+application's own data), with the file's SHA-256. It is in every revision
+snapshot of the card and in any archive, and every export strips it. This
+was chosen over a schema change, which would also have to be carried by the
+project archive. It is a decision worth revisiting when the two character
+models are looked at together.
+
+The React app's export is unchanged: it still writes HouseCat's layout with
+the spec the caller asks for (now without that record). Only the registry's
+`card_export`, and so the Slint view, keeps the imported bytes.
+
+Not built from the storyboard: the "2 phases" count on a card row (phases
+belong to the other character model), an avatar picker, a lorebook editor,
+alternate greetings, comparing two revisions that are not next to each
+other from the window (`card_revision_compare` takes any two), unlinking and
+deleting a card, and a native file dialog (paths are typed).
+
+**H-19** is the seventh self-test journey (20 steps): a SillyTavern V2 card
+with `extensions`, a `character_book` and unknown keys in and beside `data`
+is imported by typing its path into the form; exported before any edit and
+compared byte for byte with the source file; Personality is reached by Tab
+and edited by keys; Tab walks the nine remaining fields to the save note and
+Enter saves; the database holds revision 2 with the note and every other
+field as imported; Ctrl+S with nothing changed makes no revision; Enter on
+the revision shows the one field that differs; the edited export equals the
+source with that one value replaced, in `data` and in its top-level copy; a
+PNG card comes in from the Import card button (reached by Tab), is exported
+byte for byte, then edited and exported with every chunk that is not the
+card identical; and Escape is refused while an edit is unsaved.
+
+Run on 2026-11-24, Windows 11, debug build, while other lanes were building:
+64 steps, 7 of 7 journeys, five consecutive runs out of five on the final
+build (and six of six on the build before a one-line change in core). The
+real-key harness, the IME check and the NVDA check have not been run on the
+Characters view.
 
 On a desktop: `crates/housecat-slint/checks/selftest.sh <exe> <work dir> [ids]`
 (it waits for the UI harness lock to be free, because the window takes the
