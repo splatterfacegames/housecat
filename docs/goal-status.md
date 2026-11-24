@@ -649,6 +649,14 @@ removed, and the self-test passed 4 of 4 journeys three times on that pin.
 The 30 ms timer that focuses the form's first field stays until jethaForge's
 `Modal.content-takes-focus` lands.
 
+**Real-input checks on the  pin** (Windows, the harness from the
+same jethaForge commit, run while one sub-agent's test suite was executing):
+real-key editor check 11 window checks and 7 database checks passed; IME
+check 23 of 23 (the harness now also checks the candidate list sits at the
+caret); NVDA check 29 of 29. Each was run once. None of them covers the new
+tag behaviour (F9, the counter, atomic tags under a screen reader): that is
+covered by the self-test only, with injected keys.
+
 ### Sub-agents
 
 What follows is each sub-agent's own report at the pause, not checked by the
