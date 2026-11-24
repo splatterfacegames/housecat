@@ -33,6 +33,7 @@
 //! Operations that predate the registry are still hand-written in the front
 //! ends; they move here one journey at a time.
 
+mod cards;
 mod file;
 mod glossary;
 mod kit;
@@ -66,6 +67,7 @@ const AREAS: &[&[Action]] = &[
     glossary::ACTIONS,
     links::ACTIONS,
     qa::ACTIONS,
+    cards::ACTIONS,
 ];
 
 static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| AREAS.concat());

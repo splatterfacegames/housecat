@@ -1,0 +1,868 @@
+//! Character cards: import, save with a note, revisions, compare, export.
+//!
+//! This is the one implementation behind the Tauri commands, the registry
+//! actions (`services::actions::cards`) and the Slint Characters view. It
+//! sits on the card model (`models::character_card`, `CharacterCardRepository`),
+//! not on the narrative-character model in `services::character`.
+//!
+//! # What an export keeps
+//!
+//! The card model stores a card as parsed fields plus the keys HouseCat does
+//! not know (`extensions`, `extra`). That keeps every *value* but not the
+//! *bytes* another tool wrote: key order, indentation, escapes, and anything
+//! at the top level of a V2/V3 file outside `data`. So a JSON import also
+//! records the file's text, in the card itself under
+//! `extensions.housecat.import` (the SillyTavern spec reserves `extensions`
+//! for an application's own data). That record never leaves HouseCat: every
+//! export strips it.
+//!
+//! [`ExportMode::AsImported`] then writes, for a JSON export:
+//!
+//! * the recorded text, byte for byte, when no field differs from the import;
+//! * the recorded text with only the changed values replaced in place
+//!   (`parser::json_splice`) when the card was edited;
+//! * HouseCat's own V2 layout when there is no recorded text (a card made
+//!   here, or imported from a PNG) or the edit cannot be made in place.
+//!
+//! For a PNG export the image is the card's avatar file. When that file
+//! already holds exactly this card it is copied byte for byte; otherwise the
+//! card chunks are rewritten and every other chunk is copied through
+//! (`parser::embed_card_in_png`).
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+use crate::db::archive_store::sha256_hex;
+use crate::db::{CharacterCardRepository, Database, DbError, ProjectRepository};
+use crate::models::{CharacterCard, CharacterCardData, CharacterCardRevision, StaleSegment};
+use crate::parser::json_splice::{self, Splice};
+use crate::parser::{
+    embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardError,
+    CardSpec,
+};
+
+/// The key under `extensions` that holds HouseCat's own record of a card.
+pub const HOUSECAT_EXTENSION: &str = "housecat";
+
+/// A source text larger than this is not recorded; such a card is exported
+/// in HouseCat's layout.
+const MAX_RECORDED_SOURCE: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CardServiceError {
+    #[error("There is no project {0}")]
+    ProjectNotFound(Uuid),
+    #[error("There is no character card {0}")]
+    CardNotFound(Uuid),
+    #[error("That character card is not available in the active project")]
+    NotInProject,
+    #[error("A character card needs a name")]
+    NoName,
+    #[error("Could not read {path:?}: {source}")]
+    Read { path: PathBuf, source: std::io::Error },
+    #[error("Could not write {path:?}: {source}")]
+    Write { path: PathBuf, source: std::io::Error },
+    #[error("Card files must be UTF-8 JSON or a PNG card")]
+    NotUtf8,
+    #[error("{0}")]
+    Card(#[from] CardError),
+    #[error("This card has no avatar image, so it can only be exported as JSON")]
+    NoAvatar,
+    #[error("Could not read the avatar at {path}: {source}")]
+    AvatarUnreadable { path: String, source: std::io::Error },
+    #[error("The avatar at {0} is not a PNG, so the card can only be exported as JSON")]
+    AvatarNotPng(String),
+    #[error("Card {card} has no revision {revision}")]
+    RevisionNotFound { card: Uuid, revision: u32 },
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
+
+pub type Result<T> = std::result::Result<T, CardServiceError>;
+
+// ============================================================
+// The import record
+// ============================================================
+
+/// How a card came into HouseCat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportRecord {
+    /// `json` or `png`.
+    pub format: String,
+    /// SHA-256 of the imported file.
+    pub sha256: String,
+    /// The file's text, for a JSON import small enough to keep.
+    #[serde(skip_serializing)]
+    pub text: Option<String>,
+}
+
+/// The record a card carries, if it was imported.
+pub fn import_record(data: &CharacterCardData) -> Option<ImportRecord> {
+    let record = data.extensions.get(HOUSECAT_EXTENSION)?.get("import")?;
+    Some(ImportRecord {
+        format: record.get("format")?.as_str()?.to_string(),
+        sha256: record.get("sha256")?.as_str()?.to_string(),
+        text: record.get("text").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+fn with_import_record(mut data: CharacterCardData, format: &str, sha256: &str, text: Option<&str>) -> CharacterCardData {
+    let mut record = Map::new();
+    record.insert("format".into(), json!(format));
+    record.insert("sha256".into(), json!(sha256));
+    if let Some(text) = text.filter(|text| text.len() <= MAX_RECORDED_SOURCE) {
+        record.insert("text".into(), json!(text));
+    }
+    data.extensions.insert(HOUSECAT_EXTENSION.into(), json!({ "import": record }));
+    data
+}
+
+/// The card as another tool should see it: without HouseCat's own record.
+pub fn portable(data: &CharacterCardData) -> CharacterCardData {
+    let mut data = data.clone();
+    data.extensions.remove(HOUSECAT_EXTENSION);
+    data
+}
+
+/// A card's fields as a JSON object, without HouseCat's own record. Two
+/// cards are the same card when these are equal.
+pub fn portable_fields(data: &CharacterCardData) -> Map<String, Value> {
+    match serde_json::to_value(portable(data)) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+fn parse_text(text: &str) -> std::result::Result<CharacterCardData, CardError> {
+    // serde_json refuses a byte order mark; the recorded text keeps it.
+    parse_card_json(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+/// What a card holds that HouseCat does not use and writes back untouched,
+/// as short labels: `extensions.depth_prompt`, `character_book (12 entries)`,
+/// `2 unknown keys`.
+pub fn kept_as_imported(data: &CharacterCardData) -> Vec<String> {
+    let mut kept: Vec<String> = data
+        .extensions
+        .keys()
+        .filter(|key| key.as_str() != HOUSECAT_EXTENSION)
+        .map(|key| format!("extensions.{key}"))
+        .collect();
+    if let Some(book) = data.extra.get("character_book") {
+        let entries = book.get("entries").and_then(Value::as_array).map_or(0, Vec::len);
+        kept.push(format!("character_book ({entries} {})", if entries == 1 { "entry" } else { "entries" }));
+    }
+    // A card HouseCat wrote carries `spec` and `spec_version` inside `data`
+    // as well (`to_card_json`); they are the format's label, not content.
+    let unknown = data
+        .extra
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "character_book" | "spec" | "spec_version"))
+        .count();
+    if unknown > 0 {
+        kept.push(format!("{unknown} unknown {}", if unknown == 1 { "key" } else { "keys" }));
+    }
+    kept
+}
+
+// ============================================================
+// Reading
+// ============================================================
+
+fn require_project(db: &Database, project_id: &Uuid) -> Result<()> {
+    ProjectRepository::new(db)
+        .get_project(project_id)?
+        .map(|_| ())
+        .ok_or(CardServiceError::ProjectNotFound(*project_id))
+}
+
+/// The cards a project owns or was given, by name.
+pub fn list_cards(db: &Database, project_id: &Uuid) -> Result<Vec<CharacterCard>> {
+    require_project(db, project_id)?;
+    Ok(CharacterCardRepository::new(db).list_cards(project_id)?)
+}
+
+pub fn get_card(db: &Database, card_id: &Uuid) -> Result<CharacterCard> {
+    CharacterCardRepository::new(db)
+        .get_card(card_id)?
+        .ok_or(CardServiceError::CardNotFound(*card_id))
+}
+
+/// A card's revisions, newest first.
+pub fn list_revisions(db: &Database, card_id: &Uuid) -> Result<Vec<CharacterCardRevision>> {
+    get_card(db, card_id)?;
+    Ok(CharacterCardRepository::new(db).list_revisions(card_id)?)
+}
+
+/// One field that differs between two revisions. A side the field is absent
+/// from is `null`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldDifference {
+    pub field: String,
+    pub before: Value,
+    pub after: Value,
+}
+
+/// The fields that differ between two card payloads, in the card's own key
+/// order (`before`'s keys first, then keys only `after` has).
+pub fn differences(before: &CharacterCardData, after: &CharacterCardData) -> Vec<FieldDifference> {
+    let before = portable_fields(before);
+    let after = portable_fields(after);
+    let mut found = Vec::new();
+    for (field, value) in &before {
+        let other = after.get(field).cloned().unwrap_or(Value::Null);
+        if *value != other {
+            found.push(FieldDifference { field: field.clone(), before: value.clone(), after: other });
+        }
+    }
+    for (field, value) in &after {
+        if !before.contains_key(field) {
+            found.push(FieldDifference { field: field.clone(), before: Value::Null, after: value.clone() });
+        }
+    }
+    found
+}
+
+/// The fields that differ between revisions `from` and `to` of a card.
+pub fn compare_revisions(db: &Database, card_id: &Uuid, from: u32, to: u32) -> Result<Vec<FieldDifference>> {
+    let revisions = list_revisions(db, card_id)?;
+    let find = |revision: u32| {
+        revisions
+            .iter()
+            .find(|candidate| candidate.revision == revision)
+            .ok_or(CardServiceError::RevisionNotFound { card: *card_id, revision })
+    };
+    Ok(differences(&find(from)?.data, &find(to)?.data))
+}
+
+// ============================================================
+// Creating and importing
+// ============================================================
+
+/// What a create or an import did.
+#[derive(Debug, Clone)]
+pub struct CardOutcome {
+    pub card: CharacterCard,
+    /// False when an existing card was returned instead of a new one.
+    pub created: bool,
+}
+
+/// Whether to store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    Write,
+    /// Check everything and say what would be stored.
+    Preview,
+}
+
+/// Create an empty card named `name`.
+///
+/// With `reuse`, a card of exactly that name that the project already owns
+/// is returned instead (the oldest, if there are several), which is what
+/// makes a repeated call safe.
+pub fn create_card(db: &Database, project_id: &Uuid, name: &str, reuse: bool, store: Store) -> Result<CardOutcome> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CardServiceError::NoName);
+    }
+    require_project(db, project_id)?;
+    let repo = CharacterCardRepository::new(db);
+    if reuse {
+        let existing = repo
+            .list_cards(project_id)?
+            .into_iter()
+            .filter(|card| card.project_id == *project_id && card.data.name == name)
+            .min_by_key(|card| card.created_at);
+        if let Some(card) = existing {
+            return Ok(CardOutcome { card, created: false });
+        }
+    }
+    let card = CharacterCard::new(*project_id, name.to_string());
+    if store == Store::Write {
+        repo.create_card(&card)?;
+    }
+    Ok(CardOutcome { card, created: true })
+}
+
+/// A card file as read from disk.
+struct ReadCard {
+    data: CharacterCardData,
+    png: bool,
+}
+
+fn read_card_file(path: &Path) -> Result<ReadCard> {
+    let bytes = std::fs::read(path).map_err(|source| CardServiceError::Read { path: path.to_path_buf(), source })?;
+    let sha256 = sha256_hex(&bytes);
+    if is_png(&bytes) {
+        let data = extract_card_from_png(&bytes)?;
+        return Ok(ReadCard { data: with_import_record(data, "png", &sha256, None), png: true });
+    }
+    let text = String::from_utf8(bytes).map_err(|_| CardServiceError::NotUtf8)?;
+    let data = parse_text(&text)?;
+    Ok(ReadCard { data: with_import_record(data, "json", &sha256, Some(&text)), png: false })
+}
+
+/// Import a SillyTavern card from a `.json` or `.png` file.
+///
+/// With `reuse`, a card this project owns that was imported from a file with
+/// the same bytes is returned instead of a second copy, whether or not it has
+/// been edited since. Without it every import makes a new card, as the
+/// desktop app always has.
+pub fn import_card(db: &Database, project_id: &Uuid, path: &Path, reuse: bool, store: Store) -> Result<CardOutcome> {
+    require_project(db, project_id)?;
+    let read = read_card_file(path)?;
+    let repo = CharacterCardRepository::new(db);
+    if reuse {
+        let record = import_record(&read.data);
+        let existing = repo
+            .list_cards(project_id)?
+            .into_iter()
+            .filter(|card| card.project_id == *project_id)
+            .filter(|card| {
+                let theirs = import_record(&card.data);
+                theirs.is_some() && theirs.map(|r| r.sha256) == record.as_ref().map(|r| r.sha256.clone())
+            })
+            .min_by_key(|card| card.created_at);
+        if let Some(card) = existing {
+            return Ok(CardOutcome { card, created: false });
+        }
+    }
+    let mut card = CharacterCard::new(*project_id, read.data.name.clone());
+    card.data = read.data;
+    // A PNG card is its own portrait, so the imported file doubles as the avatar.
+    if read.png {
+        card.avatar_path = Some(path.to_string_lossy().to_string());
+    }
+    if store == Store::Write {
+        repo.create_card(&card)?;
+    }
+    Ok(CardOutcome { card, created: true })
+}
+
+// ============================================================
+// Saving
+// ============================================================
+
+/// Result of saving a card: the saved card plus how many lines it leaves behind.
+///
+/// `stale_segment_count` is informational. `None` means the card was saved
+/// but the stale-line lookup was unavailable.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct SaveCardResult {
+    pub card: CharacterCard,
+    pub stale_segment_count: Option<u32>,
+}
+
+fn save_result_with_stale_count<E>(
+    card: CharacterCard,
+    stale_segments: std::result::Result<Vec<StaleSegment>, E>,
+) -> SaveCardResult {
+    let stale_segment_count = match stale_segments {
+        Ok(segments) => Some(segments.len() as u32),
+        Err(_) => {
+            log::warn!("character_card_save post_commit derived_stale_segments=unavailable");
+            None
+        }
+    };
+    SaveCardResult { card, stale_segment_count }
+}
+
+/// Save a card as a new revision, whether or not anything changed, then
+/// count the lines that predate it. A failure of that count does not turn a
+/// committed save into an error.
+pub fn save_card(
+    db: &Database,
+    project_id: &Uuid,
+    card_id: &Uuid,
+    data: &CharacterCardData,
+    avatar_path: Option<&str>,
+    note: Option<&str>,
+) -> Result<SaveCardResult> {
+    if data.name.trim().is_empty() {
+        return Err(CardServiceError::NoName);
+    }
+    let repo = CharacterCardRepository::new(db);
+    let card = repo.save_card_for_project(project_id, card_id, data, avatar_path, note)?;
+    let stale_segments = repo.list_stale_segments_for_project(project_id, card_id);
+    Ok(save_result_with_stale_count(card, stale_segments))
+}
+
+/// The fields of a card a person edits. `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardEdit {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub personality: Option<String>,
+    pub scenario: Option<String>,
+    pub first_mes: Option<String>,
+    pub mes_example: Option<String>,
+    pub creator_notes: Option<String>,
+    pub system_prompt: Option<String>,
+    pub post_history_instructions: Option<String>,
+    pub creator: Option<String>,
+    pub character_version: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+impl CardEdit {
+    /// The text fields, by the name the card format gives each.
+    pub const TEXT_FIELDS: [&'static str; 11] = [
+        "name",
+        "description",
+        "personality",
+        "scenario",
+        "first_mes",
+        "mes_example",
+        "creator_notes",
+        "system_prompt",
+        "post_history_instructions",
+        "creator",
+        "character_version",
+    ];
+
+    /// Set the text field called `field`. Returns false for a name that is
+    /// not one of [`Self::TEXT_FIELDS`].
+    pub fn set_text(&mut self, field: &str, value: String) -> bool {
+        let slot = match field {
+            "name" => &mut self.name,
+            "description" => &mut self.description,
+            "personality" => &mut self.personality,
+            "scenario" => &mut self.scenario,
+            "first_mes" => &mut self.first_mes,
+            "mes_example" => &mut self.mes_example,
+            "creator_notes" => &mut self.creator_notes,
+            "system_prompt" => &mut self.system_prompt,
+            "post_history_instructions" => &mut self.post_history_instructions,
+            "creator" => &mut self.creator,
+            "character_version" => &mut self.character_version,
+            _ => return false,
+        };
+        *slot = Some(value);
+        true
+    }
+
+    fn apply(&self, data: &mut CharacterCardData) {
+        let set = |slot: &mut String, value: &Option<String>| {
+            if let Some(value) = value {
+                slot.clone_from(value);
+            }
+        };
+        set(&mut data.name, &self.name);
+        set(&mut data.description, &self.description);
+        set(&mut data.personality, &self.personality);
+        set(&mut data.scenario, &self.scenario);
+        set(&mut data.first_mes, &self.first_mes);
+        set(&mut data.mes_example, &self.mes_example);
+        set(&mut data.creator_notes, &self.creator_notes);
+        set(&mut data.system_prompt, &self.system_prompt);
+        set(&mut data.post_history_instructions, &self.post_history_instructions);
+        set(&mut data.creator, &self.creator);
+        set(&mut data.character_version, &self.character_version);
+        if let Some(tags) = &self.tags {
+            data.tags.clone_from(tags);
+        }
+    }
+}
+
+/// What an edit did.
+#[derive(Debug, Clone)]
+pub struct EditOutcome {
+    /// The card as stored now (or as it would be, for a preview).
+    pub card: CharacterCard,
+    /// The fields the edit changed. Empty means nothing was saved.
+    pub changed: Vec<FieldDifference>,
+    pub stale_segment_count: Option<u32>,
+}
+
+/// Apply `edit` to a card and save it as a new revision with `note`.
+///
+/// An edit that changes nothing saves nothing: no revision is made and the
+/// note is not recorded. Everything the edit does not name, known or not, is
+/// kept as it is.
+pub fn edit_card(
+    db: &Database,
+    project_id: Option<&Uuid>,
+    card_id: &Uuid,
+    edit: &CardEdit,
+    note: Option<&str>,
+    store: Store,
+) -> Result<EditOutcome> {
+    let current = get_card(db, card_id)?;
+    let project_id = project_id.copied().unwrap_or(current.project_id);
+    let visible = CharacterCardRepository::new(db)
+        .list_cards(&project_id)?
+        .iter()
+        .any(|card| card.id == *card_id);
+    if !visible {
+        return Err(CardServiceError::NotInProject);
+    }
+    let mut data = current.data.clone();
+    edit.apply(&mut data);
+    data.name = data.name.trim().to_string();
+    if data.name.is_empty() {
+        return Err(CardServiceError::NoName);
+    }
+    let changed = differences(&current.data, &data);
+    if changed.is_empty() {
+        return Ok(EditOutcome { card: current, changed, stale_segment_count: None });
+    }
+    if store == Store::Preview {
+        let mut card = current;
+        card.data = data;
+        card.revision += 1;
+        return Ok(EditOutcome { card, changed, stale_segment_count: None });
+    }
+    let saved = save_card(db, &project_id, card_id, &data, current.avatar_path.as_deref(), note)?;
+    Ok(EditOutcome { card: saved.card, changed, stale_segment_count: saved.stale_segment_count })
+}
+
+// ============================================================
+// Exporting
+// ============================================================
+
+/// The file format of an export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Json,
+    Png,
+}
+
+impl ExportFormat {
+    /// PNG for a path ending in `.png`, JSON otherwise.
+    pub fn for_path(path: &Path) -> Self {
+        let png = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if png { Self::Png } else { Self::Json }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Png => "png",
+        }
+    }
+}
+
+/// How faithfully to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportMode {
+    /// Keep the imported bytes wherever the card still agrees with them (see
+    /// the module documentation).
+    AsImported,
+    /// Always write HouseCat's own layout with this spec label, as the
+    /// desktop app's export always has.
+    Rewrite(CardSpec),
+}
+
+/// How the bytes of an export relate to what was imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fidelity {
+    /// The imported file, byte for byte.
+    AsImported,
+    /// The imported text with only the edited values replaced.
+    EditedInPlace,
+    /// The image and every other chunk of the avatar PNG as they are, with
+    /// the card chunks rewritten.
+    ImageKept,
+    /// HouseCat's own layout: every value kept, the original bytes not.
+    HousecatLayout,
+}
+
+/// The bytes of an export, before anything is written.
+#[derive(Debug, Clone)]
+pub struct Rendered {
+    pub bytes: Vec<u8>,
+    pub format: ExportFormat,
+    pub fidelity: Fidelity,
+}
+
+/// The recorded text with the fields that changed since the import replaced
+/// in place. `None` when that cannot be done exactly.
+fn edited_in_place(source: &str, imported: &Map<String, Value>, current: &Map<String, Value>) -> Option<String> {
+    // A key the import had and the card no longer has cannot be spliced out.
+    if imported.keys().any(|key| !current.contains_key(key)) {
+        return None;
+    }
+    let root = json_splice::scan_object(source, json_splice::document_start(source))?;
+    // A V2/V3 file keeps the card under `data` and may mirror fields beside
+    // it for V1 readers; a V1 file is the card itself.
+    let envelope = root
+        .members_named("data")
+        .last()
+        .filter(|member| source.as_bytes().get(member.value.start) == Some(&b'{'))
+        .and_then(|member| json_splice::scan_object(source, member.value.start));
+    let target = envelope.as_ref().unwrap_or(&root);
+
+    let mut splices = Vec::new();
+    let mut appended = String::new();
+    let (append_at, mut comma) = target.append_at();
+    for (key, value) in current {
+        if imported.get(key) == Some(value) {
+            continue;
+        }
+        let text = serde_json::to_string(value).ok()?;
+        let mut found = false;
+        for member in target.members_named(key) {
+            splices.push(Splice { range: member.value.clone(), text: text.clone() });
+            found = true;
+        }
+        if !found {
+            if comma {
+                appended.push(',');
+            }
+            appended.push_str(&serde_json::to_string(key).ok()?);
+            appended.push(':');
+            appended.push_str(&text);
+            comma = true;
+        }
+        if envelope.is_some() && key != "data" {
+            // A top-level copy that said the same as `data` did follows it.
+            for mirror in root.members_named(key) {
+                let was: Option<Value> = serde_json::from_str(source.get(mirror.value.clone())?).ok();
+                if was.as_ref() == imported.get(key) && was.is_some() {
+                    splices.push(Splice { range: mirror.value.clone(), text: text.clone() });
+                }
+            }
+        }
+    }
+    if !appended.is_empty() {
+        splices.push(Splice { range: append_at..append_at, text: appended });
+    }
+    let out = json_splice::apply(source, splices)?;
+    // Never hand out a file that does not read back as this card.
+    let reread = parse_text(&out).ok()?;
+    (portable_fields(&reread) == *current).then_some(out)
+}
+
+fn rewrite_json(data: &CharacterCardData, spec: CardSpec) -> Result<Rendered> {
+    Ok(Rendered {
+        bytes: to_card_json(data, spec)?.into_bytes(),
+        format: ExportFormat::Json,
+        fidelity: Fidelity::HousecatLayout,
+    })
+}
+
+/// The bytes `card` exports as. Reads the avatar file for a PNG; writes nothing.
+pub fn render_export(card: &CharacterCard, format: ExportFormat, mode: ExportMode) -> Result<Rendered> {
+    let data = portable(&card.data);
+    match format {
+        ExportFormat::Json => {
+            if let ExportMode::Rewrite(spec) = mode {
+                return rewrite_json(&data, spec);
+            }
+            let source = import_record(&card.data).and_then(|record| record.text);
+            let Some(source) = source else {
+                return rewrite_json(&data, CardSpec::V2);
+            };
+            let Ok(imported) = parse_text(&source) else {
+                return rewrite_json(&data, CardSpec::V2);
+            };
+            let imported = portable_fields(&imported);
+            let current = portable_fields(&data);
+            if imported == current {
+                return Ok(Rendered { bytes: source.into_bytes(), format, fidelity: Fidelity::AsImported });
+            }
+            match edited_in_place(&source, &imported, &current) {
+                Some(text) => Ok(Rendered { bytes: text.into_bytes(), format, fidelity: Fidelity::EditedInPlace }),
+                None => rewrite_json(&data, CardSpec::V2),
+            }
+        }
+        ExportFormat::Png => {
+            let avatar = card.avatar_path.as_ref().ok_or(CardServiceError::NoAvatar)?;
+            let image = std::fs::read(avatar)
+                .map_err(|source| CardServiceError::AvatarUnreadable { path: avatar.clone(), source })?;
+            if !is_png(&image) {
+                return Err(CardServiceError::AvatarNotPng(avatar.clone()));
+            }
+            if mode == ExportMode::AsImported {
+                let same = extract_card_from_png(&image)
+                    .is_ok_and(|held| portable_fields(&held) == portable_fields(&data));
+                if same {
+                    return Ok(Rendered { bytes: image, format, fidelity: Fidelity::AsImported });
+                }
+            }
+            let bytes = embed_card_in_png(&image, &data).map_err(|error| match error {
+                CardError::NotPng => CardServiceError::AvatarNotPng(avatar.clone()),
+                other => CardServiceError::Card(other),
+            })?;
+            Ok(Rendered { bytes, format, fidelity: Fidelity::ImageKept })
+        }
+    }
+}
+
+/// What an export wrote, or would write.
+#[derive(Debug, Clone)]
+pub struct Exported {
+    pub path: PathBuf,
+    pub format: ExportFormat,
+    pub fidelity: Fidelity,
+    pub bytes: usize,
+    /// False when the file already held exactly these bytes.
+    pub changed: bool,
+    /// What the card holds that HouseCat does not use (see [`kept_as_imported`]).
+    pub kept: Vec<String>,
+}
+
+/// Write a card to `destination`. A preview renders the bytes, with every
+/// refusal a real export gives, and writes nothing.
+pub fn export_card(
+    db: &Database,
+    card_id: &Uuid,
+    destination: &Path,
+    format: ExportFormat,
+    mode: ExportMode,
+    store: Store,
+) -> Result<Exported> {
+    let card = get_card(db, card_id)?;
+    let rendered = render_export(&card, format, mode)?;
+    let changed = std::fs::read(destination).map_or(true, |existing| existing != rendered.bytes);
+    if store == Store::Write && changed {
+        std::fs::write(destination, &rendered.bytes)
+            .map_err(|source| CardServiceError::Write { path: destination.to_path_buf(), source })?;
+    }
+    Ok(Exported {
+        path: destination.to_path_buf(),
+        format: rendered.format,
+        fidelity: rendered.fidelity,
+        bytes: rendered.bytes.len(),
+        changed,
+        kept: kept_as_imported(&card.data),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{LanguageCode, Project};
+
+    const V2: &str = "{\n    \"spec\": \"chara_card_v2\",\n    \"spec_version\": \"2.0\",\n    \"name\": \"Mika\",\n    \"personality\": \"Brash.\",\n    \"fav\": false,\n    \"data\": {\n        \"name\": \"Mika\",\n        \"personality\": \"Brash.\",\n        \"talkativeness\": 0.50,\n        \"extensions\": { \"depth_prompt\": { \"depth\": 4 } },\n        \"character_book\": { \"entries\": [ { \"keys\": [\"Sora\"] } ] }\n    }\n}\n";
+
+    fn world() -> (tempfile::TempDir, Database, Uuid) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("cards.db")).unwrap();
+        let project = Project::new(
+            "Cards".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            dir.path().to_path_buf(),
+        );
+        ProjectRepository::new(&db).create_project(&project).unwrap();
+        (dir, db, project.id)
+    }
+
+    fn imported(dir: &Path, db: &Database, project: &Uuid, text: &str) -> CharacterCard {
+        let path = dir.join("card.json");
+        std::fs::write(&path, text).unwrap();
+        import_card(db, project, &path, true, Store::Write).unwrap().card
+    }
+
+    fn json(card: &CharacterCard) -> Rendered {
+        render_export(card, ExportFormat::Json, ExportMode::AsImported).unwrap()
+    }
+
+    #[test]
+    fn an_untouched_import_exports_its_own_bytes() {
+        let (dir, db, project) = world();
+        for text in [V2, "\u{feff}{\"name\":\"Mika\",\r\n\"x\":1e2}", "{\"name\":\"M\\u00e9\",\"personality\":\"\"}"] {
+            let card = imported(dir.path(), &db, &project, text);
+            let rendered = json(&get_card(&db, &card.id).unwrap());
+            assert_eq!(rendered.fidelity, Fidelity::AsImported);
+            assert_eq!(rendered.bytes, text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn an_edit_changes_only_the_edited_value_and_its_top_level_copy() {
+        let (dir, db, project) = world();
+        let card = imported(dir.path(), &db, &project, V2);
+        let edit = CardEdit { personality: Some("Brash, \"quick\".".into()), ..CardEdit::default() };
+        let outcome = edit_card(&db, None, &card.id, &edit, Some("note"), Store::Write).unwrap();
+        assert_eq!(outcome.card.revision, 2);
+        let rendered = json(&outcome.card);
+        assert_eq!(rendered.fidelity, Fidelity::EditedInPlace);
+        assert_eq!(
+            String::from_utf8(rendered.bytes).unwrap(),
+            V2.replace("\"Brash.\"", "\"Brash, \\\"quick\\\".\"")
+        );
+    }
+
+    #[test]
+    fn a_field_the_file_did_not_have_is_added_after_the_last_one() {
+        let (dir, db, project) = world();
+        let card = imported(dir.path(), &db, &project, V2);
+        let edit = CardEdit { scenario: Some("A campfire.".into()), ..CardEdit::default() };
+        let outcome = edit_card(&db, None, &card.id, &edit, None, Store::Write).unwrap();
+        let text = String::from_utf8(json(&outcome.card).bytes).unwrap();
+        assert_eq!(text, V2.replace("] }\n    }", "] },\"scenario\":\"A campfire.\"\n    }"));
+    }
+
+    #[test]
+    fn a_top_level_field_that_differed_from_data_is_left_alone() {
+        let (dir, db, project) = world();
+        let source = "{\"personality\":\"other\",\"data\":{\"name\":\"Mika\",\"personality\":\"Brash.\"}}";
+        let card = imported(dir.path(), &db, &project, source);
+        let edit = CardEdit { personality: Some("Calm.".into()), ..CardEdit::default() };
+        let outcome = edit_card(&db, None, &card.id, &edit, None, Store::Write).unwrap();
+        assert_eq!(
+            String::from_utf8(json(&outcome.card).bytes).unwrap(),
+            "{\"personality\":\"other\",\"data\":{\"name\":\"Mika\",\"personality\":\"Calm.\"}}"
+        );
+    }
+
+    #[test]
+    fn the_import_record_never_leaves_housecat() {
+        let (dir, db, project) = world();
+        let card = imported(dir.path(), &db, &project, V2);
+        assert!(import_record(&card.data).unwrap().text.is_some());
+        for mode in [ExportMode::AsImported, ExportMode::Rewrite(CardSpec::V2), ExportMode::Rewrite(CardSpec::V3)] {
+            let rendered = render_export(&card, ExportFormat::Json, mode).unwrap();
+            let text = String::from_utf8(rendered.bytes).unwrap();
+            assert!(!text.contains("housecat"), "{mode:?}: {text}");
+            assert!(text.contains("depth_prompt"), "{mode:?}");
+        }
+        assert_eq!(kept_as_imported(&card.data), ["extensions.depth_prompt", "character_book (1 entry)", "1 unknown key"]);
+    }
+
+    #[test]
+    fn a_card_made_here_is_written_in_housecats_v2_layout() {
+        let (_dir, db, project) = world();
+        let card = create_card(&db, &project, " Sora ", true, Store::Write).unwrap().card;
+        assert_eq!(card.data.name, "Sora");
+        let rendered = json(&card);
+        assert_eq!(rendered.fidelity, Fidelity::HousecatLayout);
+        let value: Value = serde_json::from_slice(&rendered.bytes).unwrap();
+        assert_eq!(value["spec"], "chara_card_v2");
+        assert!(!create_card(&db, &project, "Sora", true, Store::Write).unwrap().created);
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_makes_no_revision() {
+        let (dir, db, project) = world();
+        let card = imported(dir.path(), &db, &project, V2);
+        let same = CardEdit { personality: Some("Brash.".into()), ..CardEdit::default() };
+        let outcome = edit_card(&db, None, &card.id, &same, Some("nothing"), Store::Write).unwrap();
+        assert!(outcome.changed.is_empty());
+        assert_eq!(list_revisions(&db, &card.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn revisions_compare_field_by_field() {
+        let (dir, db, project) = world();
+        let card = imported(dir.path(), &db, &project, V2);
+        let edit = CardEdit { personality: Some("Calm.".into()), tags: Some(vec!["lead".into()]), ..CardEdit::default() };
+        edit_card(&db, None, &card.id, &edit, Some("calmer"), Store::Write).unwrap();
+        let found = compare_revisions(&db, &card.id, 1, 2).unwrap();
+        let fields: Vec<&str> = found.iter().map(|d| d.field.as_str()).collect();
+        assert_eq!(fields, ["personality", "tags"]);
+        assert_eq!(found[0].before, "Brash.");
+        assert_eq!(found[0].after, "Calm.");
+        assert!(compare_revisions(&db, &card.id, 2, 2).unwrap().is_empty());
+        assert!(matches!(
+            compare_revisions(&db, &card.id, 1, 9).unwrap_err(),
+            CardServiceError::RevisionNotFound { revision: 9, .. }
+        ));
+    }
+}
