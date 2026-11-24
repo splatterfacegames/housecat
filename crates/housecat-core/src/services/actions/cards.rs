@@ -2,10 +2,15 @@
 //! save, and an export other card tools read back.
 //!
 //! These sit on the SillyTavern card model in the database
-//! (`services::cards`). They are not the `character_*` actions, which read
-//! the older cards kept as files in a project's folder, and not the
-//! narrative characters with voice phases (`services::character`). The
-//! three are not merged.
+//! (`services::cards`), the cards of the Characters view. They are not the
+//! narrative characters with voice phases (`voice_*`, `services::character`),
+//! which are a separate store and are not merged with these.
+//!
+//! `character_list` and `character_get` are older names for `card_list` and
+//! `card_get`. They used to read card files kept in the project folder, a
+//! third store nothing else looked at; they read the database cards now, and
+//! `card_migrate_files` (run by the first read of a project's cards) brings
+//! those files in.
 
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -172,6 +177,63 @@ pub(super) const ACTIONS: &[Action] = &[
         )
         .for_programs(),
         run: card_export,
+    },
+    Action {
+        spec: write(
+            "card_migrate_files",
+            "Bring in card files from the project folder",
+            "Bring the character card files older builds kept in a project's folder \
+             (`.housecat/characters/**/*.json`) into the database cards, so that the app, \
+             the command line and these tools show the same characters. The files are read \
+             and never changed or deleted. A file whose card the database already holds is \
+             not imported again: one that was migrated before (the card records the file's \
+             short id), or failing that one with the same name. Returns `folder`, `found`, \
+             `imported`, `already_present` and `unreadable`, each file with the `card_id` it \
+             became or matched; what was done is also recorded with the project. The first \
+             read of a project's cards runs this once by itself, so calling it is only \
+             needed after adding files by hand. Safe to repeat.",
+            "H-19",
+            &[from_context("project_id", Context::Project, PROJECT)],
+        ),
+        run: card_migrate_files,
+    },
+    Action {
+        spec: read(
+            "character_list",
+            "List character cards (older name)",
+            "The older name for card_list: list the character cards of a project, the same \
+             cards the Characters view shows. Name the project with `project_id`, or with \
+             `project_path` (its folder). Returns what card_list returns: `count` and \
+             `cards`. (It used to return a bare array of the card files in the project \
+             folder; those files are brought into the database the first time a project's \
+             cards are read. For narrative characters and phases, see voice_list_characters.)",
+            "H-19",
+            &[
+                optional("project_path", ParamKind::Path, "The project's folder, instead of `project_id`").aliases(&["path"]),
+                optional_from_context("project_id", Context::Project, PROJECT),
+            ],
+        )
+        .for_programs(),
+        run: character_list,
+    },
+    Action {
+        spec: read(
+            "character_get",
+            "Show a character card (older name)",
+            "The older name for card_get: return one character card of a project, the same \
+             card the Characters view shows. `id` is the card's UUID, or the short id the \
+             card had as a file in the project folder, or the first eight characters of its \
+             UUID. Name the project with `project_id` or `project_path`. Returns what \
+             card_get returns: `id`, `revision`, `origin`, `kept`, `avatar_path` and `fields`.",
+            "H-19",
+            &[
+                required("id", ParamKind::Text, "The card's UUID or short id (from character_list or card_list)"),
+                optional("project_path", ParamKind::Path, "The project's folder, instead of `project_id`").aliases(&["path"]),
+                optional_from_context("project_id", Context::Project, PROJECT),
+            ],
+        )
+        .for_programs(),
+        run: character_get,
     },
 ];
 
@@ -384,4 +446,59 @@ fn card_export(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     }
     result.insert("changed".into(), json!(exported.changed));
     Ok(Value::Object(result))
+}
+
+/// The project the older tools mean: the one named, or the one whose folder
+/// was given.
+fn project_of(db: &Db, args: &Args<'_>) -> Result<Uuid, Failure> {
+    if let Some(project_id) = args.opt_uuid("project_id") {
+        return Ok(project_id);
+    }
+    if args.text("project_path").is_none() {
+        return Err(Failure::new(
+            "No project was named.",
+            format!("Pass `project_id`, or `project_path` (the project's folder). {NEXT_PROJECT}"),
+        ));
+    }
+    let folder = args.path("project_path");
+    crate::services::project::find_by_folder(db, &folder)
+        .map_err(|error| Failure::new(format!("{error}."), NEXT_RETRY))?
+        .map(|project| project.id)
+        .ok_or_else(|| {
+            Failure::new(
+                format!("{} is not the folder of exactly one project.", folder.display()),
+                "Cards belong to a project in the database, not to a folder. Pass \
+                 `project_id` (project_list shows each project's `path`), or create the \
+                 project with project_create.",
+            )
+        })
+}
+
+fn character_list(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let found = cards::list_cards(db, &project_of(db, args)?).map_err(card_failure)?;
+    let listed: Vec<Value> = found.iter().map(|card| Value::Object(summary(card))).collect();
+    Ok(json!({ "count": listed.len(), "cards": listed }))
+}
+
+fn character_get(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let id = args.text("id").unwrap_or_default();
+    let card = cards::find_card(db, &project_of(db, args)?, id).map_err(card_failure)?.ok_or_else(|| {
+        Failure::new(
+            format!("No card of this project answers to `{id}`."),
+            "List the project's cards with card_list (or character_list) and pass one of their ids as `id`.",
+        )
+    })?;
+    Ok(Value::Object(detail(&card)))
+}
+
+fn card_migrate_files(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let report =
+        cards::migrate_file_cards(db, &args.uuid("project_id"), store(args)).map_err(card_failure)?;
+    let changed = !report.imported.is_empty();
+    let mut value = super::object(to_value(&report)?);
+    if args.dry_run {
+        value.insert("would_import".into(), json!(report.imported.len()));
+    }
+    value.insert("changed".into(), json!(changed));
+    Ok(Value::Object(value))
 }

@@ -379,6 +379,84 @@ mod tests {
     }
 }
 
+/// A database on which nothing that is written stays.
+///
+/// Some operations are several statements on several pooled connections with
+/// no transaction around them (the voice and narrative-character services).
+/// They cannot be previewed by rolling back "their" transaction, because they
+/// have none. A rollback view gives them one from outside: it is a
+/// [`Database`] whose pool holds exactly one connection, and that connection
+/// is inside a transaction for as long as the view lives. Every `get()`
+/// returns that connection, so every read sees what the operation has written
+/// so far, and dropping the view rolls all of it back. The code that runs is
+/// the real code, unchanged.
+///
+/// Two limits, both loud rather than silent: code that opens a transaction of
+/// its own on a view fails ("cannot start a transaction within a
+/// transaction"), and code that holds one connection while asking for another
+/// would wait forever on a pool of one (the in-memory test database is
+/// already a pool of one, so the services are free of that).
+pub struct RollbackView<'a> {
+    database: ViewDatabase<'a>,
+}
+
+enum ViewDatabase<'a> {
+    /// A file: a second pool of one connection on the same file.
+    Own(Database),
+    /// In memory there is only the one connection; the view is the database
+    /// itself with its connection inside a transaction.
+    Shared(&'a Database),
+}
+
+impl std::ops::Deref for RollbackView<'_> {
+    type Target = Database;
+
+    fn deref(&self) -> &Database {
+        match &self.database {
+            ViewDatabase::Own(database) => database,
+            ViewDatabase::Shared(database) => database,
+        }
+    }
+}
+
+impl Drop for RollbackView<'_> {
+    fn drop(&mut self) {
+        // If this fails the connection is dropped with the pool (a file) and
+        // SQLite rolls back anyway; nothing here can commit.
+        if let Ok(conn) = self.get() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+impl Database {
+    /// Open a [`RollbackView`] of this database. It holds SQLite's write lock
+    /// until it is dropped, so keep it for one operation and no longer.
+    pub fn rollback_view(&self) -> DbResult<RollbackView<'_>> {
+        let database = if self.path.as_os_str() == ":memory:" {
+            ViewDatabase::Shared(self)
+        } else {
+            let manager = SqliteConnectionManager::file(&self.path)
+                .with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_FULL_MUTEX)
+                .with_init(|conn| {
+                    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+                    Ok(())
+                });
+            // One connection, never retired: the transaction lives on it.
+            let pool = Pool::builder()
+                .max_size(1)
+                .min_idle(Some(1))
+                .max_lifetime(None)
+                .idle_timeout(None)
+                .build(manager)?;
+            ViewDatabase::Own(Database { pool, path: self.path.clone() })
+        };
+        let view = RollbackView { database };
+        view.get()?.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(view)
+    }
+}
+
 /// What a service does with its transaction once every check has passed and
 /// every row is written.
 ///
