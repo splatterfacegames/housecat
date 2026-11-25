@@ -786,6 +786,12 @@ a second composition, and Latin typing with the IME closed.
 Run again on 2026-11-24 on the binary re-pinned to jethaForge `085e26f`
 (harness at `085e26f`): **17 passed, 0 failed.**
 
+Run on 2026-11-26 on a release build of master `6b88fc05` (harness from
+jethaForge main `9ba4f5f`), on a quiet machine: target editor, Google Japanese
+Input **21 passed, 0 failed**, Microsoft's IME **18 passed, 0 failed**; an
+action-form field (`--open form:segment_search`, field `text`), Google **15
+passed, 0 failed**, Microsoft **12 passed, 0 failed**.
+
 Not covered by that check: the candidate window's position, reconversion of
 committed text, Chinese and Korean IMEs, and composing next to a tag.
 
@@ -803,6 +809,12 @@ the grid ("Segment grid"), each row arrived at with its number and status
 ("Segment 2", "untranslated"; after a confirm, "reviewed"), typed characters,
 the command palette as a dialog with its highlighted command, and the menu
 bar buttons and first menu item.
+
+Run on 2026-11-26 on a release build of master `6b88fc05` (harness from
+jethaForge main `9ba4f5f`), on a quiet machine: **35 passed, 0 failed**, after
+one step change: the speakers dialog says why its list is empty as it opens,
+so that expectation is on the open step (it was on a Down press, which moves
+nowhere in an empty list and says nothing new; 34 of 35 before the change).
 
 An earlier run (19 of 22, on the previous pin) had two steps in the wrong
 order in the step file and one unexplained silence on "Esc returns to the
