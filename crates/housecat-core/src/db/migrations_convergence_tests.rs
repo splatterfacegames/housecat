@@ -396,6 +396,7 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
             report.created_indexes.iter().all(|index| {
                 index.starts_with("idx_byron_")
                     || index.starts_with("idx_qa_overrides_")
+                    || index.starts_with("idx_project_checkpoints_")
                     || index.starts_with("idx_cards_")
                     || index.starts_with("idx_asset_owner_events_")
                     || index.starts_with("idx_asset_versions_")
