@@ -1341,3 +1341,43 @@ Self-test history on this branch today: runs failed in H-12 three times
 updated on an unchanged re-confirm) before the final pass. One run had every
 journey after H-31 fail because it ran against a binary that did not
 compile (the build step's failure was not checked); not counted.
+
+## H-15, H-16, H-35..37 and the lost-Ctrl log, landed together (2026-11-25, Opus lane)
+
+`slint/qa-glossary` (H-15, H-16), `slint/kit-screens` (H-35, H-36, H-37) and
+`slint/ctrl-loss-log` (the self-test logs a Ctrl chord that lost Control and
+watches the foreground; jethaForge pinned at 58b0caf) were each merged
+forward onto the one before (tm-mt, then registry-3), and the whole stack was
+gated once, on `slint/ctrl-loss-log`, so the single CI runner is not run three
+times. Each branch has its own PR; merging the last merges the others.
+
+Merge decisions:
+- The TM pane (H-11/H-12) and the review column (H-15/H-16) share the
+  right-hand column, one above the other.
+- A confirm checks QA blockers first, then goes through `services::confirm`
+  (so a blocked confirm writes and learns nothing).
+- The archive keeps master's Byron kit tables and refuses `qa_overrides` by
+  name, as the QA branch did.
+- The action form's readiness comes from the field's `took-focus`
+  (jethaForge 58b0caf); the kits branch's `has-focus` flag was dropped.
+- One merge slip (an unclosed step function where the H-16 and kit sections
+  meet) was caught by the Slint build and fixed on `slint/kit-screens`.
+- **A defect the stack exposed:** with the kit journeys after the QA ones,
+  every confirm on a kit line was refused ("Not saved: QA could not check the
+  line: empty TargetTerm in approved glossary entry"). A Byron kit's
+  glossary holds the author's terms without translations, the TBX import
+  made them approved, and the terminology snapshot refuses an approved entry
+  without both forms, so QA failed for the whole project. A TBX term with no
+  translation now comes in `pending` (`glossary_io::imported_entry`, with a
+  test).
+
+Gates, Windows 11, on `slint/ctrl-loss-log` with all three merged
+(targets `D:uild\housecat	arget-registry`, `target-qa-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1641 passed, 0 failed (before the glossary fix) |
+| `cargo test -p housecat-core --lib glossary_io` | 6 passed (after the fix, with its new test) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | first run 11 of 14 (the kit defect above); after the fix 14 of 14, 116 steps |
