@@ -92,6 +92,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-23", "Mark where a character's voice changes"),
     ("H-21", "Show which lines a card revision made stale"),
     ("H-24", "Don't reuse a line said in a different voice"),
+    ("H-06", "Import my old TMX; keep my career TM separate"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -242,6 +243,32 @@ const STEPS: &[Step] = &[
     step("H-24", "Ctrl+K opens the command palette", open_palette),
     step("H-24", "typing finds pretranslation", find_pretranslate),
     step("H-24", "pretranslation leaves the line whose only exact match is out of voice empty", pretranslate_leaves_it_empty),
+    step("H-06", "an old TMX of the translator's career is seeded", seed_career_tmx),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the memory create command", find_tm_create),
+    step("H-06", "Enter opens the create form", open_tm_create_form),
+    step("H-06", "the career memory is created as a master memory by keys", create_career_memory_by_form),
+    step("H-06", "Escape closes the form", close_export_form),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the TMX import command", find_tmx_import),
+    step("H-06", "Enter opens the import form", open_tmx_import_form),
+    step("H-06", "the old TMX goes straight into the master memory, counted", import_career_tmx_by_form),
+    step("H-06", "importing it again adds nothing and says so", import_again_adds_nothing),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the TMX export command", find_tmx_export),
+    step("H-06", "Enter opens the export form", open_tmx_export_form),
+    step("H-06", "exporting the master memory is refused and writes no file", master_export_is_refused),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the memory create command", find_tm_create),
+    step("H-06", "Enter opens the create form", open_tm_create_form),
+    step("H-06", "the client's memory is created as a client memory", create_client_memory_by_form),
+    step("H-06", "Escape closes the form", close_export_form),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the memory link command", find_tm_link),
+    step("H-06", "Enter opens the link form", open_tm_link_form),
+    step("H-06", "the client's memory is linked read-only by keys", link_client_memory_by_form),
+    step("H-06", "a match from the client's memory is labelled client TM (quarantined)", client_match_is_quarantined),
+    step("H-06", "confirming the line writes neither the client's nor the career memory", a_confirm_never_writes_the_client_memory),
 ];
 
 
@@ -3490,4 +3517,193 @@ fn pretranslate_leaves_it_empty(app: &App, _dir: &Path) -> Result<String, String
     let line = &cast_segments(app)?[4];
     check(!line.target_present, format!("line 5 was filled with {:?}", line.target))?;
     Ok("Enter: pretranslation ran and left line 5 empty (its only exact match is out of voice)".into())
+}
+
+// ---------------------------------------------------------------------------
+// H-06: import my old TMX; keep my career TM separate
+// ---------------------------------------------------------------------------
+
+const CAREER_UNITS: usize = 2_000;
+const CAREER: &str = "My career TM";
+const CLIENT_TM: &str = "Kitsune Works TM";
+
+fn career_tmx(dir: &Path) -> PathBuf {
+    dir.join("career_2019-2026.tmx")
+}
+
+fn memory_named(app: &App, name: &str) -> Result<housecat_core::models::TranslationMemory, String> {
+    housecat_core::db::TmRepository::new(&database(app))
+        .list_tms()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|tm| tm.name == name)
+        .ok_or_else(|| format!("there is no memory {name}"))
+}
+
+fn unit_count(app: &App, tm_id: uuid::Uuid) -> Result<i64, String> {
+    database(app)
+        .get()
+        .map_err(|error| error.to_string())?
+        .query_row("SELECT COUNT(*) FROM translation_units WHERE tm_id = ?1", [tm_id.to_string()], |row| row.get(0))
+        .map_err(|error| error.to_string())
+}
+
+fn seed_career_tmx(_app: &App, dir: &Path) -> Result<String, String> {
+    let mut tmx = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tmx version=\"1.4\">\n<header creationtool=\"selftest\" creationtoolversion=\"1\" segtype=\"sentence\" o-tmf=\"selftest\" adminlang=\"en\" srclang=\"ja\" datatype=\"plaintext\"/>\n<body>\n",
+    );
+    for index in 0..CAREER_UNITS {
+        tmx.push_str(&format!(
+            "<tu><tuv xml:lang=\"ja\"><seg>行{index}の提灯</seg></tuv><tuv xml:lang=\"en\"><seg>The lantern of line {index}</seg></tuv></tu>\n"
+        ));
+    }
+    tmx.push_str("</body>\n</tmx>\n");
+    std::fs::write(career_tmx(dir), tmx).map_err(|error| error.to_string())?;
+    Ok(format!("an old TMX of {CAREER_UNITS} units, as another tool exported it"))
+}
+
+fn find_tm_create(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Create a translation memory");
+    Ok("typed the command's name".into())
+}
+
+fn open_tm_create_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Create a translation memory", &["name", "source_lang", "target_lang", "tm_type"])
+}
+
+fn create_memory_by_form(app: &App, name: &str, kind: &str) -> Result<String, String> {
+    form_ready(app)?;
+    type_text(app, name);
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Tab);
+    type_text(app, kind);
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let tm = memory_named(app, name)?;
+    check(format!("{:?}", tm.tm_type).eq_ignore_ascii_case(kind), format!("{name} is {:?}", tm.tm_type))?;
+    Ok(format!("{name}, ja, en, {kind}, Enter: memory {}", tm.id))
+}
+
+fn create_career_memory_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    create_memory_by_form(app, CAREER, "master")
+}
+
+fn create_client_memory_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    create_memory_by_form(app, CLIENT_TM, "client")
+}
+
+fn find_tmx_import(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a TMX file into a memory");
+    Ok("typed the command's name".into())
+}
+
+fn open_tmx_import_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Import a TMX file into a memory", &["tm_id", "file_path"])
+}
+
+fn import_career_tmx_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    let tm = memory_named(app, CAREER)?;
+    type_text(app, &tm.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &career_tmx(dir).to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    check(said.contains(&format!("imported: {CAREER_UNITS}")), format!("the summary is {said:?}"))?;
+    let units = unit_count(app, tm.id)?;
+    check(units as usize == CAREER_UNITS, format!("the memory holds {units} units"))?;
+    Ok(format!("{CAREER_UNITS} units in the master memory; the form counts them"))
+}
+
+fn import_again_adds_nothing(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the form says {said:?}"))?;
+    check(said.contains(&format!("skipped: {CAREER_UNITS}")) && said.contains("imported: 0"), format!("the summary is {said:?}"))?;
+    press(app, Key::Escape);
+    Ok("Enter again: every unit already there, none added".into())
+}
+
+fn find_tmx_export(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Export a memory as TMX");
+    Ok("typed the command's name".into())
+}
+
+fn open_tmx_export_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Export a memory as TMX", &["tm_id", "output_path"])
+}
+
+fn master_export_is_refused(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    let tm = memory_named(app, CAREER)?;
+    let out = dir.join("career-export.tmx");
+    type_text(app, &tm.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &out.to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(app.window.get_action_form_failed(), format!("a master memory was exported: {said:?}"))?;
+    check(!out.exists(), "a file was written")?;
+    press(app, Key::Escape);
+    Ok(format!("refused, no file: {said:?}"))
+}
+
+fn find_tm_link(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Link a memory to a project");
+    Ok("typed the command's name".into())
+}
+
+fn open_tm_link_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Link a memory to a project", &["tm_id", "priority", "read_only"])
+}
+
+fn link_client_memory_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    let tm = memory_named(app, CLIENT_TM)?;
+    type_text(app, &tm.id.to_string());
+    press(app, Key::Tab);
+    press(app, Key::Tab);
+    type_text(app, "true");
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    press(app, Key::Escape);
+    Ok("the client's memory is linked to the project, read-only".into())
+}
+
+fn client_match_is_quarantined(app: &App, _dir: &Path) -> Result<String, String> {
+    use housecat_core::db::TmRepository;
+    use housecat_core::models::TranslationUnit;
+    let client = memory_named(app, CLIENT_TM)?;
+    let lang = |code: &str| LanguageCode::new(code).map_err(|error| error.to_string());
+    // The client sent their own memory; one of its lines is the scene's third.
+    let source = cast_segments(app)?[2].source.clone();
+    TmRepository::new(&database(app))
+        .add_tu(&TranslationUnit::new(client.id, lang("ja")?, lang("en")?, source, "<v Ren>Hold on.".into()))
+        .map_err(|error| error.to_string())?;
+    open_named_file(app, "cast.vtt")?;
+    app.window.invoke_select_row(2);
+    let titles = match_titles(app);
+    let quarantined = titles.iter().find(|title| title.ends_with("client TM (quarantined)"));
+    check(quarantined.is_some(), format!("line 3's matches are {titles:?}"))?;
+    Ok(format!("seeded a client unit; line 3 offers {:?}", quarantined.unwrap()))
+}
+
+fn a_confirm_never_writes_the_client_memory(app: &App, _dir: &Path) -> Result<String, String> {
+    let client = memory_named(app, CLIENT_TM)?;
+    let career = memory_named(app, CAREER)?;
+    let before = (unit_count(app, client.id)?, unit_count(app, career.id)?);
+    app.window.invoke_focus_target();
+    chord(app, Key::Control, "1");
+    chord(app, Key::Control, Key::Return);
+    let line = &cast_segments(app)?[2];
+    check(line.status == SegmentStatus::Reviewed, format!("line 3 is {:?}", line.status))?;
+    let after = (unit_count(app, client.id)?, unit_count(app, career.id)?);
+    check(after == before, format!("client and career memories went from {before:?} to {after:?}"))?;
+    Ok(format!("Ctrl+1, Ctrl+Enter: line 3 reviewed; the client ({}) and career ({}) memories unchanged", after.0, after.1))
 }
