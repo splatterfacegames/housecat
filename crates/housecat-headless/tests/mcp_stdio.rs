@@ -137,6 +137,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "batch_finish",
     "project_start",
     "segment_search",
+    "settings_get",
+    "settings_set",
     "segment_resume_v2",
     "card_migrate_files",
     // Schema 11: speaker mapping through aliases (H-20) and the upgrade report.

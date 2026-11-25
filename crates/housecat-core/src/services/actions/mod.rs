@@ -47,6 +47,7 @@ mod project;
 mod prompt;
 mod qa;
 mod segment;
+mod settings;
 mod tm;
 mod voice;
 mod voice_review;
@@ -86,6 +87,7 @@ const AREAS: &[&[Action]] = &[
     mt::ACTIONS,
     workspace::ACTIONS,
     cards::ACTIONS,
+    settings::ACTIONS,
 ];
 
 static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| AREAS.concat());
