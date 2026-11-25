@@ -20,7 +20,7 @@
 //! archived with the four `byron_*` tables as extra members, selected,
 //! validated, planned, journaled and rolled back through the same code as
 //! every other project-owned table. A project without kit rows is written
-//! with the 35 tables it always had (`codec::table_inventory`). The kit
+//! with the 34 base tables (`codec::table_inventory`). The kit
 //! folder itself is never archived: Byron is its only writer and it is not
 //! HouseCat's to redistribute. `byron_kits.kit_path` is carried as the record
 //! of where the kit was read, and everything except `byron_kit::diff_kit`
@@ -444,7 +444,7 @@ fn is_reconcilable(table: &str) -> bool {
 /// and its kit, records and notes off their kit. They are project-owned and
 /// deliberately absent from [`is_reconcilable`], so a kit, binding, record
 /// or note id that already exists at the destination is a collision.
-const INSERT_ORDER: [&str; 38] = [
+const INSERT_ORDER: [&str; 37] = [
     "clients",
     "projects",
     "voice_profiles",
@@ -466,7 +466,6 @@ const INSERT_ORDER: [&str; 38] = [
     "character_cards",
     "project_character_cards",
     "character_card_revisions",
-    "speaker_card_links",
     "rework_requests",
     "operations",
     "operation_changes",
@@ -1250,7 +1249,6 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     // foreign card needs a live P link.
     let links = read_rows(conn, "project_character_cards", "project_id = ?1 ORDER BY character_card_id", &[&pid])?;
     let linked: BTreeSet<String> = ids_of(&links, "character_card_id").map(String::from).collect();
-    let speaker_links = read_rows(conn, "speaker_card_links", "project_id = ?1 ORDER BY speaker", &[&pid])?;
     let rework = read_rows(conn, "rework_requests", "project_id = ?1 ORDER BY id", &[&pid])?;
     let segment_list = in_list(&ids_of(&segments, "id").map(String::from).collect());
     let revisions = read_rows(conn, "segment_revisions", &format!("segment_id IN {segment_list} ORDER BY id"), &[])?;
@@ -1285,9 +1283,6 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     }
     card_ids.extend(linked.iter().cloned());
     let mut referenced: Vec<(String, String)> = Vec::new();
-    for row in &speaker_links {
-        referenced.push((require_text(row, "speaker_card_links", "card_id")?.into(), "speaker link".into()));
-    }
     for row in &rework {
         referenced.push((require_text(row, "rework_requests", "card_id")?.into(), "rework request".into()));
     }
@@ -1338,6 +1333,16 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
         character_ids.insert(require_text(&row, "character_aliases", "character_id")?.into());
     }
     let mut phase_ids: BTreeSet<String> = ids_of(&boundaries, "phase_id").map(String::from).collect();
+    // Schema 11: a card is the sheet of a character's phase; both travel
+    // with it.
+    for card in &cards {
+        if let Some(Value::Text(character)) = card.get("character_id") {
+            character_ids.insert(character.clone());
+        }
+        if let Some(Value::Text(phase)) = card.get("phase_id") {
+            phase_ids.insert(phase.clone());
+        }
+    }
     for segment in &segments {
         if let Some(Value::Text(speaker)) = segment.get("speaker_id") {
             character_ids.insert(speaker.clone());
@@ -1730,7 +1735,6 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     tables.insert("character_cards", cards);
     tables.insert("project_character_cards", links);
     tables.insert("character_card_revisions", card_revisions);
-    tables.insert("speaker_card_links", speaker_links);
     tables.insert("rework_requests", rework);
     tables.insert("style_references", style_references);
     tables.insert("project_tm_links", tm_links);
@@ -1808,10 +1812,11 @@ fn refuse_qa_overrides(conn: &Connection, project_id: Uuid) -> ArchiveResult<()>
 /// Contract "Inclusion": an unknown live user table with unclassified
 /// ownership blocks a complete project claim.
 fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
-    const WORKSPACE_TABLES: [&str; 12] = [
+    const WORKSPACE_TABLES: [&str; 13] = [
         "mt_configs",
         "app_settings",
         "schema_version",
+        "schema_migration_reports",
         "restore_journal",
         "operation_dispatch_meta",
         "workspace_admission",
@@ -2144,6 +2149,10 @@ pub fn restore_archive(db: &Database, store: &AssetStore, archive: &Path, destin
 pub struct RestoreReceipt {
     pub project_id: Uuid,
     pub restore_id: String,
+    /// For an archive written before schema 11: the character sheets its
+    /// cards were given and the aliases its speaker links became (and the
+    /// links that did not, conflicts included). `None` for a current archive.
+    pub legacy_conversion: Option<crate::db::legacy_archive::LegacyConversion>,
 }
 
 /// Test-only crash points, each after a durable step.
@@ -2263,7 +2272,7 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
     let p = read.manifest.project_id;
     let pid = p.to_string();
     let table = |name: &str| rows_of(read, name);
-    for name in ["project_files", "segments", "project_tm_links", "project_glossary_links", "project_character_cards", "speaker_card_links", "rework_requests", "project_characters", "character_phase_boundaries", "edit_drafts", "operation_dispatches", "byron_kits", "byron_notes"] {
+    for name in ["project_files", "segments", "project_tm_links", "project_glossary_links", "project_character_cards", "rework_requests", "project_characters", "character_phase_boundaries", "edit_drafts", "operation_dispatches", "byron_kits", "byron_notes"] {
         for row in table(name) {
             if text_of(row, "project_id") != Some(pid.as_str()) {
                 return Err(invalid(format!("{name} row {} is outside the project", key_display(&key_values(name, row)))));
@@ -2337,7 +2346,7 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
             }
         }
     }
-    for (name, column) in [("character_card_revisions", "card_id"), ("speaker_card_links", "card_id"), ("rework_requests", "card_id"), ("project_character_cards", "character_card_id")] {
+    for (name, column) in [("character_card_revisions", "card_id"), ("rework_requests", "card_id"), ("project_character_cards", "character_card_id")] {
         for row in table(name) {
             if !card_ids.contains(require_text(row, name, column)?) {
                 return Err(invalid(format!("{name} references a card outside the archive")));
@@ -2368,6 +2377,29 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
     for row in table("character_phase_boundaries") {
         if !phase_ids.contains(require_text(row, "character_phase_boundaries", "phase_id")?) || !file_ids.contains(require_text(row, "character_phase_boundaries", "file_id")?) {
             return Err(invalid("phase boundary references a phase or file outside the archive"));
+        }
+    }
+    for row in table("character_cards") {
+        let character = match row.get("character_id") {
+            Some(Value::Text(character)) => {
+                if !character_ids.contains(character.as_str()) {
+                    return Err(invalid("character card names a character outside the archive"));
+                }
+                Some(character.as_str())
+            }
+            _ => None,
+        };
+        if let Some(Value::Text(phase)) = row.get("phase_id") {
+            if !phase_ids.contains(phase.as_str()) {
+                return Err(invalid("character card names a phase outside the archive"));
+            }
+            let owner = table("character_phases")
+                .iter()
+                .find(|p| text_of(p, "id") == Some(phase.as_str()))
+                .and_then(|p| text_of(p, "character_id"));
+            if character.is_none() || owner != character {
+                return Err(invalid("character card names a phase of another character"));
+            }
         }
     }
     for row in table("segments") {
@@ -3094,7 +3126,14 @@ fn derived_restore_root(db: &Database, destination_root: &Path, project_id: Uuid
 }
 
 pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, destination_root: &Path) -> ArchiveResult<RestoreReceipt> {
-    let read = read_archive(archive, &ARCHIVE_LIMITS)?;
+    let mut read = read_archive(archive, &ARCHIVE_LIMITS)?;
+    // An archive written before schema 11 is converted in memory first, with
+    // the v11 migration's own functions, so everything below (semantics,
+    // collisions, insertion, the journal, rollback) sees schema-11 rows.
+    let legacy_conversion = {
+        let conn = db.get()?;
+        crate::db::legacy_archive::upgrade_v10_archive(&mut read, &LiveDestination(&conn))?
+    };
     validate_archive_semantics(&read)?;
     let p = read.manifest.project_id;
     let destination_root = &match derived_restore_root(db, destination_root, p)? {
@@ -3288,7 +3327,43 @@ pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, des
         journal
     };
     drop(gate);
-    Ok(RestoreReceipt { project_id: journal.project_id, restore_id })
+    Ok(RestoreReceipt { project_id: journal.project_id, restore_id, legacy_conversion })
+}
+
+/// The destination as the old-archive reader asks it.
+struct LiveDestination<'c>(&'c Connection);
+
+impl crate::db::legacy_archive::Destination for LiveDestination<'_> {
+    fn live_card_sheet(&self, card_id: &str) -> codec::ArchiveV3Result<Option<crate::db::legacy_archive::LiveSheet>> {
+        let to_v3 = |e: ArchiveError| codec::invalid(e.to_string());
+        let found: Option<(Option<String>, Option<String>)> = self
+            .0
+            .query_row("SELECT character_id, phase_id FROM character_cards WHERE id = ?1", [card_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|e| codec::invalid(e.to_string()))?;
+        let Some((Some(character_id), phase_id)) = found else {
+            return Ok(None);
+        };
+        let Some(character_row) = read_row_by_key(self.0, "characters", &[Value::Text(character_id.clone())]).map_err(to_v3)? else {
+            return Ok(None);
+        };
+        let phase_row = match &phase_id {
+            Some(phase) => read_row_by_key(self.0, "character_phases", &[Value::Text(phase.clone())]).map_err(to_v3)?,
+            None => None,
+        };
+        Ok(Some(crate::db::legacy_archive::LiveSheet { character_id, phase_id: phase_row.as_ref().and(phase_id), character_row, phase_row }))
+    }
+
+    fn global_alias(&self, alias_normalized: &str) -> codec::ArchiveV3Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT character_id FROM character_aliases WHERE alias_normalized = ?1 AND project_id IS NULL",
+                [alias_normalized],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| codec::invalid(e.to_string()))
+    }
 }
 
 /// `BEGIN IMMEDIATE` … `COMMIT` on a borrowed connection; rolls back on

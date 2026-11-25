@@ -25,13 +25,25 @@ pub struct CharacterCard {
     /// Timestamp of the current revision — segments last edited before this are
     /// "stale" with respect to the card
     pub modified_at: DateTime<Utc>,
+    /// The narrative character this card is the sheet of (schema 11). A new
+    /// card gets a character of its own, keyed from the card's id;
+    /// `None` only after that character was deleted.
+    #[serde(default)]
+    pub character_id: Option<Uuid>,
+    /// The phase of [`Self::character_id`] this card describes.
+    #[serde(default)]
+    pub phase_id: Option<Uuid>,
 }
 
 impl CharacterCard {
     pub fn new(project_id: Uuid, name: String) -> Self {
         let now = Utc::now();
+        let id = Uuid::new_v4();
+        let card_id = id.to_string();
         Self {
-            id: Uuid::new_v4(),
+            character_id: Some(crate::db::card_sheet::sheet_character_id(&card_id)),
+            phase_id: Some(crate::db::card_sheet::sheet_phase_id(&card_id)),
+            id,
             project_id,
             data: CharacterCardData {
                 name,
@@ -136,7 +148,12 @@ pub struct SpeakerMapping {
     pub project_id: Uuid,
     /// Speaker tag exactly as it appears in the imported file
     pub speaker: String,
+    /// The card the tag resolves to: tag -> alias -> character -> phase ->
+    /// that phase's card (`db::card_sheet::card_for_speaker_on`).
     pub card_id: Option<Uuid>,
+    /// The narrative character the tag resolves to, card or not.
+    #[serde(default)]
+    pub character_id: Option<Uuid>,
     /// How many segments carry this speaker
     pub segment_count: u32,
 }

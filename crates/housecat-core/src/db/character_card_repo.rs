@@ -1,4 +1,10 @@
-//! Character card repository: cards, revisions, speaker links and the rework queue
+//! Character card repository: cards, revisions, speaker mapping and the rework queue
+//!
+//! Since schema 11 a card is the sheet of a narrative character's phase, and
+//! a speaker tag reaches a card only through the voice model: tag -> alias
+//! -> character -> phase -> that phase's card. That rule lives in
+//! [`super::card_sheet::card_for_speaker_on`]; everything here that maps a
+//! line to a card goes through it.
 
 use std::collections::HashMap;
 
@@ -6,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::models::{
-    speaker_from_resname, CharacterCard, CharacterCardData, CharacterCardRevision, ReworkAssignee,
+    normalize_alias, speaker_from_resname, CharacterCard, CharacterCardData, CharacterCardRevision, ReworkAssignee,
     ReworkRequest, ReworkStatus, SegmentMetadata, SpeakerMapping, StaleSegment,
 };
 
@@ -26,10 +32,23 @@ impl<'a> CharacterCardRepository<'a> {
     // =========================================================
 
     /// Insert a card and its first revision
+    ///
+    /// Every card is the sheet of a narrative character's phase. A card that
+    /// names an existing character (and optionally one of its phases) is
+    /// attached to it; any other card gets a character and phase of its own,
+    /// keyed from its id (never matched to another character by name).
     pub fn create_card(&self, card: &CharacterCard) -> DbResult<()> {
         let mut conn = self.db.get()?;
         let tx = conn.transaction()?;
         let data = serde_json::to_string(&card.data).unwrap_or_else(|_| "{}".to_string());
+        let existing_character = match card.character_id {
+            Some(character) => tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM characters WHERE id = ?)",
+                [character.to_string()],
+                |row| row.get::<_, bool>(0),
+            )?,
+            None => false,
+        };
         tx.execute(
             r#"
             INSERT INTO character_cards
@@ -57,6 +76,31 @@ impl<'a> CharacterCardRepository<'a> {
                 card.created_at.to_rfc3339(),
             ],
         )?;
+        if existing_character {
+            let character = card.character_id.map(|c| c.to_string()).unwrap_or_default();
+            let phase = match card.phase_id {
+                Some(phase) => {
+                    let belongs: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM character_phases WHERE id = ? AND character_id = ?)",
+                        params![phase.to_string(), character],
+                        |row| row.get(0),
+                    )?;
+                    if !belongs {
+                        return Err(super::DbError::Validation(
+                            "That phase belongs to another character".to_string(),
+                        ));
+                    }
+                    Some(phase.to_string())
+                }
+                None => None,
+            };
+            tx.execute(
+                "UPDATE character_cards SET character_id = ?, phase_id = ? WHERE id = ?",
+                params![character, phase, card.id.to_string()],
+            )?;
+        } else {
+            super::card_sheet::ensure_card_sheet_on(&tx, &card.id.to_string())?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -299,10 +343,22 @@ impl<'a> CharacterCardRepository<'a> {
                 "That character card is not linked to the active project: {e}"
             ))
         })?;
-        tx.execute(
-            "DELETE FROM speaker_card_links WHERE project_id = ? AND card_id = ?",
-            params![project_id.to_string(), id.to_string()],
-        )?;
+        // The speaker mapping of this project that reached the card goes with
+        // it: its project aliases of the card's character, unless another
+        // card of that character is still visible here.
+        if let Some(character) = card.character_id {
+            let other_card: Option<String> = super::card_sheet::character_card_on(
+                &tx,
+                &project_id.to_string(),
+                &character.to_string(),
+            )?;
+            if other_card.is_none() {
+                tx.execute(
+                    "DELETE FROM character_aliases WHERE project_id = ? AND character_id = ?",
+                    params![project_id.to_string(), character.to_string()],
+                )?;
+            }
+        }
         tx.execute(
             "DELETE FROM rework_requests WHERE project_id = ? AND card_id = ?",
             params![project_id.to_string(), id.to_string()],
@@ -366,11 +422,15 @@ impl<'a> CharacterCardRepository<'a> {
     // Speakers
     // =========================================================
 
-    /// Speaker tags present in a project's segments, with their card links.
+    /// Speaker tags present in a project's segments, with the card each
+    /// resolves to.
     ///
     /// Speakers come from parser-provided context (the Lua parser's
     /// `{SPEAKER, file.moon}` comments), so this reflects the imported script
-    /// rather than anything the user has to enter by hand.
+    /// rather than anything the user has to enter by hand. A tag reaches a
+    /// card only through the voice model (alias -> character -> phase ->
+    /// card), so `card_id` is what [`super::card_sheet::card_for_speaker_on`]
+    /// answers with no phase given.
     pub fn list_speakers(&self, project_id: &Uuid) -> DbResult<Vec<SpeakerMapping>> {
         let conn = self.db.get()?;
         let mut stmt =
@@ -392,16 +452,22 @@ impl<'a> CharacterCardRepository<'a> {
             }
         }
 
-        let links = Self::speaker_links_on(&conn, project_id)?;
-        let mut speakers: Vec<SpeakerMapping> = counts
-            .into_iter()
-            .map(|(speaker, segment_count)| SpeakerMapping {
+        let project = project_id.to_string();
+        let mut speakers = Vec::with_capacity(counts.len());
+        for (speaker, segment_count) in counts {
+            let character = super::card_sheet::alias_character_on(&conn, &project, &normalize_alias(&speaker))?;
+            let card = match &character {
+                Some(character) => super::card_sheet::character_card_on(&conn, &project, character)?,
+                None => None,
+            };
+            speakers.push(SpeakerMapping {
                 project_id: *project_id,
-                card_id: links.get(&speaker).copied(),
+                card_id: card.as_deref().and_then(|id| Uuid::parse_str(id).ok()),
+                character_id: character.as_deref().and_then(|id| Uuid::parse_str(id).ok()),
                 speaker,
                 segment_count,
-            })
-            .collect();
+            });
+        }
         speakers.sort_by(|a, b| {
             b.segment_count
                 .cmp(&a.segment_count)
@@ -410,139 +476,158 @@ impl<'a> CharacterCardRepository<'a> {
         Ok(speakers)
     }
 
-    /// Link a speaker tag to a card, or clear the link when `card_id` is None
+    /// Map a speaker tag to a card, or clear the mapping when `card_id` is
+    /// None. Returns whether anything changed.
+    ///
+    /// The mapping is a project alias of the card's character: the tag then
+    /// resolves, in this project, to that character and so to its phase's
+    /// card. Mapping a tag whose project alias names another character
+    /// re-points that alias; clearing removes the project alias (a global
+    /// alias of the tag, if there is one, is not this project's to remove).
+    /// Nothing here edits a segment or a translation.
     pub fn set_speaker_link(
         &self,
         project_id: &Uuid,
         speaker: &str,
         card_id: Option<&Uuid>,
-    ) -> DbResult<()> {
-        let conn = self.db.get()?;
-        match card_id {
-            Some(card_id) => {
-                // Keep the visibility check in the same write statement as
-                // the upsert.  An unlink transaction can therefore win the
-                // interleaving and make this a no-op, instead of a stale
-                // pre-check recreating a relation after unlink commits.
-                let changed = conn.execute(
-                    "INSERT INTO speaker_card_links (project_id, speaker, card_id)
-                     SELECT ?, ?, ?
-                     WHERE EXISTS (
-                         SELECT 1 FROM character_cards
-                         WHERE id = ? AND project_id = ?
-                     ) OR EXISTS (
-                         SELECT 1 FROM project_character_cards
-                         WHERE project_id = ? AND character_card_id = ?
-                     )
-                     ON CONFLICT(project_id, speaker) DO UPDATE SET card_id = excluded.card_id",
-                    params![
-                        project_id.to_string(),
-                        speaker,
-                        card_id.to_string(),
-                        card_id.to_string(),
-                        project_id.to_string(),
-                        project_id.to_string(),
-                        card_id.to_string(),
-                    ],
-                )?;
-                if changed == 0 {
-                    return Err(super::DbError::Validation(
-                        "That character card is not available in the active project".to_string(),
-                    ));
-                }
-            }
-            None => {
-                conn.execute(
-                    "DELETE FROM speaker_card_links WHERE project_id = ? AND speaker = ?",
-                    params![project_id.to_string(), speaker],
-                )?;
-            }
-        }
-        Ok(())
+    ) -> DbResult<bool> {
+        let mut conn = self.db.get()?;
+        // IMMEDIATE: the visibility check and the alias write are one
+        // serialized unit, so a concurrent unlink either wins outright or
+        // waits; a stale pre-check can never recreate a mapping after an
+        // unlink commits.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = Self::set_speaker_link_on(&tx, project_id, speaker, card_id)?;
+        tx.commit()?;
+        Ok(changed)
     }
 
-    fn speaker_links_on(
-        conn: &Connection,
+    /// [`Self::set_speaker_link`] on a caller's transaction.
+    pub fn set_speaker_link_on(
+        tx: &Connection,
         project_id: &Uuid,
-    ) -> DbResult<HashMap<String, Uuid>> {
-        let mut stmt = conn
-            .prepare("SELECT speaker, card_id FROM speaker_card_links WHERE project_id = ?")?;
-        let links = stmt
-            .query_map([project_id.to_string()], |row| {
-                Ok((row.get::<_, String>("speaker")?, parse_uuid(row, "card_id")?))
-            })?
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        Ok(links)
-    }
-
-    /// The card mapped to a segment's speaker, if any
-    pub fn card_for_segment(&self, segment_id: &Uuid) -> DbResult<Option<CharacterCard>> {
-        let conn = self.db.get()?;
-        let segment: Option<(String, Option<String>)> = conn
+        speaker: &str,
+        card_id: Option<&Uuid>,
+    ) -> DbResult<bool> {
+        let normalized = normalize_alias(speaker);
+        if normalized.is_empty() {
+            return Err(super::DbError::Validation("A speaker tag cannot be blank".to_string()));
+        }
+        let project = project_id.to_string();
+        let Some(card_id) = card_id else {
+            let removed = tx.execute(
+                "DELETE FROM character_aliases WHERE project_id = ? AND alias_normalized = ?",
+                params![project, normalized],
+            )?;
+            return Ok(removed > 0);
+        };
+        if Self::card_for_project_on(tx, project_id, card_id)?.is_none() {
+            return Err(super::DbError::Validation(
+                "That character card is not available in the active project".to_string(),
+            ));
+        }
+        // A card whose character was deleted is given a sheet again.
+        super::card_sheet::ensure_card_sheet_on(tx, &card_id.to_string())?;
+        let character: String = tx.query_row(
+            "SELECT character_id FROM character_cards WHERE id = ?",
+            [card_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let existing: Option<(String, String)> = tx
             .query_row(
-                "SELECT project_id, metadata FROM segments WHERE id = ?",
-                [segment_id.to_string()],
-                |row| Ok((row.get("project_id")?, row.get("metadata")?)),
+                "SELECT id, character_id FROM character_aliases WHERE project_id = ? AND alias_normalized = ?",
+                params![project, normalized],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((project_id, metadata)) = segment else {
-            return Ok(None);
+        let changed = match existing {
+            Some((_, current)) if current == character => false,
+            Some((alias_id, _)) => {
+                tx.execute(
+                    "UPDATE character_aliases SET character_id = ?, alias = ? WHERE id = ?",
+                    params![character, speaker, alias_id],
+                )?;
+                true
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO character_aliases (id, character_id, project_id, alias, alias_normalized, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        character,
+                        project,
+                        speaker,
+                        normalized,
+                        chrono::Utc::now().to_rfc3339(),
+                    ],
+                )?;
+                true
+            }
         };
-        let Ok(project_id) = Uuid::parse_str(&project_id) else {
-            return Ok(None);
-        };
-        let speaker = metadata
-            .and_then(|raw| serde_json::from_str::<SegmentMetadata>(&raw).ok())
+        tx.execute(
+            "INSERT OR IGNORE INTO project_characters (project_id, character_id, default_phase_id) VALUES (?, ?, NULL)",
+            params![project, character],
+        )?;
+        Ok(changed)
+    }
+
+    /// The speaker tag of a segment's metadata, as the card model reads it.
+    fn speaker_of(metadata: Option<&str>) -> Option<String> {
+        metadata
+            .and_then(|raw| serde_json::from_str::<SegmentMetadata>(raw).ok())
             .and_then(|metadata| metadata.resname)
             .as_deref()
-            .and_then(speaker_from_resname);
-        let Some(speaker) = speaker else {
+            .and_then(speaker_from_resname)
+    }
+
+    /// The card a segment's line is read against, if any: its speaker tag ->
+    /// alias -> character -> the segment's phase (or the character's default)
+    /// -> that phase's card. One query path for the editor's panel, the voice
+    /// check and the rework queue.
+    pub fn card_for_segment(&self, segment_id: &Uuid) -> DbResult<Option<CharacterCard>> {
+        let conn = self.db.get()?;
+        let segment: Option<(String, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT project_id, metadata, phase_id FROM segments WHERE id = ?",
+                [segment_id.to_string()],
+                |row| Ok((row.get("project_id")?, row.get("metadata")?, row.get("phase_id")?)),
+            )
+            .optional()?;
+        let Some((project_id, metadata, phase_id)) = segment else {
             return Ok(None);
         };
-
-        match Self::speaker_links_on(&conn, &project_id)?.get(&speaker) {
-            Some(card_id) => Self::card_on(&conn, card_id),
+        let Some(speaker) = Self::speaker_of(metadata.as_deref()) else {
+            return Ok(None);
+        };
+        match super::card_sheet::card_for_speaker_on(&conn, &project_id, &speaker, phase_id.as_deref())? {
+            Some(card_id) => match Uuid::parse_str(&card_id) {
+                Ok(card_id) => Self::card_on(&conn, &card_id),
+                Err(_) => Ok(None),
+            },
             None => Ok(None),
         }
     }
 
-    // =========================================================
-    // Stale lines and rework requests
-    // =========================================================
-
-    /// Translated lines by this card's character that were last edited before
-    /// the card's current revision was saved.
-    pub fn list_stale_segments(&self, card_id: &Uuid) -> DbResult<Vec<StaleSegment>> {
-        let conn = self.db.get()?;
-        let Some(card) = Self::card_on(&conn, card_id)? else {
-            return Ok(Vec::new());
-        };
-        let speakers: Vec<String> = Self::speaker_links_on(&conn, &card.project_id)?
-            .into_iter()
-            .filter(|(_, id)| id == card_id)
-            .map(|(speaker, _)| speaker)
-            .collect();
-        if speakers.is_empty() {
-            return Ok(Vec::new());
-        }
-
+    /// Translated lines in `project_id` read against `card` (through
+    /// [`super::card_sheet::card_for_speaker_on`]) that were last edited
+    /// before the card's current revision.
+    fn stale_segments_on(
+        conn: &Connection,
+        project_id: &Uuid,
+        card: &CharacterCard,
+    ) -> DbResult<Vec<StaleSegment>> {
         let mut stmt = conn.prepare(
-            "SELECT id, idx, source, target, metadata, modified_at
+            "SELECT id, idx, source, target, metadata, modified_at, phase_id
              FROM segments
              WHERE project_id = ? AND target != '' AND modified_at < ?
              ORDER BY CAST(idx AS INTEGER)",
         )?;
         let rows = stmt
             .query_map(
-                params![card.project_id.to_string(), card.modified_at.to_rfc3339()],
+                params![project_id.to_string(), card.modified_at.to_rfc3339()],
                 |row| {
-                    let metadata: Option<SegmentMetadata> = row
-                        .get::<_, Option<String>>("metadata")?
-                        .and_then(|raw| serde_json::from_str(&raw).ok());
-                    let speaker = metadata
-                        .and_then(|metadata| metadata.resname)
-                        .as_deref()
-                        .and_then(speaker_from_resname);
+                    let speaker = Self::speaker_of(row.get::<_, Option<String>>("metadata")?.as_deref());
                     Ok((
                         StaleSegment {
                             segment_id: parse_uuid(row, "id")?,
@@ -555,25 +640,50 @@ impl<'a> CharacterCardRepository<'a> {
                             ),
                         },
                         speaker,
+                        row.get::<_, Option<String>>("phase_id")?,
                     ))
                 },
             )?
             .collect::<Result<Vec<_>, _>>()?;
+        let project = project_id.to_string();
+        let wanted = card.id.to_string();
+        let mut resolved: HashMap<(String, Option<String>), Option<String>> = HashMap::new();
+        let mut stale = Vec::new();
+        for (segment, speaker, phase) in rows {
+            let Some(speaker) = speaker else { continue };
+            let key = (speaker, phase);
+            let card_id = match resolved.get(&key) {
+                Some(found) => found.clone(),
+                None => {
+                    let found = super::card_sheet::card_for_speaker_on(conn, &project, &key.0, key.1.as_deref())?;
+                    resolved.insert(key, found.clone());
+                    found
+                }
+            };
+            if card_id.as_deref() == Some(wanted.as_str()) {
+                stale.push(segment);
+            }
+        }
+        Ok(stale)
+    }
 
-        Ok(rows
-            .into_iter()
-            .filter(|(_, speaker)| {
-                speaker
-                    .as_ref()
-                    .is_some_and(|speaker| speakers.contains(speaker))
-            })
-            .map(|(segment, _)| segment)
-            .collect())
+    // =========================================================
+    // Stale lines and rework requests
+    // =========================================================
+
+    /// Translated lines by this card's character that were last edited before
+    /// the card's current revision was saved, in the card's own project.
+    pub fn list_stale_segments(&self, card_id: &Uuid) -> DbResult<Vec<StaleSegment>> {
+        let conn = self.db.get()?;
+        let Some(card) = Self::card_on(&conn, card_id)? else {
+            return Ok(Vec::new());
+        };
+        Self::stale_segments_on(&conn, &card.project_id, &card)
     }
 
     /// List stale lines using the active project for all scope checks.  This
-    /// matters for a shared card: each project has its own speaker links and
-    /// translated segments even though the card revision is global.
+    /// matters for a shared card: each project has its own speaker aliases
+    /// and translated segments even though the card revision is global.
     pub fn list_stale_segments_for_project(
         &self,
         project_id: &Uuid,
@@ -585,58 +695,7 @@ impl<'a> CharacterCardRepository<'a> {
                 "That character card is not available in the active project".to_string(),
             ));
         };
-        let speakers: Vec<String> = Self::speaker_links_on(&conn, project_id)?
-            .into_iter()
-            .filter(|(_, id)| id == card_id)
-            .map(|(speaker, _)| speaker)
-            .collect();
-        if speakers.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut stmt = conn.prepare(
-            "SELECT id, idx, source, target, metadata, modified_at
-             FROM segments
-             WHERE project_id = ? AND target != '' AND modified_at < ?
-             ORDER BY CAST(idx AS INTEGER)",
-        )?;
-        let rows = stmt
-            .query_map(
-                params![project_id.to_string(), card.modified_at.to_rfc3339()],
-                |row| {
-                    let metadata: Option<SegmentMetadata> = row
-                        .get::<_, Option<String>>("metadata")?
-                        .and_then(|raw| serde_json::from_str(&raw).ok());
-                    let speaker = metadata
-                        .and_then(|metadata| metadata.resname)
-                        .as_deref()
-                        .and_then(speaker_from_resname);
-                    Ok((
-                        StaleSegment {
-                            segment_id: parse_uuid(row, "id")?,
-                            index: row.get::<_, i64>("idx")? as u32,
-                            source: row.get("source")?,
-                            target: row.get("target")?,
-                            speaker: speaker.clone().unwrap_or_default(),
-                            modified_at: crate::db::parse_datetime(
-                                &row.get::<_, String>("modified_at")?,
-                            ),
-                        },
-                        speaker,
-                    ))
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(rows
-            .into_iter()
-            .filter(|(_, speaker)| {
-                speaker
-                    .as_ref()
-                    .is_some_and(|speaker| speakers.contains(speaker))
-            })
-            .map(|(segment, _)| segment)
-            .collect())
+        Self::stale_segments_on(&conn, project_id, &card)
     }
 
     /// Queue lines for rework against a card revision. Caller-driven only.
@@ -696,15 +755,15 @@ impl<'a> CharacterCardRepository<'a> {
         };
 
         for segment_id in segment_ids {
-            let segment: Option<(Option<String>, String, String)> = tx
+            let segment: Option<(Option<String>, String, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT metadata, target, modified_at FROM segments
+                    "SELECT metadata, target, modified_at, phase_id FROM segments
                      WHERE id = ? AND project_id = ?",
                     params![segment_id.to_string(), project_id.to_string()],
-                    |row| Ok((row.get("metadata")?, row.get("target")?, row.get("modified_at")?)),
+                    |row| Ok((row.get("metadata")?, row.get("target")?, row.get("modified_at")?, row.get("phase_id")?)),
                 )
                 .optional()?;
-            let Some((metadata, target, modified_at)) = segment else {
+            let Some((metadata, target, modified_at, phase_id)) = segment else {
                 return Err(super::DbError::Validation(
                     "Every rework segment must belong to the active project".to_string(),
                 ));
@@ -716,24 +775,19 @@ impl<'a> CharacterCardRepository<'a> {
                     "Every rework segment must be stale for the current character card".to_string(),
                 ));
             }
-            let speaker = metadata
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<SegmentMetadata>(raw).ok())
-                .and_then(|metadata| metadata.resname)
-                .and_then(|resname| speaker_from_resname(&resname))
-                .ok_or_else(|| {
-                    super::DbError::Validation(
-                        "Every rework segment must have a speaker linked to this card".to_string(),
-                    )
-                })?;
-            let linked: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM speaker_card_links
-                     WHERE project_id = ? AND speaker = ? AND card_id = ?",
-                    params![project_id.to_string(), speaker, card_id.to_string()],
-                    |row| row.get(0),
+            let not_linked = || {
+                super::DbError::Validation(
+                    "Every rework segment must have a speaker linked to this card".to_string(),
                 )
-                .optional()?;
+            };
+            let speaker = Self::speaker_of(metadata.as_deref()).ok_or_else(not_linked)?;
+            let linked = super::card_sheet::card_for_speaker_on(
+                &tx,
+                &project_id.to_string(),
+                &speaker,
+                phase_id.as_deref(),
+            )?
+            .filter(|resolved| *resolved == card_id.to_string());
             if linked.is_none() {
                 return Err(super::DbError::Validation(
                     "Every rework segment must have a speaker linked to this card".to_string(),
@@ -885,6 +939,12 @@ impl<'a> CharacterCardRepository<'a> {
             revision: row.get::<_, i64>("revision")? as u32,
             created_at: crate::db::parse_datetime(&row.get::<_, String>("created_at")?),
             modified_at: crate::db::parse_datetime(&row.get::<_, String>("modified_at")?),
+            character_id: row
+                .get::<_, Option<String>>("character_id")?
+                .and_then(|id| Uuid::parse_str(&id).ok()),
+            phase_id: row
+                .get::<_, Option<String>>("phase_id")?
+                .and_then(|id| Uuid::parse_str(&id).ok()),
         })
     }
 

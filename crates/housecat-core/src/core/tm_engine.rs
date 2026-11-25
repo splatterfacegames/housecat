@@ -5,7 +5,8 @@ use uuid::Uuid;
 
 use crate::db::{Database, TmRepository};
 use crate::models::{
-    DiffResult, DiffOp, DiffOpType, LanguageCode, TmMatch, TmMatchType, TranslationUnit, VoiceCompat, VoiceScope};
+    DiffResult, DiffOp, DiffOpType, LanguageCode, TmMatch, TmMatchType, TmSourceType, TranslationUnit, VoiceCompat,
+    VoiceScope};
 
 use super::context::ContextMatcher;
 use super::fuzzy::{DiffType, FuzzyConfig, FuzzyMatcher};
@@ -222,6 +223,21 @@ impl TmEngine {
 
         // Limit results
         all_matches.truncate(max_results);
+
+        // Every match says which kind of memory it came from, so a client
+        // TM's match can be shown as quarantined.
+        let mut origins: std::collections::HashMap<Uuid, Option<TmSourceType>> = std::collections::HashMap::new();
+        for found in &mut all_matches {
+            let origin = match origins.get(&found.tu.tm_id) {
+                Some(origin) => *origin,
+                None => {
+                    let origin = repo.get_tm(&found.tu.tm_id)?.map(|tm| tm.tm_type.match_origin());
+                    origins.insert(found.tu.tm_id, origin);
+                    origin
+                }
+            };
+            found.tm_source = origin;
+        }
 
         Ok(all_matches)
     }
@@ -454,6 +470,32 @@ mod tests {
             max_results: Some(10),
             voice,
         }
+    }
+
+    /// Every match says what kind of memory it came from; a client TM's
+    /// says `client`, so it can be shown as quarantined.
+    #[test]
+    fn a_match_carries_the_origin_of_its_memory() {
+        let db = Arc::new(Database::in_memory().unwrap());
+        let repo = TmRepository::new(&db);
+        let master = TranslationMemory::new_master("Mine".to_string(), ja(), en());
+        let mut client = TranslationMemory::new_master("Theirs".to_string(), ja(), en());
+        client.tm_type = crate::models::TmType::Client;
+        repo.create_tm(&master).unwrap();
+        repo.create_tm(&client).unwrap();
+        repo.bulk_insert_tus(&[
+            TranslationUnit::new(master.id, ja(), en(), SOURCE.to_string(), "Mine.".to_string()),
+            TranslationUnit::new(client.id, ja(), en(), SOURCE.to_string(), "Theirs.".to_string()),
+        ])
+        .unwrap();
+        let engine = TmEngine::new(Arc::clone(&db), TmEngineConfig::default());
+        let matches = engine.find_matches(SOURCE, &ja(), &en(), &[master.id, client.id], &lookup(None)).unwrap();
+        assert_eq!(matches.len(), 2);
+        for found in &matches {
+            let expected = if found.tu.tm_id == client.id { TmSourceType::Client } else { TmSourceType::Master };
+            assert_eq!(found.tm_source, Some(expected));
+        }
+        assert!(matches.iter().any(|m| m.tm_source.is_some_and(|origin| origin.is_quarantined())));
     }
 
     fn voice_for(scope: VoiceScope) -> Option<VoiceLookup> {

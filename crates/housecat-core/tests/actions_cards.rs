@@ -105,7 +105,10 @@ fn dump(db: &Database) -> Vec<String> {
         "character_cards",
         "character_card_revisions",
         "project_character_cards",
-        "speaker_card_links",
+        "characters",
+        "character_phases",
+        "character_aliases",
+        "project_characters",
         "rework_requests",
         "asset_owner_events",
         "asset_versions",
@@ -494,4 +497,85 @@ fn a_png_card_keeps_its_image_chunks() {
 
     // `embed_card_in_png` is what the fixture's own card went through.
     assert!(embed_card_in_png(&source_bytes, &parse_card_json(MIKA).unwrap()).is_ok());
+}
+
+/// Journey H-20 through the registry: a speaker tag mapped to a card is a
+/// project alias of the card's narrative character; the mapping persists, a
+/// dry run writes nothing, a repeat is `changed: false`, nothing edits a
+/// line, and a refusal says what to do next.
+#[test]
+fn a_speaker_maps_to_a_card_through_an_alias_and_the_mapping_persists() {
+    let w = world();
+    let card = run(&w, "card_create", json!({ "project_id": w.project_id, "name": "Sora" })).unwrap();
+    let card_id = card["id"].as_str().unwrap().to_string();
+    assert!(card["character_id"].is_string(), "a new card is the sheet of a character: {card}");
+    let lines = |db: &Database| -> Vec<String> {
+        let conn = db.get().unwrap();
+        let mut stmt = conn.prepare("SELECT id, target, modified_at FROM segments ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok(format!("{}|{}|{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let before_lines = lines(&w.db);
+    let before = dump(&w.db);
+
+    let preview = run(
+        &w,
+        "speaker_map",
+        json!({ "project_id": w.project_id, "speaker": "SORA", "card_id": card_id, "dry_run": true }),
+    )
+    .unwrap();
+    assert_eq!(preview["would_change"], true);
+    assert_eq!(dump(&w.db), before, "a dry run wrote");
+
+    let mapped = run(&w, "speaker_map", json!({ "project_id": w.project_id, "speaker": "SORA", "card_id": card_id })).unwrap();
+    assert_eq!(mapped["changed"], true);
+    assert_eq!(mapped["resolved_card_id"], json!(card_id));
+    assert_eq!(mapped["character_id"], card["character_id"]);
+    let again = run(&w, "speaker_map", json!({ "project_id": w.project_id, "speaker": "sora", "card_id": card_id })).unwrap();
+    assert_eq!(again["changed"], false, "the same tag, normalized, is already mapped");
+    assert_eq!(lines(&w.db), before_lines, "mapping a speaker edited a line");
+
+    // The mapping persists: a fresh open of the same database still has it.
+    let reopened = std::sync::Arc::new(Database::new(w.dir.path().join("housecat.db")).unwrap());
+    let alias: (String, String) = reopened
+        .get()
+        .unwrap()
+        .query_row(
+            "SELECT character_id, project_id FROM character_aliases WHERE alias_normalized = 'sora'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(json!(alias.0), card["character_id"]);
+    assert_eq!(alias.1, w.project_id.to_string());
+
+    let stranger = run(
+        &w,
+        "speaker_map",
+        json!({ "project_id": w.project_id, "speaker": "SORA", "card_id": Uuid::new_v4() }),
+    )
+    .unwrap_err();
+    assert!(stranger.next.contains("card_list"), "{stranger}");
+
+    let unmapped = run(&w, "speaker_unmap", json!({ "project_id": w.project_id, "speaker": "Sora" })).unwrap();
+    assert_eq!(unmapped["changed"], true);
+    assert_eq!(unmapped["still_resolves_to_character_id"], Value::Null);
+    let twice = run(&w, "speaker_unmap", json!({ "project_id": w.project_id, "speaker": "Sora" })).unwrap();
+    assert_eq!(twice["changed"], false);
+}
+
+#[test]
+fn the_schema_report_is_reachable_and_read_only() {
+    let w = world();
+    let before = dump(&w.db);
+    let report = run(&w, "schema_report", json!({})).unwrap();
+    assert_eq!(report["schema_version"], 11);
+    assert_eq!(report["one_way"], true);
+    assert_eq!(report["ran"], true);
+    assert_eq!(report["from_version"], 0, "a new database ran the step with nothing to convert");
+    assert!(report["text"].as_str().unwrap().contains("one-way"));
+    assert!(!actions::find("schema_report").unwrap().spec.writes);
+    assert_eq!(dump(&w.db), before);
 }

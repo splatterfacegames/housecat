@@ -82,7 +82,7 @@ Actions in the registry follow these rules, and tests hold them to it
 | `returns_export` | H-37 | yes | `kit_id`, `out` (a file outside any `.byron` folder) | `path`, `notes`, `fact_notes`, `chunk_notes` |
 | `kit_segment_list` | H-37 | no | `kit_id` | `count`, `segments`, each with its `segment_id`, `chunk_id`, `scene_id`, `position`, `status` and `source` |
 | `kit_record_list` | H-37 | no | `kit_id` | `count`, `records`, each with its `kind` (`entity`, `alias`, `fact`), Byron `id` and `row` |
-| `tm_create` | H-12 | yes | `name`, `source_lang`, `target_lang`, `tm_type` (`project` by default, or `master`) | `id`, `tm`; the same name, languages and type again returns the existing one |
+| `tm_create` | H-12 | yes | `name`, `source_lang`, `target_lang`, `tm_type` (`project` by default, `master`, or `client`: quarantined, never confirmed into, merged or exported with the master; its matches carry `tm_source: client`) | `id`, `tm`; the same name, languages and type again returns the existing one |
 | `glossary_create` | H-15 | yes | `name`, `source_lang`, `target_lang` | `id`, `glossary`; the same name and languages again returns the existing one |
 | `file_export` | H-04 | yes | `file_id`, `output_path`, `format` (optional) | `path`, `format`, `segment_count`; the same bytes again gives `changed: false` |
 | `file_set_aside` | H-05 | no | `file_id` | the worked segments reimports removed from the file |
@@ -160,6 +160,10 @@ Actions in the registry follow these rules, and tests hold them to it
 | `card_revision_list` | H-19 | no | `card_id` | `count`, `revisions` (newest first), each with `revision`, `note`, `created_at` |
 | `card_revision_compare` | H-19 | no | `card_id`, `from`, `to` | `count`, `differences`, each with `field`, `before`, `after` |
 | `card_export` | H-19 | yes | `card_id`, `output_path`, `format` (`json` or `png`; by default from the path) | `path`, `bytes`, `kept`, `fidelity`; the same bytes again gives `changed: false` |
+| `speaker_list` | H-20 | no | `project_id` | `count`, `speakers`, each with `speaker`, `segment_count`, `character_id` and `card_id` (what the tag resolves to) |
+| `speaker_map` | H-20 | yes | `project_id`, `speaker`, `card_id` | `character_id`, `resolved_card_id`; the tag becomes a project alias of the card's character; already mapped gives `changed: false` |
+| `speaker_unmap` | H-20 | yes | `project_id`, `speaker` | `still_resolves_to_character_id` (a global alias is not removed); no project mapping gives `changed: false` |
+| `schema_report` | H-29 | no | none | what the one-way upgrade to schema 11 did: `from_version`, `report` (sheets, aliases, skipped links with `conflict`s), `text`, `report_file`, `pre_v11_backup` |
 
 Over MCP, `project_id` (and `project_get`'s `id`) may be left out once
 `project_open` has set a session project.
@@ -248,9 +252,18 @@ it is talking about:
 | **Character cards** (database: `character_cards`) | A SillyTavern card per character, with a revision per save. What the app's Characters view shows and what a translator edits. | `card_*`, and the older names `character_list` and `character_get` |
 | **Narrative characters** (database: `characters`, `character_phases`, `character_aliases`, `character_phase_boundaries`) | Who speaks each line and which phase of that character is speaking; what translation-memory matching in voice goes by. | `voice_*` |
 
-They are not merged, and a card is not a narrative character:
-`voice_import_card` turns a card file into a *phase* of a narrative
-character; `card_import` adds a card to the Characters view.
+Since schema 11 they are joined: **a card is the editable sheet of a
+narrative character's phase.** Every card carries `character_id` and
+`phase_id`; a new card (and, at the upgrade, every card that had none) gets
+a character and phase of its own, keyed from the card's id and never matched
+to another character by name. A speaker tag reaches a card only through the
+voice model: tag -> alias -> character -> phase -> that phase's card
+(`speaker_map` writes the alias). The old speaker-to-card link table is
+gone; the upgrade turned each link into a project alias, kept any alias that
+already resolved the tag to another character, and recorded that as a
+conflict (`schema_report`). `voice_import_card` still turns a card *file*
+into a phase; `card_import` adds a card (with its own sheet character) to the
+Characters view.
 
 There used to be a third: card files in the project folder
 (`.housecat/characters/**/*.json`), which only the headless `character`

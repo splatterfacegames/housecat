@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS translation_memories (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT,
-    tm_type TEXT NOT NULL CHECK (tm_type IN ('master', 'project', 'reference')),
+    tm_type TEXT NOT NULL CHECK (tm_type IN ('master', 'project', 'reference', 'client')),
     source_lang TEXT NOT NULL,
     target_lang TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
@@ -307,10 +307,20 @@ CREATE TABLE IF NOT EXISTS character_cards (
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    -- Schema 11: the narrative character and phase this card is the sheet of.
+    -- SET NULL, not CASCADE: deleting a character or phase never destroys the
+    -- card (its text, revisions and asset chain); the card is left without a
+    -- character until it is given one again.
+    character_id TEXT REFERENCES characters(id) ON DELETE SET NULL,
+    phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
+CREATE INDEX IF NOT EXISTS idx_cards_character ON character_cards(character_id);
+-- A phase has at most one card: "that phase's card" is always one row.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_phase
+    ON character_cards(phase_id) WHERE phase_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS project_character_cards (
     project_id TEXT NOT NULL,
@@ -333,15 +343,8 @@ CREATE TABLE IF NOT EXISTS character_card_revisions (
     FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
 );
 
--- Speaker tag in the source text -> card. Speakers with no card are simply absent.
-CREATE TABLE IF NOT EXISTS speaker_card_links (
-    project_id TEXT NOT NULL,
-    speaker TEXT NOT NULL,
-    card_id TEXT NOT NULL,
-    PRIMARY KEY (project_id, speaker),
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
-);
+-- Speaker tags reach a card through character_aliases (schema 11); see
+-- db::card_sheet::card_for_speaker_on.
 
 -- Explicit, provider-agnostic rework requests. Never created implicitly.
 CREATE TABLE IF NOT EXISTS rework_requests (
@@ -454,6 +457,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
 -- ============================================================
 -- Schema Version
 -- ============================================================
+
+-- What a one-shot data step did, kept so it can be read later
+-- (`schema_report`). One row per step that writes a report.
+CREATE TABLE IF NOT EXISTS schema_migration_reports (
+    version INTEGER PRIMARY KEY,
+    from_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    report_json TEXT NOT NULL,
+    report_text TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
@@ -1073,7 +1086,7 @@ CREATE TABLE IF NOT EXISTS document_file_snapshots (
 /// Current schema version. It refuses a database written by a newer build and
 /// keys the few ordered *data* steps that remain in `migrations.rs`; it no
 /// longer implies anything about which columns a database has.
-pub const SCHEMA_VERSION: i32 = 10;
+pub const SCHEMA_VERSION: i32 = 11;
 
 // ============================================================================
 // Machine-readable view of SCHEMA_SQL

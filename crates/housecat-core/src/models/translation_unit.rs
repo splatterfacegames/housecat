@@ -261,6 +261,11 @@ pub enum TmType {
     Project,
     /// Reference TM - read-only, for reference
     Reference,
+    /// Client TM - a memory the client supplied. Quarantined: a confirm never
+    /// writes to it, it is never merged into or exported as part of the
+    /// master, and a match from it carries origin `client` so it can be shown
+    /// as "client TM (quarantined)".
+    Client,
 }
 
 impl TmType {
@@ -269,6 +274,44 @@ impl TmType {
             Self::Master => "Master TM",
             Self::Project => "Project TM",
             Self::Reference => "Reference TM",
+            Self::Client => "Client TM (quarantined)",
+        }
+    }
+
+    /// The value stored in `translation_memories.tm_type`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Master => "master",
+            Self::Project => "project",
+            Self::Reference => "reference",
+            Self::Client => "client",
+        }
+    }
+
+    /// The type a stored value names, if any.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "master" => Some(Self::Master),
+            "project" => Some(Self::Project),
+            "reference" => Some(Self::Reference),
+            "client" => Some(Self::Client),
+            _ => None,
+        }
+    }
+
+    /// Whether the memory is kept apart from the translator's own corpus:
+    /// never confirmed into, merged into the master or exported with it.
+    pub fn is_quarantined(&self) -> bool {
+        matches!(self, Self::Client)
+    }
+
+    /// The origin a match from a memory of this type carries.
+    pub fn match_origin(&self) -> TmSourceType {
+        match self {
+            Self::Master => TmSourceType::Master,
+            Self::Project => TmSourceType::Project,
+            Self::Reference => TmSourceType::Reference,
+            Self::Client => TmSourceType::Client,
         }
     }
 }
@@ -305,9 +348,28 @@ pub struct TmMatch {
 pub enum TmSourceType {
     Master,
     Project,
+    /// A client TM: quarantined, shown as "client TM (quarantined)".
     Client,
     Reference,
     Mt,
+}
+
+impl TmSourceType {
+    /// How a match of this origin is labelled.
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Master => "Master TM",
+            Self::Project => "Project TM",
+            Self::Client => "Client TM (quarantined)",
+            Self::Reference => "Reference TM",
+            Self::Mt => "Machine translation",
+        }
+    }
+
+    /// Whether a match of this origin comes from a quarantined memory.
+    pub fn is_quarantined(&self) -> bool {
+        matches!(self, Self::Client)
+    }
 }
 
 /// Type of TM match

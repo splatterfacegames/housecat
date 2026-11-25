@@ -309,7 +309,7 @@ pub fn pretranslate_project_with(
                     score: best_match.score,
                     tu_id: best_match.tu.id,
                     tm_id: best_match.tu.tm_id,
-                    from_client_tm: best_match.from_project_tm,
+                    from_client_tm: best_match.tm_source.is_some_and(|origin| origin.is_quarantined()),
                     original_source: if is_fuzzy {
                         Some(best_match.tu.source.clone())
                     } else {

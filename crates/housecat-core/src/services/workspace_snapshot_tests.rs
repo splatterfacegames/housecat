@@ -124,7 +124,7 @@ fn snapshot_then_restore_into_a_fresh_workspace_is_byte_identical_and_activates_
     assert_eq!(manifest.archive_kind, ARCHIVE_KIND_WORKSPACE);
     assert_eq!(manifest.snapshot_id, receipt.snapshot_id);
     assert_eq!(manifest.completeness, Completeness::Lossless);
-    assert_eq!(manifest.source_schema, 10);
+    assert_eq!(manifest.source_schema, i64::from(crate::db::SCHEMA_VERSION));
     // Exact member/length/hash for the database and every asset generation.
     let members = members_of(&archive);
     let database = &members[&manifest.database.member];
