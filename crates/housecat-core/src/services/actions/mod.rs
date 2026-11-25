@@ -35,6 +35,7 @@
 
 mod batch;
 mod cards;
+mod checkpoint;
 mod character;
 mod file;
 mod glossary;
@@ -70,6 +71,7 @@ const AREAS: &[&[Action]] = &[
     segment::ACTIONS,
     batch::ACTIONS,
     jobs::ACTIONS,
+    checkpoint::ACTIONS,
     tm::ACTIONS,
     glossary::ACTIONS,
     links::ACTIONS,

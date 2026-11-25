@@ -118,6 +118,10 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_fill_repeats",
     "batch_history",
     "batch_undo",
+    "checkpoint_create",
+    "checkpoint_list",
+    "checkpoint_compare",
+    "checkpoint_rollback",
     "segment_resume_v2",
 ];
 

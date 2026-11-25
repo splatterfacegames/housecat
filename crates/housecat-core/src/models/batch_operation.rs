@@ -35,6 +35,13 @@ pub enum BatchEditIntent {
         /// `None` is project-wide; `Some(file)` confines the targets.
         scope_file_id: Option<Uuid>,
     },
+    /// Roll back to a checkpoint (journey H-26). Every change sets the
+    /// target (or makes it absent) and the status the checkpoint recorded.
+    Restore {
+        checkpoint_id: Uuid,
+        /// The checkpoint's note, so history can say where it went back to.
+        note: String,
+    },
 }
 
 impl BatchEditIntent {
@@ -44,6 +51,7 @@ impl BatchEditIntent {
             Self::Propagation { scope_file_id, .. }
             | Self::Replace { scope_file_id, .. }
             | Self::Pretranslate { scope_file_id } => *scope_file_id,
+            Self::Restore { .. } => None,
         }
     }
 
@@ -53,7 +61,7 @@ impl BatchEditIntent {
             Self::Propagation { source_segment_id, source_expected_revision, .. } => {
                 Some((*source_segment_id, *source_expected_revision))
             }
-            Self::Replace { .. } | Self::Pretranslate { .. } => None,
+            Self::Replace { .. } | Self::Pretranslate { .. } | Self::Restore { .. } => None,
         }
     }
 
@@ -63,6 +71,7 @@ impl BatchEditIntent {
             Self::Propagation { .. } => "Fill repeats".to_string(),
             Self::Replace { find, replace, .. } => format!("Replace \"{find}\" with \"{replace}\""),
             Self::Pretranslate { .. } => "Pretranslate".to_string(),
+            Self::Restore { note, .. } => format!("Roll back to \"{note}\""),
         }
     }
 }

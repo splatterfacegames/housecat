@@ -167,3 +167,41 @@ fn fill_repeats_copies_into_empty_repeats_only() {
     assert_eq!(segment(&w, 3)["target"], "Hold on, Mika!");
     assert_eq!(run(&w, "batch_history", json!({ "project_id": w.project_id })).unwrap()["batches"][0]["label"], "Fill repeats");
 }
+
+#[test]
+fn a_checkpoint_compares_with_now_and_a_rollback_loses_nothing() {
+    let w = world();
+    translate(&w, 0, "The lantern went out.");
+    let saved = run(&w, "checkpoint_create", json!({ "project_id": w.project_id, "note": "Before the tone pass", "request_key": "c1" })).unwrap();
+    assert_eq!(saved["changed"], true, "{saved}");
+    let again = run(&w, "checkpoint_create", json!({ "project_id": w.project_id, "note": "Before the tone pass", "request_key": "c1" })).unwrap();
+    assert_eq!((again["changed"].clone(), again["id"].clone()), (json!(false), saved["id"].clone()));
+    let at_checkpoint = targets(&w);
+
+    translate(&w, 0, "The lamp died.");
+    translate(&w, 1, "Wait, Mika!");
+    let compared = run(&w, "checkpoint_compare", json!({ "checkpoint_id": saved["id"] })).unwrap();
+    let lines = compared["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{compared}");
+    assert_eq!(lines[0]["then"]["target"], "The lantern went out.");
+    assert_eq!(lines[0]["now"]["target"], "The lamp died.");
+    let listed = run(&w, "checkpoint_list", json!({ "project_id": w.project_id })).unwrap();
+    assert_eq!(listed["checkpoints"][0]["changed_since"], 2);
+
+    let preview = run(&w, "checkpoint_rollback", json!({ "checkpoint_id": saved["id"], "dry_run": true })).unwrap();
+    assert_eq!(preview["restored"], 2, "{preview}");
+    let before_rollback = targets(&w);
+    assert_ne!(before_rollback, at_checkpoint);
+
+    let rolled = run(&w, "checkpoint_rollback", json!({ "checkpoint_id": saved["id"] })).unwrap();
+    assert_eq!(rolled["restored"], 2, "{rolled}");
+    assert_eq!(targets(&w), at_checkpoint);
+    // Where it was is a checkpoint now, and rolling back to it returns it.
+    let kept = rolled["saved_before"]["id"].clone();
+    assert!(rolled["saved_before"]["note"].as_str().unwrap().starts_with("Before rollback"));
+    run(&w, "checkpoint_rollback", json!({ "checkpoint_id": kept })).unwrap();
+    assert_eq!(targets(&w), before_rollback);
+    // And the rollback itself is one batch with one undo.
+    let history = run(&w, "batch_history", json!({ "project_id": w.project_id })).unwrap();
+    assert_eq!(history["batches"][0]["label"], "Roll back to \"Before rollback, ".to_string() + rolled["saved_before"]["note"].as_str().unwrap().trim_start_matches("Before rollback, ") + "\"");
+}

@@ -4071,6 +4071,34 @@ fn explicit_after_v2(
     before: &SegmentSnapshotV2,
     patch: &SegmentPatchV2,
 ) -> Result<SegmentSnapshotV2, (&'static str, &'static str)> {
+    if let BatchEditIntent::Restore { .. } = intent {
+        // A rollback restores target, presence and status; nothing else.
+        let rest_kept = patch.notes.is_keep()
+            && patch.locked.is_keep()
+            && patch.match_info.is_keep()
+            && patch.voice.is_keep()
+            && patch.append_note.is_none();
+        if !rest_kept {
+            return Err(("invalid_batch_patch", "a rollback restores only target and status"));
+        }
+        let mut after = before.clone();
+        match &patch.target {
+            TargetChangeV2::Set(text) if !text.contains(' ') => {
+                after.target = text.clone();
+                after.target_present = true;
+            }
+            TargetChangeV2::Unset => {
+                after.target = String::new();
+                after.target_present = false;
+            }
+            TargetChangeV2::Keep => {}
+            _ => return Err(("invalid_batch_patch", "a target cannot contain a NUL character")),
+        }
+        if let FieldChange::Set(status) = &patch.status {
+            after.status = *status;
+        }
+        return Ok(after);
+    }
     let TargetChangeV2::Set(text) = &patch.target else {
         return Err(("invalid_batch_patch", "every change of this batch must set the target text"));
     };
@@ -4107,7 +4135,7 @@ fn explicit_after_v2(
             after.target_present = true;
             after.status = SegmentStatus::Draft;
         }
-        BatchEditIntent::Propagation { .. } => {
+        BatchEditIntent::Propagation { .. } | BatchEditIntent::Restore { .. } => {
             return Err(("invalid_batch_patch", "a propagation has a donor"));
         }
     }
