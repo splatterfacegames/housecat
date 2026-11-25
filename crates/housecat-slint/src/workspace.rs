@@ -719,7 +719,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn reload_row(&mut self, row: usize, segment_id: Uuid) -> Result<(), EditProblem> {
+    pub fn reload_row(&mut self, row: usize, segment_id: Uuid) -> Result<(), EditProblem> {
         let fresh = SegmentRepository::new(&self.db)
             .get_segment(&segment_id)
             .map_err(|error| EditProblem::Failed(error.to_string()))?

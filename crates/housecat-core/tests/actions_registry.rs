@@ -368,7 +368,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
         [
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "file_reimport", "file_set_aside", "file_restore_removed",
-            "segment_list", "file_pretranslate", "batch_history", "batch_undo", "work_recovered",
+            "segment_list", "file_plural_check", "file_pretranslate", "batch_history", "batch_undo", "work_recovered",
             "checkpoint_list", "tm_list", "pretranslate", "glossary_list", "project_tm_links",
             "project_glossary_links", "qa_check", "qa_findings", "prompt_list",
             "voice_list_characters", "voice_import_card", "voice_list_boundaries",
