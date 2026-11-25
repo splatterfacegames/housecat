@@ -1216,7 +1216,16 @@ Branch `agent/registry-migration-3`.
   `mt_translate` (`text_translate`), `card_migrate_files`
   (`card_file_migrate`).
 
-@@GATES3@@
+Gates, Windows 11, at this branch with `slint/tm-mt` (PR #61) merged in
+(targets `D:uild\housecat	arget-registry`, `target-registry-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1636 passed, 0 failed |
+| `cargo clippy --workspace --locked` | exit 0 (warnings only, none an error) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | 9 of 9 journeys |
 
 ## Open items
 
