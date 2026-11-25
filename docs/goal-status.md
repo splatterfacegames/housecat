@@ -1469,3 +1469,72 @@ Gates, Windows 11, on `slint/ctrl-loss-log` with all three merged
 | `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
 | Slint release build | finished |
 | `housecat-slint --selftest` (debug) | first run 11 of 14 (the kit defect above); after the fix 14 of 14, 116 steps |
+
+## The cast, MT with speaker context, the client TM and project start (2026-11-25, Opus lane)
+
+Branch `slint/voice-cards`, on schema 11 (#65), the H-15/16/35..37 stack (#66)
+and `core/batch-intents`. Journeys added to the self-test: H-22, H-20, H-23,
+H-21, H-24, H-06, H-17, H-02. Everything runs through registry actions;
+there is one list dialog for all the cast screens (`ui/picker.slint`,
+`PickerBody` inside a `Modal`), and every grid row shows its speaker and phase.
+
+- **Speakers** (Ctrl+Shift+S, H-20/H-22): every tag with its line count and the
+  character it resolves to; Enter maps a tag to a character (an alias), Delete
+  takes it away. **Who speaks this line** (Ctrl+Shift+W): by hand. **Mark a
+  voice change** (Ctrl+Shift+M, H-23): a boundary decided by a human, with what
+  it restamped; marking the same point again changes nothing. **Stale lines**
+  (Ctrl+Shift+L, H-21): the lines a card revision made stale, queued for
+  rework once. **Check voice** (Ctrl+Shift+V, H-20): an advisory verdict that
+  names its model and never changes the line. **MT draft** (Ctrl+Shift+T,
+  H-17): with or without the speaker's card; a flagged reply is never inserted.
+- New actions: `card_stale_lines`, `card_rework_queue`, `segment_voice_check`,
+  `project_voice_set` (H-24's switch), `segment_mt_draft`.
+- H-06: TMX into a master memory (counted, a repeat adds nothing), the master's
+  export refused, a client memory created as `client`, linked read-only, its
+  match labelled "client TM (quarantined)", and a confirm writes neither it
+  nor the master.
+- H-02: `project_start` from the palette: the project, the master linked
+  read-only, its own memory, a "Project created" checkpoint, listed after a
+  reload.
+
+Defects the journeys found, fixed in core:
+- A segment's speaker tag was read only from the resource name, so a
+  subtitle's `<v Mika>` (recorded as `speaker_raw`) never reached a card: no
+  stale lines, no voice check. The card paths now read `speaker_raw` first.
+- Importing a character's later phase made it the project's default for them,
+  which moved every unbounded line into it.
+- A tag resolved by `voice_add_alias` left the lines without a phase until
+  something else re-materialized the file.
+- Under schema 11 a card imported for a phase (`voice_import_card` with a
+  project) is now that phase's sheet, so the phase's lines have a card.
+
+H-33 (keyboard only, Japanese input, screen reader): `housecat-slint --open
+characters | form:<action>` opens a view on start for outside checks, and
+`checks/ime-check.sh` takes the IME, the field and the view. Run on Windows 11
+against a scratch database copied from a self-test run:
+
+| Field | Google Japanese Input | Microsoft IME |
+|---|---|---|
+| Target text (the editor) | 23 passed, 0 failed | 18 passed, 0 failed |
+| An action form field (`card_create`'s name) | 15 passed, 0 failed | 12 passed, 0 failed |
+| The card's Personality editor | 17 passed, 0 failed | 12 passed, 0 failed |
+
+Every journey in the self-test is driven by keys only. NVDA: the steps for the cast's dialogs and the Characters view are in `checks/housecat-nvda.psd1`; the run waits for a quiet machine (NVDA steps fail under build load).
+
+Gates, Windows 11, on this branch with master e07ea469 merged in:
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1676 passed, 0 failed |
+| `cargo clippy --workspace --locked` | no errors |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | 22 of 22 journeys |
+| WSL Ubuntu, xvfb (Linux CI pending: broker outage) | see the PR |
+
+Self-test history on this branch: first runs failed in H-20 (a QA block: the
+subtitle's voice span is a tag the line needs back, so the steps press F9 as
+a translator would), H-23 (the later-phase default, fixed in core above),
+H-24 (the step looked for different wording than the pane uses), H-17 (the
+later phase had no card, fixed in core above), and one run against a binary
+that did not build (a merge mid-build); every later run passed.

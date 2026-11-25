@@ -33,7 +33,8 @@ fn glossary_schema() -> Value {
     })
 }
 
-pub(super) const ACTIONS: &[Action] = &[Action {
+pub(super) const ACTIONS: &[Action] = &[
+Action {
     spec: write(
         "mt_translate",
         "Machine-translate a text",
@@ -68,6 +69,22 @@ pub(super) const ACTIONS: &[Action] = &[Action {
     )
     .for_programs(),
     run: mt_translate,
+},
+Action {
+    spec: write(
+        "segment_mt_draft",
+        "Get an MT draft for this line",
+        "Machine-translate one line with a configured provider (`deepl`, `openai`, `openai_compatible` or `ollama`). With `use_card`, the speaker's card (its voice brief and revision) and up to three examples said in the same character and phase go with it as reference; without it nothing about the speaker is sent. Returns `translation`, `flags` (a reply that does not look like a translation of the line: insert it only after reading it), and where it came from: `provider`, `model`, `card` and `examples`. Nothing in HouseCat is written: the draft goes into the line only when a person puts it there, so `changed` is always false. With `dry_run` nothing is sent.",
+        "H-17",
+        &[
+            super::from_context("segment_id", Context::Segment, "The line to draft"),
+            required("provider", ParamKind::Text, "deepl, openai, openai_compatible, or ollama"),
+            optional("use_card", ParamKind::Boolean, "Send the speaker's card and same-voice examples (default false)"),
+            optional("model", ParamKind::Text, "Model name (openai, openai_compatible, ollama)"),
+            optional("endpoint", ParamKind::Text, "Base URL (openai_compatible, ollama)"),
+        ],
+    ),
+    run: segment_mt_draft,
 }];
 
 /// The providers, by the names a caller uses.
@@ -223,4 +240,113 @@ fn mt_translate(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let mut result = super::object(to_value(&response)?);
     result.insert("changed".into(), json!(false));
     Ok(Value::Object(result))
+}
+
+/// What goes with a line as reference about its speaker: the card's voice
+/// brief and examples said in the same character and phase. Never examples
+/// from no voice at all: fewer examples is correct.
+fn speaker_context(
+    db: &Db,
+    segment: &crate::models::Segment,
+) -> Result<Option<(String, Value, usize)>, Failure> {
+    let Some(card) = crate::db::CharacterCardRepository::new(db)
+        .card_for_segment(&segment.id)
+        .map_err(super::storage_failure)?
+    else {
+        return Ok(None);
+    };
+    let project = require_project(db, segment.project_id)?;
+    let scope = crate::services::voice::scope_for_segment(db, segment)
+        .map_err(|error| Failure::new(format!("The line's voice could not be read: {error}."), super::NEXT_RETRY))?;
+    let examples = crate::services::voice::few_shot_examples(db, &project, &scope, &segment.source, Some(3))
+        .unwrap_or_default();
+    let mut context = format!("Speaker: {} (card revision {}). {}", card.data.name, card.revision, card.data.voice_brief());
+    if !examples.is_empty() {
+        context.push_str("
+Lines already translated in this voice:");
+        for unit in &examples {
+            context.push_str(&format!("
+- {} => {}", unit.source, unit.target));
+        }
+    }
+    let about = json!({ "card_id": card.id, "name": card.data.name, "revision": card.revision });
+    Ok(Some((context, about, examples.len())))
+}
+
+fn segment_mt_draft(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let segment_id = args.uuid("segment_id");
+    let segment = crate::db::SegmentRepository::new(db)
+        .get_segment(&segment_id)
+        .map_err(super::storage_failure)?
+        .ok_or_else(|| Failure::new(format!("There is no segment {segment_id}."), "Pass a `segment_id` from segment_list."))?;
+    let project = require_project(db, segment.project_id)?;
+    let provider_name = args.text("provider").unwrap_or_default();
+    let provider = Provider::parse(provider_name)?;
+    let model = args.text("model").map(str::to_string);
+    let endpoint = args.text("endpoint").map(str::to_string);
+    let use_card = args.boolean("use_card").unwrap_or(false);
+    let context = if use_card {
+        Some(speaker_context(db, &segment)?.ok_or_else(|| {
+            Failure::new(
+                "This line's speaker is not tied to a card, so there is no card to send.",
+                "Map the speaker tag to a character (voice_add_alias or speaker_map), or draft without `use_card`.",
+            )
+        })?)
+    } else {
+        None
+    };
+    let api_key = args.host.api_key(provider_name);
+    if provider == Provider::DeepL && api_key.is_none() {
+        return Err(Failure::new(
+            "No DeepL API key was found.",
+            "Store a DeepL key in the OS credential store (Settings), or set HOUSECAT_DEEPL_API_KEY for the HouseCat process.",
+        ));
+    }
+    let card = context.as_ref().map(|(_, about, _)| about.clone());
+    let examples = context.as_ref().map_or(0, |(_, _, n)| *n);
+    if args.dry_run {
+        return Ok(json!({
+            "would_call": true,
+            "provider": provider_name,
+            "model": model.as_deref().unwrap_or("the provider's default"),
+            "card": card,
+            "examples": examples,
+            "context_characters": context.as_ref().map_or(0, |(text, _, _)| text.chars().count()),
+            "changed": false,
+        }));
+    }
+    let hints = terminology::glossary_hints_for_source(db, &project.id, &segment.source).unwrap_or_default();
+    let request = TranslationRequest {
+        text: segment.source.clone(),
+        source_lang: project.source_lang.to_string(),
+        target_lang: project.target_lang.to_string(),
+        formality: None,
+        context: context.as_ref().map(|(text, _, _)| text.clone()),
+        glossary_hints: hints,
+    };
+    let response = block_on(async {
+        match provider {
+            Provider::DeepL => DeepLProvider::new(api_key.unwrap_or_default()).translate(&request).await,
+            Provider::OpenAi | Provider::OpenAiCompatible => {
+                let provider = OpenAIProvider::new(api_key.unwrap_or_default(), model.clone());
+                let provider = match endpoint.clone() {
+                    Some(url) => provider.with_base_url(url),
+                    None => provider,
+                };
+                provider.translate(&request).await
+            }
+            Provider::Ollama => OllamaProvider::new(endpoint.clone(), model.clone()).translate(&request).await,
+        }
+    })?
+    .map_err(|error| provider_failure(provider_name, error))?;
+    Ok(json!({
+        "segment_id": segment_id,
+        "translation": response.translation,
+        "flags": to_value(&response.flags)?,
+        "provider": provider_name,
+        "model": model,
+        "card": card,
+        "examples": examples,
+        "changed": false,
+    }))
 }

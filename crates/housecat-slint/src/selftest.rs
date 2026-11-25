@@ -87,6 +87,14 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-35", "Open the author's Byron kit without touching it"),
     ("H-36", "A newer kit arrived: what changed in delivered lines"),
     ("H-37", "Send my notes back to the author"),
+    ("H-22", "Say who speaks each line, and in which phase"),
+    ("H-20", "Tie speakers to cards and check the voice"),
+    ("H-23", "Mark where a character's voice changes"),
+    ("H-21", "Show which lines a card revision made stale"),
+    ("H-24", "Don't reuse a line said in a different voice"),
+    ("H-06", "Import my old TMX; keep my career TM separate"),
+    ("H-17", "Get an MT draft that knows who's speaking"),
+    ("H-02", "Start a project for this game"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -213,6 +221,64 @@ const STEPS: &[Step] = &[
     step("H-37", "the notes are written outside the kit and parse as Byron translator returns v1", returns_are_written),
     step("H-37", "Escape returns to the translation", kits_escape_returns),
     step("H-35", "after the whole session every file of the three Byron folders is byte-identical, none added or removed", kits_are_untouched),
+    // The cast (cast.rs).
+    step("H-22", "a scene with speakers and two cards are seeded", seed_cast),
+    step("H-22", "Ctrl+Shift+S opens the project's speaker tags", open_speakers),
+    step("H-22", "every tag is listed with its line count, unattributed", speakers_are_listed),
+    step("H-22", "Enter on a tag and Enter on a character map it; its lines are hers, the unknown tag still waits", map_hana_by_keys),
+    step("H-22", "Escape closes the list and each row shows its speaker", grid_shows_the_speaker),
+    step("H-22", "Ctrl+Shift+W on the unknown voice's line opens the cast", open_set_speaker),
+    step("H-22", "choosing a character sets the line's speaker by hand", set_ren_by_hand),
+    step("H-20", "Ctrl+Shift+V on a translated line gives an advisory verdict, named for its model, and changes nothing", check_voice_on_a_line),
+    step("H-23", "a second phase is seeded for the character", seed_second_phase),
+    step("H-23", "Ctrl+Shift+M on a line opens the character's phases", open_mark_phase),
+    step("H-23", "choosing a phase marks the change at that line, decided by a human, and says what it restamped", mark_after_the_fire),
+    step("H-23", "marking the same point again changes nothing, and the row shows the new phase", marking_again_changes_nothing),
+    step("H-21", "a line is translated and the card is saved as a new revision", card_edit_makes_lines_stale),
+    step("H-21", "Ctrl+Shift+L lists the lines the card revision made stale", open_stale_lines),
+    step("H-21", "Enter queues them for rework; again, nothing is queued twice; no line changes", stale_lines_are_queued_once),
+    step("H-24", "Ctrl+K opens the command palette", open_palette),
+    step("H-24", "typing finds the voice switch", find_voice_switch),
+    step("H-24", "Enter opens its form", open_voice_switch_form),
+    step("H-24", "true and Enter turn voice-aware matching on", turn_voice_on),
+    step("H-24", "the same words said in an earlier phase are labelled out of voice", out_of_voice_is_labelled),
+    step("H-24", "Ctrl+K opens the command palette", open_palette),
+    step("H-24", "typing finds pretranslation", find_pretranslate),
+    step("H-24", "pretranslation leaves the line whose only exact match is out of voice empty", pretranslate_leaves_it_empty),
+    step("H-06", "an old TMX of the translator's career is seeded", seed_career_tmx),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the memory create command", find_tm_create),
+    step("H-06", "Enter opens the create form", open_tm_create_form),
+    step("H-06", "the career memory is created as a master memory by keys", create_career_memory_by_form),
+    step("H-06", "Escape closes the form", close_export_form),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the TMX import command", find_tmx_import),
+    step("H-06", "Enter opens the import form", open_tmx_import_form),
+    step("H-06", "the old TMX goes straight into the master memory, counted", import_career_tmx_by_form),
+    step("H-06", "importing it again adds nothing and says so", import_again_adds_nothing),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the TMX export command", find_tmx_export),
+    step("H-06", "Enter opens the export form", open_tmx_export_form),
+    step("H-06", "exporting the master memory is refused and writes no file", master_export_is_refused),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the memory create command", find_tm_create),
+    step("H-06", "Enter opens the create form", open_tm_create_form),
+    step("H-06", "the client's memory is created as a client memory", create_client_memory_by_form),
+    step("H-06", "Escape closes the form", close_export_form),
+    step("H-06", "Ctrl+K opens the command palette", open_palette),
+    step("H-06", "typing finds the memory link command", find_tm_link),
+    step("H-06", "Enter opens the link form", open_tm_link_form),
+    step("H-06", "the client's memory is linked read-only by keys", link_client_memory_by_form),
+    step("H-06", "a match from the client's memory is labelled client TM (quarantined)", client_match_is_quarantined),
+    step("H-06", "confirming the line writes neither the client's nor the career memory", a_confirm_never_writes_the_client_memory),
+    step("H-17", "Ctrl+Shift+T on a line offers a draft with or without the speaker's card", open_mt_draft),
+    step("H-17", "with the card, the card goes to the provider; a reply that echoes the line is flagged and never inserted", a_flagged_draft_is_never_inserted),
+    step("H-17", "another try gives a clean draft, named for its provider and card, put in the editor unconfirmed", a_clean_draft_goes_in_as_a_draft),
+    step("H-02", "Ctrl+K opens the command palette", open_palette),
+    step("H-02", "typing finds the start-a-project command", find_project_start),
+    step("H-02", "Enter opens the form, asking for name, languages, folder and a master memory", open_project_start_form),
+    step("H-02", "the project is started by keys: stored, the master linked read-only, its own memory, a first checkpoint", start_project_by_form),
+    step("H-02", "Escape and Ctrl+O read the projects again, as a restart would, and the new one is listed", started_project_is_listed),
 ];
 
 
@@ -3072,4 +3138,750 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
         app.flush();
         let _ = slint::quit_event_loop();
     });
+}
+
+// ---------------------------------------------------------------------------
+// H-22, H-20, H-23, H-21, H-24: the cast (cast.rs)
+// ---------------------------------------------------------------------------
+
+/// A scene with speakers, as a subtitle file carries them: Hana, Ren, an
+/// unknown voice, and a line of Hana's that repeats an earlier one.
+const CAST: &str = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\n<v Hana>遅刻だよ！\n\n2\n00:00:02.500 --> 00:00:03.500\n<v Hana>先に行くね。\n\n3\n00:00:04.000 --> 00:00:05.000\n<v Ren>待って。\n\n4\n00:00:05.500 --> 00:00:06.500\n<v ???>鐘が鳴った。\n\n5\n00:00:07.000 --> 00:00:08.000\n<v Hana>先に行くね。\n";
+
+fn cast_action(app: &App, id: &str, arguments: serde_json::Value) -> Result<serde_json::Value, String> {
+    app.workspace.borrow().action(id, arguments)
+}
+
+fn cast_project(app: &App) -> Result<String, String> {
+    app.workspace.borrow().current_project().map(|project| project.id.to_string()).ok_or_else(|| "no project is open".into())
+}
+
+/// The picker is open and its list has the keyboard.
+fn picker_ready(app: &App) -> Result<(), String> {
+    if !app.window.get_picker_open() {
+        return Err(format!("{WAIT}the picker has not opened"));
+    }
+    if !app.window.get_picker_list_focused() {
+        return Err(format!("{WAIT}the picker's list does not have the keyboard yet"));
+    }
+    Ok(())
+}
+
+fn picker_titles(app: &App) -> Vec<String> {
+    app.window.get_picker_entries().iter().map(|entry| entry.title.to_string()).collect()
+}
+
+fn picker_details(app: &App) -> Vec<String> {
+    app.window.get_picker_entries().iter().map(|entry| entry.detail.to_string()).collect()
+}
+
+/// Down to the entry whose title starts with `wanted`, by keys.
+fn picker_go_to(app: &App, wanted: &str) -> Result<usize, String> {
+    let titles = picker_titles(app);
+    let index = titles.iter().position(|title| title.starts_with(wanted)).ok_or_else(|| format!("no {wanted:?} in {titles:?}"))?;
+    let current = app.window.get_picker_current().max(0) as usize;
+    for _ in current..index {
+        press(app, Key::DownArrow);
+    }
+    for _ in index..current {
+        press(app, Key::UpArrow);
+    }
+    check(app.window.get_picker_current() == index as i32, format!("the picker is on {} of {titles:?}", app.window.get_picker_current()))?;
+    Ok(index)
+}
+
+fn cast_segments(app: &App) -> Result<Vec<Segment>, String> {
+    let file = app
+        .workspace
+        .borrow()
+        .files
+        .iter()
+        .find(|file| file.filename == "cast.vtt")
+        .map(|file| file.id)
+        .ok_or("cast.vtt is not imported")?;
+    SegmentRepository::new(&database(app)).list_segments_by_file(&file).map_err(|error| error.to_string())
+}
+
+fn character_named(app: &App, name: &str) -> Result<housecat_core::models::Character, String> {
+    housecat_core::services::character::list_characters(&database(app))
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|character| character.name == name)
+        .ok_or_else(|| format!("no character {name}"))
+}
+
+fn seed_cast(app: &App, _dir: &Path) -> Result<String, String> {
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let file = project.path.join("cast.vtt");
+    std::fs::write(&file, CAST).map_err(|error| error.to_string())?;
+    file_io::import_file(&database(app), project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    for name in ["Hana", "Ren"] {
+        cast_action(app, "card_create", serde_json::json!({ "project_id": project.id, "name": name }))?;
+    }
+    cast_action(
+        app,
+        "card_save",
+        serde_json::json!({ "card_id": stored_card(app, "Hana")?.id, "personality": "Brash, quick, teases Ren. Never polite.", "note": "voice" }),
+    )?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    open_named_file(app, "cast.vtt")?;
+    Ok("seeded: cast.vtt (Hana, Ren, ???), a card for Hana and for Ren".into())
+}
+
+fn open_speakers(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_grid();
+    control_shift(app, "S");
+    Ok("Ctrl+Shift+S".into())
+}
+
+fn speakers_are_listed(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_ready(app)?;
+    let titles = picker_titles(app);
+    for tag in ["Hana · 3 lines", "Ren · 1 lines", "??? · 1 lines"] {
+        check(titles.iter().any(|title| title == tag), format!("the speakers are {titles:?}"))?;
+    }
+    check(picker_details(app).iter().all(|detail| detail.starts_with("unattributed")), format!("{:?}", picker_details(app)))?;
+    Ok(format!("{titles:?}, every tag unattributed"))
+}
+
+fn map_hana_by_keys(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_go_to(app, "Hana")?;
+    press(app, Key::Return);
+    check(app.window.get_picker_title() == "Map Hana to", format!("the picker is {:?}", app.window.get_picker_title()))?;
+    picker_go_to(app, "Hana")?;
+    press(app, Key::Return);
+    let note = app.window.get_picker_note().to_string();
+    check(!app.window.get_picker_note_failed() && note.contains("mapped"), format!("the picker says {note:?}"))?;
+    let hana = character_named(app, "Hana")?;
+    let segments = cast_segments(app)?;
+    let attributed: Vec<u32> = segments.iter().filter(|s| s.speaker_id == Some(hana.id)).map(|s| s.index).collect();
+    check(attributed == [0, 1, 4], format!("Hana speaks lines {attributed:?}"))?;
+    check(segments[3].speaker_id.is_none(), "the unknown voice was attributed")?;
+    let details = picker_details(app);
+    check(details.iter().any(|detail| detail == "→ Hana"), format!("the list says {details:?}"))?;
+    Ok("Enter on Hana, Enter on the character Hana: lines 1, 2, 5 are hers; ??? still waits".into())
+}
+
+fn grid_shows_the_speaker(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Escape);
+    check(!app.window.get_picker_open(), "Escape did not close the picker")?;
+    app.window.invoke_select_row(0);
+    let row = app.window.get_segments().row_data(0).ok_or("no row")?;
+    check(row.speaker.starts_with("Hana"), format!("line 1 shows {:?}", row.speaker))?;
+    let unknown = app.window.get_segments().row_data(3).ok_or("no row")?;
+    check(unknown.speaker == "???", format!("line 4 shows {:?}", unknown.speaker))?;
+    Ok(format!("line 1: {:?}; line 4: {:?}", row.speaker, unknown.speaker))
+}
+
+fn open_set_speaker(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_grid();
+    app.window.invoke_select_row(3);
+    control_shift(app, "W");
+    Ok("line 4, Ctrl+Shift+W".into())
+}
+
+fn set_ren_by_hand(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_ready(app)?;
+    picker_go_to(app, "Ren")?;
+    press(app, Key::Return);
+    check(!app.window.get_picker_open(), "the picker is still open")?;
+    let ren = character_named(app, "Ren")?;
+    let line = &cast_segments(app)?[3];
+    check(line.speaker_id == Some(ren.id), format!("line 4's speaker is {:?}", line.speaker_id))?;
+    check(
+        line.speaker_source == Some(housecat_core::models::AttributionSource::Manual),
+        format!("line 4's attribution is {:?}", line.speaker_source),
+    )?;
+    Ok("Down to Ren, Enter: line 4 is Ren's, set by hand".into())
+}
+
+/// A stand-in Ollama for the voice check: answers every request with
+/// `reply`, on a thread, until the run ends.
+fn ollama_standin(reply: &'static str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
+    let endpoint = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
+    let body = serde_json::json!({ "model": "standin", "response": reply, "done": true }).to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            loop {
+                let Ok(n) = stream.read(&mut buffer) else { break };
+                request.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if request.len() >= head + 4 + length {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    Ok(endpoint)
+}
+
+fn check_voice_on_a_line(app: &App, _dir: &Path) -> Result<String, String> {
+    let endpoint = ollama_standin("OFF VOICE\nToo polite for Hana.")?;
+    // SAFETY: the self-test is single-threaded on the UI thread here, and
+    // nothing else reads the variable concurrently.
+    unsafe { std::env::set_var("HOUSECAT_OLLAMA_ENDPOINT", &endpoint) };
+    app.window.invoke_select_row(1);
+    app.window.invoke_focus_target();
+    // The cue's voice span is a tag the file needs back: F9 puts it in.
+    press(app, Key::F9);
+    type_text(app, "I shall proceed ahead, if you would permit me.");
+    chord(app, Key::Control, Key::Return);
+    let before = cast_segments(app)?[1].clone();
+    check(before.status == SegmentStatus::Reviewed, format!("line 2 is {:?}", before.status))?;
+    app.window.invoke_select_row(1);
+    app.window.invoke_focus_grid();
+    control_shift(app, "V");
+    let titles = picker_titles(app);
+    check(titles.first().is_some_and(|title| title.starts_with("Off voice · advice only")), format!("the verdict is {titles:?}"))?;
+    let detail = picker_details(app).first().cloned().unwrap_or_default();
+    check(detail.contains("ollama:") && detail.contains("Hana"), format!("it says {detail:?}"))?;
+    let after = cast_segments(app)?[1].clone();
+    check(
+        after.target == before.target && after.status == before.status && after.revision == before.revision,
+        "the voice check changed the line",
+    )?;
+    press(app, Key::Escape);
+    Ok(format!("{:?}; {detail}; the line is unchanged", titles[0]))
+}
+
+fn seed_second_phase(app: &App, _dir: &Path) -> Result<String, String> {
+    let hana = character_named(app, "Hana")?;
+    let card = serde_json::json!({ "spec": "chara_card_v2", "spec_version": "2.0", "data": { "name": "Hana (after the fire)", "personality": "Quiet now. After the fire she stops joking." } });
+    cast_action(
+        app,
+        "voice_import_card",
+        serde_json::json!({
+            "project_id": cast_project(app)?,
+            "json": card.to_string(),
+            "character_id": hana.id,
+            "phase_key": "after-the-fire",
+            "phase_name": "After the fire",
+            "phase_index": 1,
+        }),
+    )?;
+    Ok("seeded: Hana has a second phase, After the fire".into())
+}
+
+fn open_mark_phase(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_grid();
+    app.window.invoke_select_row(4);
+    control_shift(app, "M");
+    Ok("line 5, Ctrl+Shift+M".into())
+}
+
+fn mark_after_the_fire(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_ready(app)?;
+    let titles = picker_titles(app);
+    check(titles.len() == 2, format!("Hana's phases are {titles:?}"))?;
+    picker_go_to(app, "After the fire")?;
+    press(app, Key::Return);
+    let note = app.window.get_picker_note().to_string();
+    check(!app.window.get_picker_note_failed() && note.starts_with("Boundary marked: lines 5 to 5, 1 restamped"), format!("the picker says {note:?}"))?;
+    let after = housecat_core::services::character::list_phases(&database(app), &character_named(app, "Hana")?.id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|phase| phase.name == "After the fire")
+        .ok_or("no phase")?;
+    let segments = cast_segments(app)?;
+    check(segments[4].phase_id == Some(after.id), "line 5 is not in After the fire")?;
+    check(segments[0].phase_id != Some(after.id) && segments[1].phase_id != Some(after.id), "an earlier line was restamped")?;
+    let boundaries = cast_action(app, "voice_list_boundaries", serde_json::json!({ "project_id": cast_project(app)? }))?;
+    let text = boundaries.to_string();
+    check(text.contains("\"human\""), format!("the boundary does not say a human decided: {text}"))?;
+    Ok(format!("Down, Enter: {note}"))
+}
+
+fn marking_again_changes_nothing(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    let note = app.window.get_picker_note().to_string();
+    check(note.contains("0 restamped"), format!("the picker says {note:?}"))?;
+    press(app, Key::Escape);
+    let row = app.window.get_segments().row_data(4).ok_or("no row")?;
+    check(row.speaker == "Hana · After the fire", format!("line 5 shows {:?}", row.speaker))?;
+    Ok(format!("Enter again: {note}; line 5 shows {:?}", row.speaker))
+}
+
+fn card_edit_makes_lines_stale(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_select_row(0);
+    app.window.invoke_focus_target();
+    press(app, Key::F9);
+    type_text(app, "You're late!");
+    chord(app, Key::Control, Key::Return);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    cast_action(
+        app,
+        "card_save",
+        serde_json::json!({ "card_id": stored_card(app, "Hana")?.id, "personality": "Brash, quick; never says please.", "note": "tone pass" }),
+    )?;
+    Ok("line 1 translated, then (seeded) Hana's card saved as a new revision".into())
+}
+
+fn open_stale_lines(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_grid();
+    app.window.invoke_select_row(0);
+    control_shift(app, "L");
+    Ok("line 1, Ctrl+Shift+L".into())
+}
+
+fn stale_lines_are_queued_once(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_ready(app)?;
+    let before = cast_segments(app)?;
+    let titles = picker_titles(app);
+    check(titles.first().is_some_and(|title| title == "Queue all 2 for rework"), format!("the list is {titles:?}"))?;
+    press(app, Key::Return);
+    let first = app.window.get_picker_note().to_string();
+    check(first.starts_with("2 queued · 0 skipped"), format!("the picker says {first:?}"))?;
+    press(app, Key::Return);
+    let second = app.window.get_picker_note().to_string();
+    check(second.starts_with("0 queued · 2 skipped"), format!("the picker says {second:?}"))?;
+    let after = cast_segments(app)?;
+    check(
+        before.iter().zip(&after).all(|(a, b)| a.target == b.target && a.status == b.status),
+        "queueing rework changed a line",
+    )?;
+    press(app, Key::Escape);
+    Ok(format!("{first}; again: {second}; no line changed"))
+}
+
+fn find_voice_switch(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Turn voice-aware matching on or off");
+    Ok("typed the command's name".into())
+}
+
+fn open_voice_switch_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_opens(app, "Turn voice-aware matching on or off")?;
+    Ok("Enter: the form asks whether it is on".into())
+}
+
+fn turn_voice_on(app: &App, _dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    type_text(app, "true");
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let project = cast_action(app, "project_get", serde_json::json!({ "id": cast_project(app)? }))?;
+    check(project["settings"]["voice"]["enabled"] == true, "voice matching is still off")?;
+    press(app, Key::Escape);
+    Ok("true, Enter: voice-aware matching is on".into())
+}
+
+fn out_of_voice_is_labelled(app: &App, _dir: &Path) -> Result<String, String> {
+    use housecat_core::db::TmRepository;
+    use housecat_core::models::{TmType, TranslationUnit};
+    let db = database(app);
+    let hana = character_named(app, "Hana")?;
+    let phases = housecat_core::services::character::list_phases(&db, &hana.id).map_err(|error| error.to_string())?;
+    let first_phase = phases.iter().find(|phase| phase.name != "After the fire").ok_or("no first phase")?;
+    let memory = TmRepository::new(&db)
+        .list_tms()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|tm| tm.name == PROJECT_MEMORY && tm.tm_type == TmType::Project)
+        .ok_or("no project memory")?;
+    let lang = |code: &str| LanguageCode::new(code).map_err(|error| error.to_string());
+    let mut unit = TranslationUnit::new(memory.id, lang("ja")?, lang("en")?, "先に行くね。".into(), "I'm heading off first, okay?".into());
+    unit.voice_character_key = Some(hana.key.clone());
+    unit.voice_phase_key = Some(first_phase.key.clone());
+    TmRepository::new(&db).add_tu(&unit).map_err(|error| error.to_string())?;
+    app.window.invoke_select_row(4);
+    let titles = match_titles(app);
+    let labelled = titles.iter().find(|title| title.contains("same words in a different voice"));
+    check(labelled.is_some(), format!("line 5's matches are {titles:?}"))?;
+    Ok(format!("seeded a unit said in Hana's first phase; line 5 offers {:?}", labelled.unwrap()))
+}
+
+fn find_pretranslate(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Pre-translate from memory");
+    Ok("typed the command's name".into())
+}
+
+fn pretranslate_leaves_it_empty(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    if app.window.get_action_form_open() {
+        form_ready(app)?;
+        press(app, Key::Return);
+        press(app, Key::Escape);
+    }
+    let line = &cast_segments(app)?[4];
+    check(!line.target_present, format!("line 5 was filled with {:?}", line.target))?;
+    Ok("Enter: pretranslation ran and left line 5 empty (its only exact match is out of voice)".into())
+}
+
+// ---------------------------------------------------------------------------
+// H-06: import my old TMX; keep my career TM separate
+// ---------------------------------------------------------------------------
+
+const CAREER_UNITS: usize = 2_000;
+const CAREER: &str = "My career TM";
+const CLIENT_TM: &str = "Kitsune Works TM";
+
+fn career_tmx(dir: &Path) -> PathBuf {
+    dir.join("career_2019-2026.tmx")
+}
+
+fn memory_named(app: &App, name: &str) -> Result<housecat_core::models::TranslationMemory, String> {
+    housecat_core::db::TmRepository::new(&database(app))
+        .list_tms()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|tm| tm.name == name)
+        .ok_or_else(|| format!("there is no memory {name}"))
+}
+
+fn unit_count(app: &App, tm_id: uuid::Uuid) -> Result<i64, String> {
+    database(app)
+        .get()
+        .map_err(|error| error.to_string())?
+        .query_row("SELECT COUNT(*) FROM translation_units WHERE tm_id = ?1", [tm_id.to_string()], |row| row.get(0))
+        .map_err(|error| error.to_string())
+}
+
+fn seed_career_tmx(_app: &App, dir: &Path) -> Result<String, String> {
+    let mut tmx = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tmx version=\"1.4\">\n<header creationtool=\"selftest\" creationtoolversion=\"1\" segtype=\"sentence\" o-tmf=\"selftest\" adminlang=\"en\" srclang=\"ja\" datatype=\"plaintext\"/>\n<body>\n",
+    );
+    for index in 0..CAREER_UNITS {
+        tmx.push_str(&format!(
+            "<tu><tuv xml:lang=\"ja\"><seg>行{index}の提灯</seg></tuv><tuv xml:lang=\"en\"><seg>The lantern of line {index}</seg></tuv></tu>\n"
+        ));
+    }
+    tmx.push_str("</body>\n</tmx>\n");
+    std::fs::write(career_tmx(dir), tmx).map_err(|error| error.to_string())?;
+    Ok(format!("an old TMX of {CAREER_UNITS} units, as another tool exported it"))
+}
+
+fn find_tm_create(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Create a translation memory");
+    Ok("typed the command's name".into())
+}
+
+fn open_tm_create_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Create a translation memory", &["name", "source_lang", "target_lang", "tm_type"])
+}
+
+fn create_memory_by_form(app: &App, name: &str, kind: &str) -> Result<String, String> {
+    form_ready(app)?;
+    type_text(app, name);
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Tab);
+    type_text(app, kind);
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let tm = memory_named(app, name)?;
+    check(format!("{:?}", tm.tm_type).eq_ignore_ascii_case(kind), format!("{name} is {:?}", tm.tm_type))?;
+    Ok(format!("{name}, ja, en, {kind}, Enter: memory {}", tm.id))
+}
+
+fn create_career_memory_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    create_memory_by_form(app, CAREER, "master")
+}
+
+fn create_client_memory_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    create_memory_by_form(app, CLIENT_TM, "client")
+}
+
+fn find_tmx_import(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a TMX file into a memory");
+    Ok("typed the command's name".into())
+}
+
+fn open_tmx_import_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Import a TMX file into a memory", &["tm_id", "file_path"])
+}
+
+fn import_career_tmx_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    let tm = memory_named(app, CAREER)?;
+    type_text(app, &tm.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &career_tmx(dir).to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    check(said.contains(&format!("imported: {CAREER_UNITS}")), format!("the summary is {said:?}"))?;
+    let units = unit_count(app, tm.id)?;
+    check(units as usize == CAREER_UNITS, format!("the memory holds {units} units"))?;
+    Ok(format!("{CAREER_UNITS} units in the master memory; the form counts them"))
+}
+
+fn import_again_adds_nothing(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed(), format!("the form says {said:?}"))?;
+    check(said.contains(&format!("skipped: {CAREER_UNITS}")) && said.contains("imported: 0"), format!("the summary is {said:?}"))?;
+    press(app, Key::Escape);
+    Ok("Enter again: every unit already there, none added".into())
+}
+
+fn find_tmx_export(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Export a memory as TMX");
+    Ok("typed the command's name".into())
+}
+
+fn open_tmx_export_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Export a memory as TMX", &["tm_id", "output_path"])
+}
+
+fn master_export_is_refused(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    let tm = memory_named(app, CAREER)?;
+    let out = dir.join("career-export.tmx");
+    type_text(app, &tm.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &out.to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(app.window.get_action_form_failed(), format!("a master memory was exported: {said:?}"))?;
+    check(!out.exists(), "a file was written")?;
+    press(app, Key::Escape);
+    Ok(format!("refused, no file: {said:?}"))
+}
+
+fn find_tm_link(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Link a memory to a project");
+    Ok("typed the command's name".into())
+}
+
+fn open_tm_link_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Link a memory to a project", &["tm_id", "priority", "read_only"])
+}
+
+fn link_client_memory_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
+    let tm = memory_named(app, CLIENT_TM)?;
+    type_text(app, &tm.id.to_string());
+    press(app, Key::Tab);
+    press(app, Key::Tab);
+    type_text(app, "true");
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    press(app, Key::Escape);
+    Ok("the client's memory is linked to the project, read-only".into())
+}
+
+fn client_match_is_quarantined(app: &App, _dir: &Path) -> Result<String, String> {
+    use housecat_core::db::TmRepository;
+    use housecat_core::models::TranslationUnit;
+    let client = memory_named(app, CLIENT_TM)?;
+    let lang = |code: &str| LanguageCode::new(code).map_err(|error| error.to_string());
+    // The client sent their own memory; one of its lines is the scene's third.
+    let source = cast_segments(app)?[2].source.clone();
+    TmRepository::new(&database(app))
+        .add_tu(&TranslationUnit::new(client.id, lang("ja")?, lang("en")?, source, "<v Ren>Hold on.".into()))
+        .map_err(|error| error.to_string())?;
+    open_named_file(app, "cast.vtt")?;
+    app.window.invoke_select_row(2);
+    let titles = match_titles(app);
+    let quarantined = titles.iter().find(|title| title.ends_with("client TM (quarantined)"));
+    check(quarantined.is_some(), format!("line 3's matches are {titles:?}"))?;
+    Ok(format!("seeded a client unit; line 3 offers {:?}", quarantined.unwrap()))
+}
+
+fn a_confirm_never_writes_the_client_memory(app: &App, _dir: &Path) -> Result<String, String> {
+    let client = memory_named(app, CLIENT_TM)?;
+    let career = memory_named(app, CAREER)?;
+    let before = (unit_count(app, client.id)?, unit_count(app, career.id)?);
+    app.window.invoke_focus_target();
+    chord(app, Key::Control, "1");
+    chord(app, Key::Control, Key::Return);
+    let line = &cast_segments(app)?[2];
+    check(line.status == SegmentStatus::Reviewed, format!("line 3 is {:?}", line.status))?;
+    let after = (unit_count(app, client.id)?, unit_count(app, career.id)?);
+    check(after == before, format!("client and career memories went from {before:?} to {after:?}"))?;
+    Ok(format!("Ctrl+1, Ctrl+Enter: line 3 reviewed; the client ({}) and career ({}) memories unchanged", after.0, after.1))
+}
+
+// ---------------------------------------------------------------------------
+// H-17: get an MT draft that knows who's speaking
+// ---------------------------------------------------------------------------
+
+/// What the stand-in provider has been sent, in order.
+static MT_SENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A stand-in OpenAI-compatible provider: answers request n with
+/// `replies[n]` (the last one again after that) and keeps each body.
+fn openai_standin(replies: &'static [&'static str]) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
+    let endpoint = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
+    std::thread::spawn(move || {
+        for (count, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 16384];
+            let mut body = String::new();
+            loop {
+                let Ok(n) = stream.read(&mut buffer) else { break };
+                request.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if request.len() >= head + 4 + length {
+                        body = text[head + 4..].to_string();
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            if let Ok(mut sent) = MT_SENT.lock() {
+                sent.push(body);
+            }
+            let reply = replies[count.min(replies.len() - 1)];
+            let content = serde_json::json!({ "translation": reply }).to_string();
+            let answer = serde_json::json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] }).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                answer.len(),
+                answer
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    Ok(endpoint)
+}
+
+fn open_mt_draft(app: &App, _dir: &Path) -> Result<String, String> {
+    // The first reply echoes the line back (a reply the guard flags); the
+    // second is a translation.
+    let endpoint = openai_standin(&["<v Hana>先に行くね。", "<v Hana>I'm heading out first!"])?;
+    // SAFETY: set on the UI thread before the window reads it; nothing else
+    // reads these variables concurrently.
+    unsafe {
+        std::env::set_var("HOUSECAT_MT_PROVIDER", "openai_compatible");
+        std::env::set_var("HOUSECAT_MT_ENDPOINT", &endpoint);
+    }
+    open_named_file(app, "cast.vtt")?;
+    app.window.invoke_focus_grid();
+    app.window.invoke_select_row(4);
+    control_shift(app, "T");
+    Ok("line 5, Ctrl+Shift+T".into())
+}
+
+fn a_flagged_draft_is_never_inserted(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_ready(app)?;
+    let titles = picker_titles(app);
+    check(titles.len() == 2 && titles[1] == "Draft with Hana (after the fire)'s card", format!("the choices are {titles:?}"))?;
+    picker_go_to(app, "Draft with Hana")?;
+    press(app, Key::Return);
+    let draft = picker_titles(app);
+    check(draft.first().is_some_and(|title| title == "Flagged: not inserted"), format!("the draft is {draft:?}"))?;
+    let sent = MT_SENT.lock().map_err(|error| error.to_string())?.last().cloned().unwrap_or_default();
+    check(sent.contains(r#"\"character_context\":"#) && sent.contains("Hana"), format!("the card was not sent: {sent}"))?;
+    picker_go_to(app, "Flagged")?;
+    press(app, Key::Return);
+    check(app.window.get_picker_open(), "the flagged draft closed the picker")?;
+    check(app.window.get_picker_note().to_string().starts_with("Not inserted"), "the picker does not say why")?;
+    check(!cast_segments(app)?[4].target_present, "a flagged draft reached the line")?;
+    Ok(format!("with the card: {:?}; Enter on it: not inserted", draft[0]))
+}
+
+fn a_clean_draft_goes_in_as_a_draft(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_go_to(app, "Try again")?;
+    press(app, Key::Return);
+    let draft = picker_titles(app);
+    check(draft.first().is_some_and(|title| title == "Insert: <v Hana>I'm heading out first!"), format!("the draft is {draft:?}"))?;
+    let detail = picker_details(app).first().cloned().unwrap_or_default();
+    check(detail.contains("openai_compatible") && detail.contains("Hana (after the fire)'s card"), format!("it says {detail:?}"))?;
+    picker_go_to(app, "Insert")?;
+    press(app, Key::Return);
+    check(!app.window.get_picker_open(), "the picker is still open")?;
+    check(app.window.get_target_text() == "<v Hana>I'm heading out first!", format!("the editor holds {:?}", app.window.get_target_text()))?;
+    check(cast_segments(app)?[4].status != SegmentStatus::Reviewed, "inserting the draft confirmed the line")?;
+    let plain_sent = MT_SENT.lock().map_err(|error| error.to_string())?.len();
+    check(plain_sent == 2, format!("{plain_sent} requests were sent"))?;
+    Ok(format!("Try again, Enter: {:?} ({detail}) is in the editor, not confirmed", draft[0]))
+}
+// ---------------------------------------------------------------------------
+// H-02: start a project for this game
+// ---------------------------------------------------------------------------
+
+const STARTED_PROJECT: &str = "Lantern Street";
+
+fn find_project_start(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Start a project for this game");
+    Ok("typed the command's name".into())
+}
+
+fn open_project_start_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Start a project for this game", &["name", "source_lang", "target_lang", "path", "master_tm_id"])
+}
+
+fn start_project_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    use housecat_core::models::TmType;
+    form_ready(app)?;
+    let folder = dir.join("lantern-street");
+    // The career memory H-06 created, by its id: a name alone never
+    // identifies a memory.
+    let master = memory_named(app, CAREER)?;
+    type_text(app, STARTED_PROJECT);
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Tab);
+    type_text(app, &folder.to_string_lossy());
+    press(app, Key::Tab);
+    type_text(app, &master.id.to_string());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let db = database(app);
+    let project = ProjectRepository::new(&db)
+        .list_projects()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|project| project.name == STARTED_PROJECT && project.path == folder)
+        .ok_or("the project is not in the database")?;
+    let links = housecat_core::services::project_resources::list_tm_links(&db, &project.id).map_err(|error| error.to_string())?;
+    let master_link = links.iter().find(|link| link.tm_id == master.id).ok_or("the master memory is not linked")?;
+    check(master_link.read_only, "the master memory is linked writable")?;
+    check(
+        links.iter().any(|link| link.tm_type == TmType::Project && !link.read_only),
+        "the project has no memory of its own",
+    )?;
+    let checkpoints = housecat_core::services::checkpoints::list(&db, project.id).map_err(|error| error.to_string())?;
+    check(checkpoints.iter().any(|c| c.note == "Project created"), "no first checkpoint")?;
+    check(folder.is_dir(), "the project folder was not made")?;
+    Ok(format!("name, ja, en, folder, master id, Enter: project {}, master read-only, own memory, checkpoint", project.id))
+}
+
+fn started_project_is_listed(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Escape);
+    // Ctrl+O reads the list from the database again, as a restart would.
+    chord(app, Key::Control, "o");
+    let listed: Vec<String> = app.window.get_projects().iter().map(|entry| entry.title.to_string()).collect();
+    check(listed.iter().any(|title| title == STARTED_PROJECT), format!("the projects listed are {listed:?}"))?;
+    Ok(format!("{} projects listed after a reload, the new one among them", listed.len()))
 }

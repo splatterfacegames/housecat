@@ -11,6 +11,7 @@ import { CharactersView, CardFields, DifferenceView } from "characters.slint";
 import { KitsView } from "kits.slint";
 import { ReviewPanel } from "review.slint";
 import { TmPane, TmMatchView } from "tm.slint";
+import { PickerBody } from "picker.slint";
 export { ListEntry, CardFields, DifferenceView, TmMatchView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
@@ -22,6 +23,9 @@ export struct SegmentRow {
     source-plain: string,
     target: string,
     locked: bool,
+    /// Who speaks the line and in which phase ("Mika · Before the fire"),
+    /// or empty.
+    speaker: string,
 }
 
 /// One argument of a registry action, as the action form asks for it.
@@ -109,6 +113,27 @@ export component AppWindow inherits WorkspaceShell {
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
+
+    // The picker: one list dialog for the cast screens (speakers, who
+    // speaks a line, voice changes, stale lines, the voice check). The Rust
+    // side says what the list is and what choosing does.
+    in-out property <bool> picker-open;
+    in property <string> picker-title;
+    in property <bool> picker-has-query;
+    in property <string> picker-query-label;
+    in-out property <string> picker-query;
+    in property <[ListEntry]> picker-entries;
+    in-out property <int> picker-current;
+    in property <string> picker-empty-text;
+    in property <string> picker-note;
+    in property <bool> picker-note-failed;
+    in property <string> picker-hint;
+    in-out property <bool> picker-list-focused;
+    callback picker-chosen(index: int);
+    callback picker-removed(index: int);
+    callback picker-current-changed(index: int);
+    callback picker-query-edited(text: string);
+    callback picker-closed();
 
     // The translation memory pane (ui/tm.slint, journeys H-11 and H-12).
     in property <[TmMatchView]> tm-matches;
@@ -314,7 +339,7 @@ export component AppWindow inherits WorkspaceShell {
                         height: root.row-height;
                         background: index == root.current-row ? Theme.color.accent-subtle : row-touch.has-hover ? Theme.color.surface-hover : transparent;
                         accessible-role: list-item;
-                        accessible-label: "Segment " + row.number + ", " + badge.status-name + (row.locked ? ", locked" : "") + ": " + row.source-plain;
+                        accessible-label: "Segment " + row.number + ", " + badge.status-name + (row.locked ? ", locked" : "") + (row.speaker != "" ? ", " + row.speaker : "") + ": " + row.source-plain;
                         accessible-item-index: index;
                         accessible-item-selectable: true;
                         accessible-item-selected: index == root.current-row;
@@ -331,6 +356,7 @@ export component AppWindow inherits WorkspaceShell {
                             padding-right: 8px;
                             spacing: 8px;
                             Label { width: 44px; text: row.number; font-size: 10px; color: Theme.color.text-muted; horizontal-alignment: right; accessible-role: none; }
+                            Label { width: 120px; text: row.speaker; font-size: 10px; overflow: elide; color: Theme.color.text-muted; accessible-role: none; }
                             VerticalLayout {
                                 alignment: center;
                                 badge := StatusBadge { status: row.status; accessible-role: none; }
@@ -499,6 +525,42 @@ export component AppWindow inherits WorkspaceShell {
         compare-requested => { root.kit-compare(); }
         change-chosen(index) => { root.kit-change-chosen(index); }
         close-requested => { root.kits-close(); }
+    }
+
+    Modal {
+        open <=> root.picker-open;
+        title: root.picker-title;
+        size: ModalSize.xl;
+        close-on-overlay-click: false;
+        footer-actions: [{ id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false }];
+        close-requested => {
+            root.picker-open = false;
+            root.picker-list-focused = false;
+            root.picker-closed();
+        }
+        footer-action(id) => {
+            root.picker-open = false;
+            root.picker-list-focused = false;
+            root.picker-closed();
+        }
+        PickerBody {
+            open: root.picker-open;
+            title: root.picker-title;
+            has-query: root.picker-has-query;
+            query-label: root.picker-query-label;
+            query <=> root.picker-query;
+            entries: root.picker-entries;
+            current <=> root.picker-current;
+            empty-text: root.picker-empty-text;
+            note: root.picker-note;
+            note-failed: root.picker-note-failed;
+            hint: root.picker-hint;
+            chosen(index) => { root.picker-chosen(index); }
+            removed(index) => { root.picker-removed(index); }
+            current-changed(index) => { root.picker-current-changed(index); }
+            query-edited(text) => { root.picker-query-edited(text); }
+            list-focus(focused) => { root.picker-list-focused = focused; }
+        }
     }
 
     Modal {

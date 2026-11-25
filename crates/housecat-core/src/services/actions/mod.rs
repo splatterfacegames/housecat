@@ -48,6 +48,7 @@ mod qa;
 mod segment;
 mod tm;
 mod voice;
+mod voice_review;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -79,6 +80,7 @@ const AREAS: &[&[Action]] = &[
     qa::ACTIONS,
     prompt::ACTIONS,
     voice::ACTIONS,
+    voice_review::ACTIONS,
     mt::ACTIONS,
     workspace::ACTIONS,
     cards::ACTIONS,

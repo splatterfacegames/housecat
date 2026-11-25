@@ -7,6 +7,7 @@
 //! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
 //! It decides nothing about translation data.
 
+mod cast;
 mod characters;
 mod kits;
 mod review;
@@ -62,6 +63,10 @@ struct Options {
     selftest: Option<PathBuf>,
     /// The journeys to report on; empty means all of them.
     journeys: Vec<String>,
+    /// `--open characters` or `--open form:<action id>`: show that view or
+    /// action form on start, so an outside check (the IME and screen-reader
+    /// harness) finds its fields.
+    open: Option<String>,
 }
 
 fn options() -> Options {
@@ -74,6 +79,7 @@ fn options() -> Options {
         confirm_with: None,
         selftest: None,
         journeys: Vec::new(),
+        open: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -85,6 +91,7 @@ fn options() -> Options {
             "--snapshot" => options.snapshot = args.next().map(PathBuf::from),
             "--confirm-with" => options.confirm_with = args.next(),
             "--selftest" => options.selftest = args.next().map(PathBuf::from),
+            "--open" => options.open = args.next(),
             // After `--selftest <dir>`, bare words are journey ids.
             id if options.selftest.is_some() && !id.starts_with('-') => options.journeys.push(id.to_string()),
             other => eprintln!("ignoring unknown argument {other}"),
@@ -144,6 +151,7 @@ impl Model for SegmentModel {
             source_plain: segment.source.as_str().into(),
             target: segment.target.as_str().into(),
             locked: segment.locked,
+            speaker: workspace.speaker_label(segment).into(),
         })
     }
 
@@ -180,6 +188,8 @@ struct App {
     review: review::Review,
     /// The targets of the matches on screen, in their order, for Ctrl+digit.
     matches: RefCell<Vec<String>>,
+    /// What the picker dialog is showing (cast.rs).
+    pick: RefCell<cast::Pick>,
 }
 
 impl App {
@@ -800,6 +810,12 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             "File",
             Box::new(App::reopen_project),
         ),
+        action("cast.speakers", "Speakers: tie each tag to a character", "Ctrl Shift S", "Cast", Box::new(App::open_speakers)),
+        action("cast.set-speaker", "Say who speaks this line", "Ctrl Shift W", "Cast", Box::new(App::open_set_speaker)),
+        action("cast.mark-phase", "Mark a voice change at this line", "Ctrl Shift M", "Cast", Box::new(App::open_mark_phase)),
+        action("cast.stale", "Lines the speaker's card revision made stale", "Ctrl Shift L", "Cast", Box::new(App::open_stale_lines)),
+        action("cast.check-voice", "Check this line's voice (advice only)", "Ctrl Shift V", "Cast", Box::new(App::check_voice)),
+        action("mt.draft", "Machine translation draft for this line", "Ctrl Shift T", "Cast", Box::new(App::open_mt_draft)),
         action(
             "characters.open",
             "Characters: a card for each character",
@@ -923,6 +939,19 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                 ],
             ),
             menu(
+                "cast",
+                "Cast",
+                &[
+                    "cast.speakers",
+                    "cast.set-speaker",
+                    "cast.mark-phase",
+                    "cast.stale",
+                    "cast.check-voice",
+                    "mt.draft",
+                    "action.project_voice_set",
+                ],
+            ),
+            menu(
                 "characters",
                 "Characters",
                 &[
@@ -1018,6 +1047,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selftest_flag: Cell::new(false),
         review: review::Review::default(),
         matches: RefCell::new(Vec::new()),
+        pick: RefCell::new(cast::Pick::None),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -1115,6 +1145,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.export_card(format.as_str());
         }
     });
+    // The picker (cast.rs).
+    let weak = Rc::downgrade(&app);
+    window.on_picker_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.picker_chosen(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_picker_removed(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.picker_removed(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_picker_closed(move || {
+        if let Some(app) = weak.upgrade() {
+            app.picker_closed();
+        }
+    });
     let weak = Rc::downgrade(&app);
     window.on_characters_close(move || {
         if let Some(app) = weak.upgrade() {
@@ -1195,6 +1244,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     window.show()?;
     window.invoke_focus_grid();
+    if let Some(view) = options.open.clone() {
+        // Half a second in, so the window has laid out.
+        let weak = Rc::downgrade(&app);
+        slint::Timer::single_shot(Duration::from_millis(500), move || {
+            let Some(app) = weak.upgrade() else { return };
+            match view.as_str() {
+                "characters" => app.open_characters(),
+                form => match form.strip_prefix("form:").and_then(housecat_core::services::actions::find) {
+                    Some(action) => app.open_action_form(action.spec.id),
+                    None => eprintln!("--open: no view or action {form}"),
+                },
+            }
+        });
+    }
     if let Some(text) = options.confirm_with.clone() {
         // Half a second in, so the window has laid out and the grid has rows.
         let weak = Rc::downgrade(&app);
