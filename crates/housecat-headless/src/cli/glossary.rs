@@ -239,9 +239,9 @@ mod tests {
     //! produce.
     //!
     //! The shared script — link A appended, link B at priority 0, move A to
-    //! priority 5, unlink B — is run identically in
-    //! `src-tauri/src/commands/glossary.rs` and in `mcp/server.rs`, and all
-    //! three assert the same final rows and the same mirror.
+    //! priority 5, unlink B — is run identically here
+    //! and in `mcp/server.rs`, and both assert the same final rows and the
+    //! same mirror.
 
     use super::*;
     use crate::cli::Runtime;

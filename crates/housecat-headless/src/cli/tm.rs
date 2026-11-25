@@ -311,9 +311,9 @@ mod tests {
     //! produce the same rows the desktop command and the MCP tool produce.
     //!
     //! The shared script — link A appended, link B read-only at priority 0,
-    //! move A to priority 5, unlink B — is run identically in
-    //! `src-tauri/src/commands/tm.rs` and in `mcp/server.rs`, and all three
-    //! assert the same final rows and the same mirror.
+    //! move A to priority 5, unlink B — is run identically here
+    //! and in `mcp/server.rs`, and both assert the same final rows and the
+    //! same mirror.
 
     use super::*;
     use crate::cli::Runtime;

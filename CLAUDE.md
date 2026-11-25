@@ -143,9 +143,10 @@ presence backfill). Do not add a version number for DDL. Do not add an arm
 for anything that is not a one-shot data change. (Decision: Jetha,
 2026-09-08; implemented in L00-01.)
 
-`master` is at schema 10 (target presence) since `integration/attack-plan`
-was merged into it on 2026-11-24. A database opened by a current build cannot
-be reopened by a build from before that merge.
+`master` is at schema 11 (one character model: a card is the sheet of a
+character phase; `speaker_card_links` retired) since 2026-11-25. The step is
+one-way: it leaves `<db>.pre-v11` beside the database and a readable report in
+`<db>.v11-report.txt`, and a build from before it cannot reopen the database.
 
 The headless binary defaults to the **same database the desktop app uses**.
 Pass `--db` when experimenting so you don't touch real user data.
@@ -165,14 +166,6 @@ abandoned worktree.
 zero bytes mid-commit. Workers use a private `CARGO_TARGET_DIR`
 (`B:\housecat\target-<slice>`). `debug/incremental` under any target is
 always safe to delete; nothing else is, without checking what holds it.
-
-**Worktree junctions:** a fresh worker worktree has no `node_modules`, and the
-cheap fix is a directory junction into another worktree's. Removing that
-worktree then **follows the junction and empties the target** — this has
-already wiped the integration worktree's `node_modules` once, turning the next
-`tsc`/`vitest` run into a wall of phantom "cannot find module" errors that look
-like a code fault and are not. Delete the junction before removing the
-worktree.
 
 ## Key Documentation
 

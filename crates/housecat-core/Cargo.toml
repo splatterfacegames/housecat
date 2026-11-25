@@ -5,9 +5,7 @@ edition = "2021"
 rust-version = "1.88.0"
 license = "AGPL-3.0-or-later"
 
-# Mirrors src-tauri's dependency versions exactly, minus tauri itself. The
-# desktop shell keeps the tauri plugins; everything a front end shares lives
-# here.
+# Everything the front ends (desktop app, CLI, MCP server) share lives here.
 [dependencies]
 libc = "0.2"
 
