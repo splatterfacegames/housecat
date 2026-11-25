@@ -28,8 +28,9 @@
         @{ Name = 'Esc closes the menu'; Press = 'esc'; Expect = 'Segment', 'button' }
         # The cast's list dialog (cast.rs). The scratch scene has no speaker
         # tags, so the speakers list says so.
-        @{ Name = 'the speakers dialog is announced'; Press = 'ctrl+g', 'ctrl+shift+s'; Expect = 'Speakers in this project' }
-        @{ Name = 'an empty list says why'; Press = 'down'; Expect = 'No line in this project has a speaker tag' }
+        # The empty list says why as the dialog opens (its announcement); Down
+        # in an empty list moves nowhere, so says nothing new.
+        @{ Name = 'the speakers dialog is announced, and its empty list says why'; Press = 'ctrl+g', 'ctrl+shift+s'; Expect = 'Speakers in this project', 'No line in this project has a speaker tag' }
         @{ Name = 'Esc closes the speakers dialog'; Press = 'esc'; Absent = 'Speakers in this project' }
         @{ Name = 'who speaks a line is a list, read entry by entry'; Press = 'ctrl+g', 'ctrl+shift+w'; Expect = 'Nobody' }
         @{ Name = 'Esc closes it'; Press = 'esc'; Absent = 'Who speaks line' }
