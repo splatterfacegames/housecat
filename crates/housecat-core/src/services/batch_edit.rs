@@ -4083,7 +4083,7 @@ fn explicit_after_v2(
         }
         let mut after = before.clone();
         match &patch.target {
-            TargetChangeV2::Set(text) if !text.contains(' ') => {
+            TargetChangeV2::Set(text) if !text.contains('\0') => {
                 after.target = text.clone();
                 after.target_present = true;
             }
