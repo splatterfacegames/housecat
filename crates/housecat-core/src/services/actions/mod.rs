@@ -40,6 +40,7 @@ mod glossary;
 mod kit;
 mod links;
 mod mt;
+mod plural;
 mod project;
 mod prompt;
 mod qa;
@@ -68,6 +69,7 @@ const AREAS: &[&[Action]] = &[
     project::ACTIONS,
     file::ACTIONS,
     segment::ACTIONS,
+    plural::ACTIONS,
     batch::ACTIONS,
     tm::ACTIONS,
     glossary::ACTIONS,

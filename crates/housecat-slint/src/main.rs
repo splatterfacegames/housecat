@@ -8,6 +8,7 @@
 //! It decides nothing about translation data.
 
 mod characters;
+mod plurals;
 mod selftest;
 mod tm;
 mod workspace;
@@ -174,6 +175,8 @@ struct App {
     selftest_flag: Cell<bool>,
     /// The targets of the matches on screen, in their order, for Ctrl+digit.
     matches: RefCell<Vec<String>>,
+    /// The open segment's plural forms (H-10).
+    plurals: RefCell<plurals::Plurals>,
 }
 
 impl App {
@@ -301,7 +304,49 @@ impl App {
         self.window.set_target_text(target.into());
         self.announce_row(row);
         self.refresh_matches(row);
+        self.refresh_plurals(row);
         self.refresh_status();
+    }
+
+    /// Read the plural forms of `row`'s segment into the pane (H-10). An
+    /// ordinary segment has none and the pane is not shown.
+    fn refresh_plurals(&self, row: usize) {
+        let workspace = self.workspace.borrow();
+        let id = workspace.segments.get(row).map(|segment| segment.id);
+        let loaded = plurals::Plurals::load(&workspace, id);
+        drop(workspace);
+        let forms: Vec<PluralFormView> = (0..loaded.drafts.len())
+            .map(|index| PluralFormView {
+                label: loaded.label(index).into(),
+                source: loaded.source(index).into(),
+                text: loaded.drafts[index].as_str().into(),
+            })
+            .collect();
+        let notes: Vec<SharedString> = loaded.notes().into_iter().map(Into::into).collect();
+        self.window.set_plural_summary(loaded.summary().into());
+        self.window.set_plural_forms(ModelRc::new(VecModel::from(forms)));
+        self.window.set_plural_notes(ModelRc::new(VecModel::from(notes)));
+        *self.plurals.borrow_mut() = loaded;
+    }
+
+    /// Save plural form `index` of the open segment, then read the row and
+    /// its forms again: form 0 is also the segment's target in the grid.
+    pub fn save_plural_form(&self, index: usize) {
+        let row = self.window.get_current_row().max(0) as usize;
+        let result = self.plurals.borrow().save(&self.workspace.borrow(), index);
+        match result {
+            Ok(said) => {
+                let id = self.workspace.borrow().segments.get(row).map(|segment| segment.id);
+                if let Some(id) = id {
+                    let _ = self.workspace.borrow_mut().reload_row(row, id);
+                }
+                self.model.notify.row_changed(row);
+                self.refresh_plurals(row);
+                self.window.set_current_announcement(said.as_str().into());
+                drop(self.toasts.success(said));
+            }
+            Err(error) => drop(self.toasts.error(error)),
+        }
     }
 
     /// Show the translation memory's matches for `row` (journey H-11).
@@ -944,6 +989,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         characters: RefCell::new(characters::Characters::default()),
         selftest_flag: Cell::new(false),
         matches: RefCell::new(Vec::new()),
+        plurals: RefCell::new(plurals::Plurals::default()),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -952,6 +998,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.refresh_lists();
     app.show_row(0);
 
+    let weak = Rc::downgrade(&app);
+    window.on_plural_form_edited(move |index, text| {
+        if let Some(app) = weak.upgrade() {
+            if let Some(draft) = app.plurals.borrow_mut().drafts.get_mut(index.max(0) as usize) {
+                *draft = text.to_string();
+            }
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_plural_form_saved(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.save_plural_form(index.max(0) as usize);
+        }
+    });
     let weak = Rc::downgrade(&app);
     window.on_project_chosen(move |index| {
         if let Some(app) = weak.upgrade() {

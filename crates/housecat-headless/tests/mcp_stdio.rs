@@ -90,6 +90,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segmentation_preview",
     "segment_variants",
     "segment_variant_edit",
+    "file_plural_check",
     "file_export_preserved",
     "project_backup",
     "project_restore",

@@ -81,6 +81,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-19", "Keep a card for each character"),
     ("H-11", "Show me what I translated before"),
     ("H-12", "Teach the TM when I confirm"),
+    ("H-10", "Translate every plural form"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -158,7 +159,80 @@ const STEPS: &[Step] = &[
     step("H-12", "Ctrl+Enter confirms and teaches the project memory exactly one unit", confirm_teaches_one_unit),
     step("H-12", "a confirmed line comes back for its repeat, from the project memory", repeat_is_offered_from_the_project_memory),
     step("H-12", "the repeat is its own unit, and confirming a line again adds nothing", confirming_a_known_line_teaches_nothing_new),
+    step("H-10", "a plural string opens as its forms, named as English names them", plural_entry_opens_as_forms),
+    step("H-10", "each form is saved on its own; a general form without the number is flagged", plural_forms_are_saved_and_checked),
+    step("H-10", "with the number back the entry is ready, and the preview picks the right form per count", plural_preview_with_counts),
+    step("H-10", "the check is in the palette and export writes every form back", plural_check_and_export),
 ];
+
+const PLURAL_PO: &str = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"%d 個の提灯を見つけた\"\nmsgid_plural \"%d 個の提灯を見つけた\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n";
+
+fn plural_notes(app: &App) -> Vec<String> {
+    app.window.get_plural_notes().iter().map(|note| note.to_string()).collect()
+}
+
+fn plural_entry_opens_as_forms(app: &App, _dir: &Path) -> Result<String, String> {
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let file = project.path.join("lanterns.po");
+    std::fs::write(&file, PLURAL_PO).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    open_named_file(app, "lanterns.po")?;
+    app.window.invoke_row_selected(0);
+    let forms: Vec<String> = app.window.get_plural_forms().iter().map(|form| form.label.to_string()).collect();
+    check(forms == ["Form 0, one", "Form 1, other"], format!("the forms shown are {forms:?}"))?;
+    let summary = app.window.get_plural_summary().to_string();
+    check(summary.starts_with("English uses 2 forms"), format!("the pane says {summary:?}"))?;
+    check(plural_notes(app).iter().any(|note| note.contains("empty")), "an empty form is not flagged")?;
+    Ok(format!("{summary}; {forms:?}"))
+}
+
+fn save_form(app: &App, index: i32, text: &str) {
+    app.window.invoke_plural_form_edited(index, text.into());
+    app.window.invoke_plural_form_saved(index);
+}
+
+fn plural_forms_are_saved_and_checked(app: &App, _dir: &Path) -> Result<String, String> {
+    save_form(app, 0, "You found one lantern.");
+    save_form(app, 1, "You found lanterns.");
+    let texts: Vec<String> = app.window.get_plural_forms().iter().map(|form| form.text.to_string()).collect();
+    check(texts == ["You found one lantern.", "You found lanterns."], format!("the forms hold {texts:?}"))?;
+    let notes = plural_notes(app);
+    check(notes.iter().any(|note| note.contains("no number placeholder")), format!("the check says {notes:?}"))?;
+    // Form 0 is the line's target in the grid too.
+    let target = app.workspace.borrow().segments.first().map(|segment| segment.target.clone()).unwrap_or_default();
+    check(target == "You found one lantern.", format!("the grid's target is {target:?}"))?;
+    Ok(notes.join(" | "))
+}
+
+fn plural_preview_with_counts(app: &App, _dir: &Path) -> Result<String, String> {
+    save_form(app, 1, "You found %d lanterns.");
+    let notes = plural_notes(app);
+    check(notes.first().is_some_and(|note| note.starts_with("Every form")), format!("the check says {notes:?}"))?;
+    for wanted in ["count 0: You found 0 lanterns.", "count 1: You found one lantern.", "count 5: You found 5 lanterns."] {
+        check(notes.iter().any(|note| note == wanted), format!("no {wanted:?} in {notes:?}"))?;
+    }
+    Ok(notes.join(" | "))
+}
+
+fn plural_check_and_export(app: &App, dir: &Path) -> Result<String, String> {
+    let listed = crate::workspace::Workspace::palette_actions().iter().any(|spec| spec.id == "file_plural_check");
+    check(listed, "the plural check is not in the palette")?;
+    let summary = app.workspace.borrow_mut().run_action("file_plural_check")?;
+    let file_id = app.workspace.borrow().current_file().map(|file| file.id).ok_or("no file open")?;
+    let out = dir.join("lanterns.en.po");
+    app.workspace
+        .borrow()
+        .action("file_export", serde_json::json!({ "file_id": file_id, "output_path": out }))?;
+    let written = std::fs::read_to_string(&out).map_err(|error| error.to_string())?;
+    for form in ["msgstr[0] \"You found one lantern.\"", "msgstr[1] \"You found %d lanterns.\""] {
+        check(written.contains(form), format!("the export has no {form}: {written}"))?;
+    }
+    Ok(format!("{summary}; exported both forms"))
+}
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(what.into()) }

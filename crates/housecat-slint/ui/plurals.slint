@@ -1,0 +1,58 @@
+// The plural forms pane (journey H-10). Shown under the target editor when
+// the open segment is a plural entry: one field per form, each saved on its
+// own, then what the locale check says and a preview with real counts.
+import { Theme, Label, TextField, Button, ButtonVariant, ControlSize } from "@jethaforge";
+import { PaneTitle } from "parts.slint";
+
+export struct PluralFormView {
+    /// "Form 0, other"
+    label: string,
+    /// The source it translates.
+    source: string,
+    text: string,
+}
+
+export component PluralPane inherits VerticalLayout {
+    in property <string> summary;
+    in property <[PluralFormView]> forms;
+    in property <[string]> notes;
+    in property <bool> read-only;
+    callback form-edited(index: int, text: string);
+    callback form-saved(index: int);
+
+    PaneTitle { text: "Plural forms"; hint: root.summary + " · Enter saves a form"; }
+    for form[index] in root.forms: HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 4px;
+        spacing: 8px;
+        Label { width: 120px; text: form.label; font-size: 11px; vertical-alignment: center; }
+        Label { width: 200px; text: form.source; font-size: 11px; color: Theme.color.text-muted; overflow: elide; vertical-alignment: center; }
+        field := TextField {
+            horizontal-stretch: 1;
+            label: "Plural " + form.label;
+            text: form.text;
+            read-only: root.read-only;
+            size: ControlSize.sm;
+            edited(text) => { root.form-edited(index, text); }
+            accepted(text) => { root.form-saved(index); }
+        }
+        Button {
+            text: "Save form " + index;
+            variant: ButtonVariant.outline;
+            size: ControlSize.sm;
+            enabled: !root.read-only;
+            clicked => { root.form-saved(index); }
+        }
+    }
+    for note in root.notes: HorizontalLayout {
+        padding-left: 10px;
+        Label {
+            text: note;
+            font-size: 11px;
+            color: Theme.color.text-muted;
+            accessible-role: text;
+            accessible-label: note;
+        }
+    }
+}
