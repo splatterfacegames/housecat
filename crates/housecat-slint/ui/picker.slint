@@ -33,7 +33,7 @@ export component Picker inherits Modal {
     /// The keys, in words.
     in property <string> hint;
     /// For the self-test: the list has the keyboard.
-    out property <bool> list-focused: keys.has-focus;
+    in-out property <bool> list-focused;
     callback query-edited(text: string);
     callback chosen(index: int);
     /// Up or Down moved the selection.
@@ -54,8 +54,6 @@ export component Picker inherits Modal {
         root.closed();
     }
 
-    public function focus-list() { keys.focus(); }
-
     private property <bool> list-grabbed;
     Timer {
         interval: 30ms;
@@ -65,9 +63,15 @@ export component Picker inherits Modal {
             keys.focus();
         }
     }
-    changed open => { root.list-grabbed = false; }
+    changed open => {
+        root.list-grabbed = false;
+        root.list-focused = false;
+    }
 
     keys := FocusScope {
+        // Content of a popup cannot be read from outside it, so the list says
+        // when it has the keyboard.
+        changed has-focus => { root.list-focused = self.has-focus; }
         accessible-role: list;
         accessible-label: root.title;
         key-pressed(event) => {
