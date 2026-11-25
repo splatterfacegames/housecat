@@ -1812,7 +1812,7 @@ fn refuse_qa_overrides(conn: &Connection, project_id: Uuid) -> ArchiveResult<()>
 /// Contract "Inclusion": an unknown live user table with unclassified
 /// ownership blocks a complete project claim.
 fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
-    const WORKSPACE_TABLES: [&str; 13] = [
+    const WORKSPACE_TABLES: [&str; 14] = [
         "mt_configs",
         // Checkpoints (H-26) are restore points inside this workspace: a
         // project archive restores the project as it is, and the workspace

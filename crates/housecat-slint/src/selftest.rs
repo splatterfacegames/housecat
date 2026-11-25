@@ -94,6 +94,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-24", "Don't reuse a line said in a different voice"),
     ("H-06", "Import my old TMX; keep my career TM separate"),
     ("H-17", "Get an MT draft that knows who's speaking"),
+    ("H-02", "Start a project for this game"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -273,6 +274,11 @@ const STEPS: &[Step] = &[
     step("H-17", "Ctrl+Shift+T on a line offers a draft with or without the speaker's card", open_mt_draft),
     step("H-17", "with the card, the card goes to the provider; a reply that echoes the line is flagged and never inserted", a_flagged_draft_is_never_inserted),
     step("H-17", "another try gives a clean draft, named for its provider and card, put in the editor unconfirmed", a_clean_draft_goes_in_as_a_draft),
+    step("H-02", "Ctrl+K opens the command palette", open_palette),
+    step("H-02", "typing finds the start-a-project command", find_project_start),
+    step("H-02", "Enter opens the form, asking for name, languages, folder and a master memory", open_project_start_form),
+    step("H-02", "the project is started by keys: stored, the master linked read-only, its own memory, a first checkpoint", start_project_by_form),
+    step("H-02", "Escape and Ctrl+O read the projects again, as a restart would, and the new one is listed", started_project_is_listed),
 ];
 
 
@@ -3816,4 +3822,66 @@ fn a_clean_draft_goes_in_as_a_draft(app: &App, _dir: &Path) -> Result<String, St
     let plain_sent = MT_SENT.lock().map_err(|error| error.to_string())?.len();
     check(plain_sent == 2, format!("{plain_sent} requests were sent"))?;
     Ok(format!("Try again, Enter: {:?} ({detail}) is in the editor, not confirmed", draft[0]))
+}
+// ---------------------------------------------------------------------------
+// H-02: start a project for this game
+// ---------------------------------------------------------------------------
+
+const STARTED_PROJECT: &str = "Lantern Street";
+
+fn find_project_start(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Start a project for this game");
+    Ok("typed the command's name".into())
+}
+
+fn open_project_start_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Start a project for this game", &["name", "source_lang", "target_lang", "path", "master_tm_id"])
+}
+
+fn start_project_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    use housecat_core::models::TmType;
+    form_ready(app)?;
+    let folder = dir.join("lantern-street");
+    // The career memory H-06 created, by its id: a name alone never
+    // identifies a memory.
+    let master = memory_named(app, CAREER)?;
+    type_text(app, STARTED_PROJECT);
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Tab);
+    type_text(app, &folder.to_string_lossy());
+    press(app, Key::Tab);
+    type_text(app, &master.id.to_string());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let db = database(app);
+    let project = ProjectRepository::new(&db)
+        .list_projects()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|project| project.name == STARTED_PROJECT && project.path == folder)
+        .ok_or("the project is not in the database")?;
+    let links = housecat_core::services::project_resources::list_tm_links(&db, &project.id).map_err(|error| error.to_string())?;
+    let master_link = links.iter().find(|link| link.tm_id == master.id).ok_or("the master memory is not linked")?;
+    check(master_link.read_only, "the master memory is linked writable")?;
+    check(
+        links.iter().any(|link| link.tm_type == TmType::Project && !link.read_only),
+        "the project has no memory of its own",
+    )?;
+    let checkpoints = housecat_core::services::checkpoints::list(&db, project.id).map_err(|error| error.to_string())?;
+    check(checkpoints.iter().any(|c| c.note == "Project created"), "no first checkpoint")?;
+    check(folder.is_dir(), "the project folder was not made")?;
+    Ok(format!("name, ja, en, folder, master id, Enter: project {}, master read-only, own memory, checkpoint", project.id))
+}
+
+fn started_project_is_listed(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Escape);
+    // Ctrl+O reads the list from the database again, as a restart would.
+    chord(app, Key::Control, "o");
+    let listed: Vec<String> = app.window.get_projects().iter().map(|entry| entry.title.to_string()).collect();
+    check(listed.iter().any(|title| title == STARTED_PROJECT), format!("the projects listed are {listed:?}"))?;
+    Ok(format!("{} projects listed after a reload, the new one among them", listed.len()))
 }
