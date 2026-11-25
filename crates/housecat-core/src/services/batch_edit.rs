@@ -6260,7 +6260,9 @@ mod tests {
         wrong_source_project.project_id = Uuid::new_v4();
         cases.push((wrong_source_project, "source_scope_mismatch"));
         let mut wrong_file = propagation_request(&fixture, OperationId(Uuid::new_v4()));
-        let BatchEditIntent::Propagation { scope_file_id, .. } = &mut wrong_file.intent;
+        let BatchEditIntent::Propagation { scope_file_id, .. } = &mut wrong_file.intent else {
+            unreachable!("the fixture is a propagation")
+        };
         *scope_file_id = Some(Uuid::new_v4());
         cases.push((wrong_file, "source_scope_mismatch"));
         let mut empty_patch = propagation_request(&fixture, OperationId(Uuid::new_v4()));
