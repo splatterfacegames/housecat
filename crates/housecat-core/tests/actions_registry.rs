@@ -337,7 +337,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
     let nothing: Vec<&str> = actions::palette(&[]).iter().map(|spec| spec.id).collect();
     assert_eq!(
         nothing,
-        ["project_list", "tm_list", "glossary_list", "qa_check", "prompt_list", "character_list"]
+        ["project_list", "tm_list", "glossary_list", "qa_check", "qa_findings", "prompt_list", "character_list"]
     );
 
     let with_project: Vec<&str> =
@@ -347,8 +347,8 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
         [
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "segment_list", "tm_list", "pretranslate", "glossary_list",
-            "project_tm_links", "project_glossary_links", "qa_check", "prompt_list",
-            "character_list",
+            "project_tm_links", "project_glossary_links", "qa_check", "qa_findings",
+            "prompt_list", "character_list",
         ]
     );
 
@@ -362,7 +362,8 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "file_reimport", "file_set_aside", "file_restore_removed",
             "segment_list", "tm_list", "pretranslate", "glossary_list", "project_tm_links",
-            "project_glossary_links", "qa_check", "prompt_list", "character_list",
+            "project_glossary_links", "qa_check", "qa_findings", "prompt_list",
+            "character_list",
         ]
     );
     // An edit that carries an operation id and an expected revision is a
@@ -630,6 +631,7 @@ const MOVED: &[(&str, bool)] = &[
 const FOR_PROGRAMS: &[&str] = &[
     "segment_update", "segment_edit_v2", "segment_confirm", "segment_variant_edit",
     "segment_batch_v2", "segment_grid_v2", "segment_undo_v2", "segment_resume_v2",
+    "qa_finding_ignore", "qa_finding_restore",
 ];
 
 /// A project with `scene.xlf` imported: its three segment ids, in order.
@@ -2027,4 +2029,57 @@ fn a_workspace_snapshot_and_its_restore_have_dry_runs() {
     .unwrap_err();
     assert!(not_a_snapshot.next.contains("workspace_snapshot"), "{not_a_snapshot}");
     assert!(!w.dir.path().join("other").exists());
+}
+
+/// H-16: ignoring a QA finding through the registry. A dry run writes
+/// nothing, a repeat changes nothing, a key that is not a finding and an
+/// empty reason are refused with what to do, and the override is reported by
+/// `qa_findings` until it is restored.
+#[test]
+fn a_qa_finding_ignore_has_a_dry_run_and_is_safe_to_repeat() {
+    let scene = scene();
+    let w = &scene.w;
+    let segment = &scene.segments[0];
+    translate(w, segment, "テスト  テスト");
+    let listed = run(w, "qa_findings", json!({ "segment_id": segment })).unwrap();
+    let finding = listed["findings"].as_array().unwrap().first().cloned().expect("a finding");
+    let key = finding["key"].as_str().unwrap().to_string();
+    assert!(finding["ignored"].is_null(), "{finding}");
+    let by_file = run(w, "qa_findings", json!({ "file_id": scene.file_id })).unwrap();
+    assert!(by_file["findings"].as_array().unwrap().iter().any(|f| f["key"] == json!(key)));
+
+    let before = dump(&w.db);
+    let args = json!({ "segment_id": segment, "finding_key": key, "reason": "Deliberate", "dry_run": true });
+    let preview = run(w, "qa_finding_ignore", args).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["changed"], false);
+    assert_eq!(dump(&w.db), before);
+    let count = |w: &World| -> i64 {
+        w.db.get().unwrap().query_row("SELECT COUNT(*) FROM qa_overrides", [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(count(w), 0, "a dry run wrote an override");
+
+    let args = json!({ "segment_id": segment, "finding_key": key, "reason": "Deliberate" });
+    assert_eq!(run(w, "qa_finding_ignore", args.clone()).unwrap()["changed"], true);
+    assert_eq!(run(w, "qa_finding_ignore", args).unwrap()["changed"], false);
+    assert_eq!(count(w), 1);
+    let listed = run(w, "qa_findings", json!({ "segment_id": segment })).unwrap();
+    let again = listed["findings"].as_array().unwrap().iter().find(|f| f["key"] == json!(key)).unwrap().clone();
+    assert_eq!(again["ignored"]["reason"], "Deliberate");
+    assert_eq!(again["ignored"]["actor_id"], "test:local");
+    assert_eq!(again["blocking"], false);
+
+    let refused = run(w, "qa_finding_ignore", json!({ "segment_id": segment, "finding_key": "qa1:none", "reason": "x" }))
+        .unwrap_err();
+    assert!(refused.next.contains("qa_findings"), "{refused}");
+    let empty = run(w, "qa_finding_ignore", json!({ "segment_id": segment, "finding_key": key, "reason": "" }))
+        .unwrap_err();
+    assert!(!empty.next.is_empty(), "{empty}");
+    let neither = run(w, "qa_findings", json!({})).unwrap_err();
+    assert!(neither.next.contains("file_id"), "{neither}");
+
+    let restore = json!({ "segment_id": segment, "finding_key": key });
+    assert_eq!(run(w, "qa_finding_restore", restore.clone()).unwrap()["changed"], true);
+    assert_eq!(run(w, "qa_finding_restore", restore).unwrap()["changed"], false);
+    assert_eq!(count(w), 0);
 }

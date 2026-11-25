@@ -1201,6 +1201,9 @@ mod tests {
         "glossary_import_tbx",
         "glossary_export_tbx",
         "qa_check",
+        "qa_findings",
+        "qa_finding_ignore",
+        "qa_finding_restore",
         // L09-02: the segmentation engine, reachable at last.
         "segmentation_preview",
         "character_list",
@@ -1295,13 +1298,15 @@ mod tests {
     /// left 34 written by hand; nor the eighteen of the second move, which
     /// left 16: `project_open`, `mt_translate`, the eleven `voice_*` tools,
     /// `file_export_preserved`, `project_backup` and `project_restore`); the
-    /// eight card actions of journey H-19: 86.
+    /// eight card actions of journey H-19: 86; the three QA review actions of
+    /// journey H-16 (`qa_findings`, `qa_finding_ignore`,
+    /// `qa_finding_restore`): 89.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 86);
-        assert_eq!(EXPECTED.len(), 86);
+        assert_eq!(tools().len(), 89);
+        assert_eq!(EXPECTED.len(), 89);
         assert_eq!(hand_written_tools().len(), 16);
-        assert_eq!(housecat_core::services::actions::all().len(), 70);
+        assert_eq!(housecat_core::services::actions::all().len(), 73);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

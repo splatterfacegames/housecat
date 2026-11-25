@@ -118,6 +118,9 @@ Actions in the registry follow these rules, and tests hold them to it
 | `project_glossary_unlink` | H-15 | yes | `project_id`, `glossary_id` | `links`; not linked gives `changed: false` |
 | `project_glossary_reprioritise` | H-15 | yes | `project_id`, `glossary_id`, `priority` | `links` |
 | `qa_check` | H-40 | no | `segment_id` or `project_id` | the issues found |
+| `qa_findings` | H-16 | no | `segment_id` (with an optional `target` to check instead of the stored one) or `file_id` | `count`, `blocking`, `findings`, each with its `key`, rule, severity, message, spans, `blocking` and `ignored` (reason, actor, time, or null) |
+| `qa_finding_ignore` | H-16 | yes | `segment_id`, `finding_key`, `reason` | `ignored`; the same finding and reason again gives `changed: false`; a key that is not a current finding of the segment is refused |
+| `qa_finding_restore` | H-16 | yes | `segment_id`, `finding_key` | `restored`; a finding that was not ignored gives `changed: false` |
 | `segment_batch_v2` | H-40 | yes | `operation_id`, `project_id`, `intent`, `changes` | `operation_id`, `outcome` |
 | `segment_grid_v2` | H-40 | yes | `operation_id`, `project_id`, `scope_file_id`, `groups` | `operation_id`, `outcome` |
 | `segment_undo_v2` | H-40 | yes | `operation_id`, `project_id`, `original_operation_id` | `operation_id`, `outcome` |

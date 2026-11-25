@@ -361,12 +361,14 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
                 "draft_source_contexts".to_string(),
                 "operation_project_provenance".to_string(),
                 "preserved_documents".to_string(),
+                "qa_overrides".to_string(),
                 "workspace_admission".to_string(),
             ]
         );
         assert!(
             report.created_indexes.iter().all(|index| {
                 index.starts_with("idx_byron_")
+                    || index.starts_with("idx_qa_overrides_")
                     || index.starts_with("idx_asset_owner_events_")
                     || index.starts_with("idx_asset_versions_")
                     || index.starts_with("idx_draft_source_contexts_")

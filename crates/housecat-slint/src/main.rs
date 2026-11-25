@@ -8,6 +8,7 @@
 //! It decides nothing about translation data.
 
 mod characters;
+mod review;
 mod selftest;
 mod workspace;
 
@@ -171,6 +172,8 @@ struct App {
     /// Used only by the self-test: whether a step that waits has already
     /// pressed its key, so a retry does not press it again.
     selftest_flag: Cell<bool>,
+    /// The review column: glossary terms and the QA list (H-15, H-16).
+    review: review::Review,
 }
 
 impl App {
@@ -243,6 +246,7 @@ impl App {
             .set_current_file(workspace.file.map_or(-1, |index| index as i32));
         drop(workspace);
         self.refresh_status();
+        self.refresh_findings();
     }
 
     fn refresh_status(&self) {
@@ -295,6 +299,7 @@ impl App {
         self.window.set_target_read_only(locked);
         // The marks first: they must be current for the text they protect.
         self.refresh_tags(&source, &target);
+        self.refresh_terms(&source, &target);
         self.window.set_target_text(target.into());
         self.announce_row(row);
         self.refresh_status();
@@ -303,7 +308,9 @@ impl App {
     /// Mark the target's tags and placeholders and count them against the
     /// source's. Called whenever either text changes.
     fn refresh_tags(&self, source: &str, target: &str) {
-        let marks = tag_marks(target, true);
+        let mut marks = tag_marks(target, true);
+        let spelling = self.spell_marks(target, &marks);
+        marks.extend(spelling);
         self.window.set_target_decorations(tools_frontend_slint::editor_marks!(&marks));
         let wanted = protected_spans(source).len();
         let missing = missing_protected(source, target).len();
@@ -402,6 +409,7 @@ impl App {
     fn typed(self: &Rc<Self>, text: String) {
         let row = self.window.get_current_row().max(0) as usize;
         self.refresh_tags(&self.current_source(), &text);
+        self.refresh_terms(&self.current_source(), &text);
         *self.pending.borrow_mut() = Some((row, text));
         let weak = Rc::downgrade(self);
         self.autosave
@@ -563,6 +571,7 @@ impl App {
             .unwrap_or_else(|| self.window.get_target_text().to_string());
         let result = self.workspace.borrow_mut().confirm(row, &text);
         self.model.notify.row_changed(row);
+        self.recheck_row(row);
         match result {
             Ok(_) => {
                 let next = self.workspace.borrow().next_untranslated(row);
@@ -572,6 +581,14 @@ impl App {
                     None if row + 1 < count => self.window.invoke_select_row(row as i32 + 1),
                     None => self.show_row(row),
                 }
+            }
+            Err(problem @ workspace::EditProblem::Blocked(_)) => {
+                // Nothing was confirmed. The text is kept, saved as a draft,
+                // and checked, so the QA list shows what blocks it.
+                self.toasts.error(problem.to_string());
+                *self.pending.borrow_mut() = Some((row, text));
+                self.flush();
+                self.recheck_row(row);
             }
             Err(problem) => {
                 self.toasts.error(problem.to_string());
@@ -678,6 +695,28 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     .invoke_select_row(app.window.get_current_row() - 1)
             }),
         ),
+        // The review column (H-15, H-16).
+        action(
+            "segment.insert-term",
+            "Insert the next glossary term the target lacks",
+            "F8",
+            "Segment",
+            Box::new(App::insert_next_term),
+        ),
+        action(
+            "qa.check-file",
+            "Check this file for QA findings",
+            "F7",
+            "Segment",
+            Box::new(App::check_file),
+        ),
+        action(
+            "file.reopen-project",
+            "Close and reopen the project",
+            "Ctrl Shift O",
+            "File",
+            Box::new(App::reopen_project),
+        ),
         action(
             "characters.open",
             "Characters: a card for each character",
@@ -753,7 +792,7 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
     Rc::new(Commands::new(
         actions,
         vec![
-            menu("file", "File", &["file.reload-projects", "file.save"]),
+            menu("file", "File", &["file.reload-projects", "file.reopen-project", "file.save"]),
             menu("view", "View", &["view.theme"]),
             menu("go", "Go", &["go.grid", "go.target"]),
             menu(
@@ -762,6 +801,8 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                 &[
                     "segment.confirm",
                     "segment.insert-tag",
+                    "segment.insert-term",
+                    "qa.check-file",
                     "segment.copy-source",
                     "segment.next",
                     "segment.previous",
@@ -848,6 +889,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         form: RefCell::new(None),
         characters: RefCell::new(characters::Characters::default()),
         selftest_flag: Cell::new(false),
+        review: review::Review::default(),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -893,6 +935,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The form was opened from a view that may now be hidden.
             if app.window.get_characters_open() {
                 app.window.invoke_focus_cards();
+            } else {
+                // Otherwise the keyboard goes back to the grid, so the
+                // window's shortcuts (Ctrl+K among them) keep working.
+                app.window.invoke_focus_grid();
             }
         }
     });
@@ -944,6 +990,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.close_characters();
         }
     });
+    // The review column (H-15, H-16).
+    let weak = Rc::downgrade(&app);
+    window.on_qa_finding_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.finding_chosen(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_qa_finding_toggled(move |index| {
+        if let Some(app) = weak.upgrade() {
+            app.finding_toggled(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_qa_reason_accepted(move |text| {
+        if let Some(app) = weak.upgrade() {
+            app.reason_accepted(text.as_str());
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_qa_reason_cancelled(move || {
+        if let Some(app) = weak.upgrade() {
+            app.reason_cancelled();
+        }
+    });
+    app.refresh_findings();
+
     let weak = Rc::downgrade(&app);
     window.on_row_selected(move |index| {
         if let Some(app) = weak.upgrade() {

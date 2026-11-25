@@ -79,6 +79,8 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-03", "Bring the game's text files in"),
     ("H-05", "Update the source without losing my work"),
     ("H-19", "Keep a card for each character"),
+    ("H-15", "Use the client's glossary"),
+    ("H-16", "Catch my mistakes before delivery"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -149,6 +151,34 @@ const STEPS: &[Step] = &[
     step("H-19", "exported before any edit, the PNG card is the imported file byte for byte", export_untouched_png),
     step("H-19", "an edited PNG card keeps every image chunk and carries the edit", export_edited_png),
     step("H-19", "Escape is refused while a card has unsaved edits, then returns to the translation", escape_returns_to_translation),
+    // H-15 and H-16 (the review column). Appended so the journeys before
+    // them see the project they always saw.
+    step("H-15", "a file with the client's term and the client's TBX file are seeded", seed_harbour),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the glossary create command", find_glossary_create),
+    step("H-15", "Enter opens the create form, asking for a name and two languages", open_glossary_create_form),
+    step("H-15", "the form takes a name and two languages by keys, and the glossary is stored", create_glossary_by_form),
+    step("H-15", "Escape closes the form", close_export_form),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the TBX import command", find_tbx_import),
+    step("H-15", "Enter opens the import form, asking for the glossary and the file", open_tbx_import_form),
+    step("H-15", "the TBX file comes in by its typed path, forbidden form and all", import_tbx_by_form),
+    step("H-15", "Escape closes the form", close_export_form),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the glossary link command", find_glossary_link),
+    step("H-15", "Enter opens the link form, asking for the glossary", open_glossary_link_form),
+    step("H-15", "the glossary is linked to the project by its typed id", link_glossary_by_form),
+    step("H-15", "the term is marked in the source and listed with its target, as core recognises it", term_is_marked),
+    step("H-15", "a target without the term is flagged by QA", missing_term_is_found),
+    step("H-15", "F8 inserts the term at the caret as one undo step", insert_term_by_key),
+    step("H-15", "with the term inserted, the confirmed line has no glossary finding", inserted_term_clears_the_finding),
+    step("H-16", "a confirm with a forbidden term is refused and the finding is listed as blocking", blocking_finding_stops_the_confirm),
+    step("H-16", "the line fixed by keys confirms", fixed_line_confirms),
+    step("H-16", "a warning does not block, and QA runs on the confirm", warning_does_not_block),
+    step("H-16", "F7 checks the file; arrows and Enter move to a finding's line", move_to_a_finding),
+    step("H-16", "I and a typed reason ignore a finding, stored with its reason", ignore_a_finding),
+    step("H-16", "after Ctrl+Shift+O reopens the project, the finding is still ignored", ignored_after_reopen),
+    step("H-16", "the target editor marks a misspelling when the system has a spell checker", misspelling_is_marked),
 ];
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
@@ -1642,6 +1672,402 @@ fn escape_returns_to_translation(app: &App, _dir: &Path) -> Result<String, Strin
         return Err(format!("{WAIT}the segment grid does not have the keyboard"));
     }
     Ok("refused with one unsaved letter; after Backspace, Escape goes back to the grid".into())
+}
+
+// ---------------------------------------------------------------------------
+// H-15: use the client's glossary
+// H-16: catch my mistakes before delivery
+// ---------------------------------------------------------------------------
+
+/// Three lines about a harbour at night. 提灯 is the client's term.
+const HARBOUR: &str = "提灯を灯した。\n提灯は消えた。\n港は静かだった。\n";
+const HARBOUR_LINES: usize = 3;
+/// The client's termbase: 提灯 is "lantern", and "lamp" is forbidden for it.
+const CLIENT_TBX: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tbx type=\"TBX-Basic\">\n  <body>\n    <termEntry>\n      <langSet xml:lang=\"ja\"><tig><term>提灯</term></tig></langSet>\n      <langSet xml:lang=\"en\">\n        <tig><term>lantern</term><termNote type=\"administrativeStatus\">preferredTerm-admn-sts</termNote></tig>\n        <tig><term>lamp</term><termNote type=\"administrativeStatus\">forbiddenTerm-admn-sts</termNote></tig>\n      </langSet>\n    </termEntry>\n  </body>\n</tbx>\n";
+const IGNORE_REASON: &str = "House style: captions take no full stop";
+
+fn tbx_path(dir: &Path) -> PathBuf {
+    dir.join("glossary").join("client.tbx")
+}
+
+/// The one glossary the self-test made, from the database.
+fn client_glossary(app: &App) -> Result<housecat_core::models::Glossary, String> {
+    let glossaries = housecat_core::db::GlossaryRepository::new(&database(app))
+        .list_glossaries()
+        .map_err(|error| error.to_string())?;
+    glossaries.into_iter().find(|glossary| glossary.name == "Client").ok_or_else(|| "no glossary named Client in the database".to_string())
+}
+
+/// What core finds on the stored line at `row` of the open file.
+fn stored_findings(app: &App, row: usize) -> Result<Vec<housecat_core::services::qa_review::Finding>, String> {
+    let segment = stored(app)?.into_iter().nth(row).ok_or("no such row")?;
+    housecat_core::services::qa_review::segment_findings(&database(app), &segment.id, None).map_err(|error| error.to_string())
+}
+
+fn seed_harbour(app: &App, dir: &Path) -> Result<String, String> {
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let path = dir.join("project").join("harbour.txt");
+    std::fs::write(&path, HARBOUR).map_err(|error| error.to_string())?;
+    file_io::import_file(&database(app), project, &path, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(dir.join("glossary")).map_err(|error| error.to_string())?;
+    std::fs::write(tbx_path(dir), CLIENT_TBX).map_err(|error| error.to_string())?;
+    // Choosing the open project again reads its files, the new one included.
+    app.window.invoke_project_chosen(app.window.get_current_project());
+    open_named_file(app, "harbour.txt")?;
+    let rows = app.window.get_segments().row_count();
+    check(rows == HARBOUR_LINES, format!("{rows} rows in harbour.txt, expected {HARBOUR_LINES}"))?;
+    check(app.window.get_glossary_terms().row_count() == 0, "terms are listed before any glossary is linked")?;
+    app.window.invoke_focus_grid();
+    Ok("harbour.txt and the client's TBX file (seeded: the window cannot import a file by itself yet)".into())
+}
+
+fn find_glossary_create(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Create a glossary");
+    Ok("typed the command's name".into())
+}
+
+/// Wait for the form titled `title` and check what it asks for. The typing
+/// is the next step: the first field takes the keyboard a tick after the
+/// form is on screen.
+fn form_asks(app: &App, title: &str, wanted: &[&str]) -> Result<String, String> {
+    form_opens(app, title)?;
+    let fields: Vec<String> = app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    check(fields == wanted, format!("the form asks for {fields:?}"))?;
+    Ok(format!("Enter: the form asks for {}", wanted.join(", ")))
+}
+
+fn open_glossary_create_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Create a glossary", &["name", "source_lang", "target_lang"])
+}
+
+fn open_tbx_import_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Import a TBX file into a glossary", &["glossary_id", "file_path"])
+}
+
+fn open_glossary_link_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Link a glossary to a project", &["glossary_id", "priority"])
+}
+
+fn create_glossary_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Client");
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let glossary = client_glossary(app)?;
+    check(
+        glossary.source_lang.as_str() == "ja" && glossary.target_lang.as_str() == "en",
+        format!("the glossary is {} → {}", glossary.source_lang.as_str(), glossary.target_lang.as_str()),
+    )?;
+    Ok(format!("name, Tab, ja, Tab, en, Enter: glossary {} in the database", glossary.id))
+}
+
+fn find_tbx_import(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a TBX file into a glossary");
+    Ok("typed the command's name".into())
+}
+
+fn import_tbx_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    let glossary = client_glossary(app)?;
+    // The id is the one the create form showed; a name alone never
+    // identifies a glossary.
+    type_text(app, &glossary.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &tbx_path(dir).to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let entries = housecat_core::db::GlossaryRepository::new(&database(app))
+        .list_entries(&glossary.id)
+        .map_err(|error| error.to_string())?;
+    check(
+        entries.len() == 1
+            && entries[0].source_term == "提灯"
+            && entries[0].target_term == "lantern"
+            && entries[0].forbidden_terms == ["lamp"],
+        format!("the glossary holds {:?}", entries.iter().map(|e| (&e.source_term, &e.target_term, &e.forbidden_terms)).collect::<Vec<_>>()),
+    )?;
+    Ok("1 entry: 提灯 → lantern, lamp forbidden".into())
+}
+
+fn find_glossary_link(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Link a glossary to a project");
+    Ok("typed the command's name".into())
+}
+
+fn link_glossary_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    let glossary = client_glossary(app)?;
+    type_text(app, &glossary.id.to_string());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let db = database(app);
+    let conn = db.get().map_err(|error| error.to_string())?;
+    let linked = housecat_core::services::project_resources::project_glossary_ids(&conn, &project)
+        .map_err(|error| error.to_string())?;
+    drop(conn);
+    check(linked == [glossary.id], format!("the project's glossaries are {linked:?}"))?;
+    Ok("the glossary is linked to the project".into())
+}
+
+fn term_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    check(app.window.get_current_row() == 0, "Home did not go to the first line")?;
+    let source = app.window.get_source_text().to_string();
+    check(source == "提灯を灯した。", format!("the source pane shows {source:?}"))?;
+    let marks = app.review.source_marks.borrow().clone();
+    let marked: Vec<&str> = marks.iter().map(|mark| &source[mark.range.clone()]).collect();
+    check(marked == ["提灯"], format!("the source pane marks {marked:?}"))?;
+    let terms: Vec<String> = app.window.get_glossary_terms().iter().map(|entry| entry.title.to_string()).collect();
+    check(terms == ["提灯 → lantern"], format!("the glossary panel lists {terms:?}"))?;
+    check(app.window.get_glossary_note() == "Terms 0 of 1", format!("the panel says {:?}", app.window.get_glossary_note()))?;
+    // The same recogniser QA uses: the stored line, untranslated, has the
+    // term and no target for it yet.
+    let db = database(app);
+    let segment = stored(app)?.into_iter().next().ok_or("no first line")?;
+    let recognised = housecat_core::services::terminology::recognize_project_text(&db, &segment.project_id, &segment.source, None)
+        .map_err(|error| error.to_string())?;
+    let spans: Vec<(usize, usize)> = recognised.source_hits.iter().map(|hit| (hit.span.start, hit.span.end)).collect();
+    let shown: Vec<(usize, usize)> = marks.iter().map(|mark| (mark.range.start, mark.range.end)).collect();
+    check(spans == shown, format!("core recognises {spans:?}, the window marks {shown:?}"))?;
+    Ok("Ctrl+G, Home: 提灯 marked in the source; the panel lists 提灯 → lantern, Terms 0 of 1".into())
+}
+
+fn missing_term_is_found(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    check(app.window.get_target_focused(), "Enter did not reach the editor")?;
+    type_text(app, "I lit the ");
+    chord(app, Key::Control, "s");
+    let findings = stored_findings(app, 0)?;
+    check(
+        findings.iter().any(|finding| finding.rule_id == "missing_terminology"),
+        format!("QA finds {:?} on a line without the term", findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()),
+    )?;
+    Ok("typed \"I lit the \", Ctrl+S; QA: missing_terminology".into())
+}
+
+fn insert_term_by_key(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::F8);
+    check(app.window.get_target_text() == "I lit the lantern", format!("after F8 the target is {:?}", app.window.get_target_text()))?;
+    check(app.window.get_glossary_note() == "Terms 1 of 1" && app.window.get_glossary_complete(), "the panel does not count the term")?;
+    // One undo step: Ctrl+Z takes the whole term back out.
+    chord(app, Key::Control, "z");
+    check(app.window.get_target_text() == "I lit the ", format!("Ctrl+Z left {:?}", app.window.get_target_text()))?;
+    press(app, Key::F8);
+    type_text(app, ".");
+    check(app.window.get_target_text() == "I lit the lantern.", format!("the target is {:?}", app.window.get_target_text()))?;
+    Ok("F8 inserted \"lantern\" at the caret; Ctrl+Z removed it in one step; F8 again, then \".\"".into())
+}
+
+fn inserted_term_clears_the_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?.into_iter().next().ok_or("no first line")?;
+    check(
+        line.target == "I lit the lantern." && line.status == SegmentStatus::Reviewed,
+        format!("line 1 is {:?} / {:?}", line.target, line.status),
+    )?;
+    let findings = stored_findings(app, 0)?;
+    check(
+        !findings.iter().any(|finding| finding.category == housecat_core::models::QaCategory::Terminology),
+        format!("QA still finds {:?}", findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()),
+    )?;
+    check(app.window.get_current_row() == 1, format!("the confirm left row {}", app.window.get_current_row()))?;
+    Ok("Ctrl+Enter: reviewed, no terminology finding".into())
+}
+
+fn blocking_finding_stops_the_confirm(app: &App, _dir: &Path) -> Result<String, String> {
+    check(app.window.get_target_focused(), "the editor does not have the keyboard")?;
+    type_text(app, "The lamp went out.");
+    let before = stored(app)?[1].clone();
+    chord(app, Key::Control, Key::Return);
+    let after = stored(app)?[1].clone();
+    check(after.status != SegmentStatus::Reviewed, format!("the line was confirmed with a forbidden term: {:?}", after.status))?;
+    check(app.window.get_current_row() == 1, format!("the refused confirm moved to row {}", app.window.get_current_row()))?;
+    check(app.window.get_target_text() == "The lamp went out.", format!("the editor holds {:?}", app.window.get_target_text()))?;
+    check(after.revision <= before.revision + 1 && after.target == "The lamp went out.", format!("stored {:?} at revision {}", after.target, after.revision))?;
+    let blocking: Vec<String> = app
+        .workspace
+        .borrow()
+        .findings
+        .iter()
+        .filter(|finding| finding.blocking)
+        .map(|finding| finding.rule_id.clone())
+        .collect();
+    check(blocking == ["forbidden_terminology"], format!("the QA list's blocking findings are {blocking:?}"))?;
+    check(app.window.get_qa_summary().contains("1 block a confirm"), format!("the QA panel says {:?}", app.window.get_qa_summary()))?;
+    Ok(format!("Ctrl+Enter refused; stored as a draft ({:?}), not reviewed; the QA list shows the forbidden term as blocking", after.status))
+}
+
+fn fixed_line_confirms(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "a");
+    type_text(app, "The lantern went out.");
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?[1].clone();
+    check(
+        line.target == "The lantern went out." && line.status == SegmentStatus::Reviewed,
+        format!("line 2 is {:?} / {:?}", line.target, line.status),
+    )?;
+    check(!app.workspace.borrow().findings.iter().any(|finding| finding.blocking), "a blocking finding is still listed")?;
+    Ok("Ctrl+A, the preferred term typed, Ctrl+Enter: reviewed".into())
+}
+
+fn warning_does_not_block(app: &App, _dir: &Path) -> Result<String, String> {
+    check(app.window.get_current_row() == 2, format!("row {} is current, expected the third line", app.window.get_current_row()))?;
+    type_text(app, "The harbour was quiet");
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?[2].clone();
+    check(line.status == SegmentStatus::Reviewed, format!("a warning stopped the confirm: {:?}", line.status))?;
+    let listed: Vec<String> = app
+        .workspace
+        .borrow()
+        .findings
+        .iter()
+        .filter(|finding| finding.segment_index == 2)
+        .map(|finding| finding.rule_id.clone())
+        .collect();
+    check(listed.contains(&"ending_punctuation".to_string()), format!("line 3's findings after the confirm: {listed:?}"))?;
+    Ok("confirmed with a warning (no full stop); QA ran on the confirm and lists it".into())
+}
+
+/// Index of line 3's missing-full-stop finding in the QA list.
+fn punctuation_finding(app: &App) -> Result<usize, String> {
+    app.workspace
+        .borrow()
+        .findings
+        .iter()
+        .position(|finding| finding.segment_index == 2 && finding.rule_id == "ending_punctuation")
+        .ok_or_else(|| "line 3's ending punctuation finding is not in the QA list".to_string())
+}
+
+fn move_to_a_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    press(app, Key::F7);
+    check(app.window.get_qa_findings_focused(), "F7 did not put the keyboard on the QA list")?;
+    check(app.workspace.borrow().findings_checked, "F7 did not check the file")?;
+    let wanted = punctuation_finding(app)?;
+    press(app, Key::Home);
+    for _ in 0..wanted {
+        press(app, Key::DownArrow);
+    }
+    check(app.window.get_current_finding() == wanted as i32, format!("the list is on finding {}", app.window.get_current_finding()))?;
+    press(app, Key::Return);
+    check(app.window.get_current_row() == 2, format!("Enter on the finding went to row {}", app.window.get_current_row()))?;
+    check(app.window.get_target_focused(), "Enter on the finding did not put the keyboard in the editor")?;
+    Ok(format!("F7, Home, Down ×{wanted}, Enter: line 3, in the editor"))
+}
+
+fn ignore_a_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    if !app.window.get_qa_reason_focused() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::F7);
+            let wanted = punctuation_finding(app)?;
+            press(app, Key::Home);
+            for _ in 0..wanted {
+                press(app, Key::DownArrow);
+            }
+            type_text(app, "i");
+        }
+        if !app.window.get_qa_reason_focused() {
+            return Err(format!("{WAIT}the reason field does not have the keyboard"));
+        }
+    }
+    app.selftest_flag.set(false);
+    type_text(app, IGNORE_REASON);
+    press(app, Key::Return);
+    check(!app.window.get_qa_reason_open(), "the reason field is still open")?;
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let overrides = housecat_core::services::qa_review::project_overrides(&db, &project).map_err(|error| error.to_string())?;
+    check(
+        overrides.len() == 1
+            && overrides[0].rule_id == "ending_punctuation"
+            && overrides[0].reason == IGNORE_REASON
+            && overrides[0].actor_id == crate::workspace::ACTOR,
+        format!("the database holds {overrides:?}"),
+    )?;
+    let index = punctuation_finding(app)?;
+    let listed = app.window.get_qa_findings().row_data(index).ok_or("the finding is not listed")?;
+    check(listed.detail.starts_with("Ignored: "), format!("the list says {:?}", listed.detail))?;
+    Ok("F7, Down to the finding, I, the reason typed, Enter: stored with its reason by desktop:local".into())
+}
+
+fn ignored_after_reopen(app: &App, _dir: &Path) -> Result<String, String> {
+    if !app.selftest_flag.replace(true) {
+        press(app, Key::Escape);
+        control_shift(app, "O");
+        check(!app.workspace.borrow().findings_checked, "the project was not reopened (the QA list is still the old one)")?;
+        press(app, Key::F7);
+    }
+    if !app.workspace.borrow().findings_checked {
+        return Err(format!("{WAIT}the reopened file has not been checked"));
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_files().iter().any(|file| file.title == "harbour.txt"), "the reopened project lost harbour.txt")?;
+    let index = punctuation_finding(app)?;
+    let workspace = app.workspace.borrow();
+    let finding = &workspace.findings[index];
+    check(
+        finding.ignored.as_ref().is_some_and(|ignored| ignored.reason == IGNORE_REASON) && !finding.blocking,
+        format!("after reopening, the finding is {:?}", finding.ignored),
+    )?;
+    drop(workspace);
+    let listed = app.window.get_qa_findings().row_data(index).ok_or("the finding is not listed")?;
+    check(listed.detail.starts_with(&format!("Ignored: {IGNORE_REASON}")), format!("the list says {:?}", listed.detail))?;
+    Ok("Ctrl+Shift+O reopened the project from the database; F7: the finding is still ignored, with its reason".into())
+}
+
+/// The shell's spell checker, where the system has one for English: a
+/// misspelled word typed into the target is a squiggle, and taking it out
+/// takes the squiggle with it. Where there is none (a bare Linux runner) the
+/// step says so and checks that nothing is marked.
+fn misspelling_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    press(app, Key::Return);
+    check(app.window.get_target_text() == "I lit the lantern.", format!("line 1 holds {:?}", app.window.get_target_text()))?;
+    chord(app, Key::Control, Key::End);
+    type_text(app, " Teh lantrn");
+    let squiggles: Vec<(i32, i32)> = app
+        .window
+        .get_target_decorations()
+        .iter()
+        .filter(|mark| mark.style == crate::MarkStyle::Squiggle)
+        .map(|mark| (mark.start, mark.end))
+        .collect();
+    let language = app.spell_language();
+    for _ in 0..11 {
+        press(app, Key::Backspace);
+    }
+    check(app.window.get_target_text() == "I lit the lantern.", format!("Backspace left {:?}", app.window.get_target_text()))?;
+    let left = app.window.get_target_decorations().iter().filter(|mark| mark.style == crate::MarkStyle::Squiggle).count();
+    check(left == 0, format!("{left} squiggles remain on a correctly spelled line"))?;
+    match language {
+        Some(language) => {
+            check(!squiggles.is_empty(), format!("the {language} checker marked nothing in \"Teh lantrn\""))?;
+            check(squiggles.iter().all(|(start, _)| *start >= "I lit the lantern.".len() as i32), format!("a correct word was marked: {squiggles:?}"))?;
+            Ok(format!("{language}: {} squiggle(s) on \"Teh lantrn\"; none after Backspace", squiggles.len()))
+        }
+        None => {
+            check(squiggles.is_empty(), "squiggles without a spell checker")?;
+            Ok("this system has no spell checker for en; nothing is marked".into())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

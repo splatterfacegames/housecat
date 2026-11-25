@@ -1709,6 +1709,32 @@ fn refuse_byron_kit_content(conn: &Connection, project_id: Uuid) -> ArchiveResul
     )))
 }
 
+/// A project where a QA finding was ignored (`qa_overrides`, H-16) is
+/// refused by name for the same reason as a Byron kit: this format's content
+/// tables are pinned and do not carry the overrides, and archiving without
+/// them would silently bring every ignored finding back.
+fn refuse_qa_overrides(conn: &Connection, project_id: Uuid) -> ArchiveResult<()> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'qa_overrides')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_table {
+        return Ok(());
+    }
+    let overrides: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM qa_overrides WHERE project_id = ?1",
+        [project_id.to_string()],
+        |r| r.get(0),
+    )?;
+    if overrides == 0 {
+        return Ok(());
+    }
+    Err(ArchiveError::DependencyUnavailable(format!(
+        "this project has {overrides} ignored QA finding(s), and a project archive does not carry QA overrides yet. Use the whole-database backup to keep them"
+    )))
+}
+
 /// Contract "Inclusion": an unknown live user table with unclassified
 /// ownership blocks a complete project claim.
 fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
@@ -1748,6 +1774,8 @@ fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
         // refused by name in `refuse_byron_kit_content`, because this format
         // does not carry them.
         .chain(BYRON_TABLES)
+        // QA overrides (H-16): refused by name in `refuse_qa_overrides`.
+        .chain(["qa_overrides"])
         .collect();
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
@@ -1921,6 +1949,7 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
     }
     refuse_unknown_tables(&tx)?;
     refuse_byron_kit_content(&tx, project_id)?;
+    refuse_qa_overrides(&tx, project_id)?;
     let closure = select_closure(&tx, project_id)?;
     let mut extra_leases = Vec::new();
     for owner in &closure.catalog_owners {

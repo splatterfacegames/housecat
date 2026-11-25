@@ -118,6 +118,33 @@ pub fn run_segment_qa(
     run_prepared_segment(prepared)
 }
 
+/// Run QA for one stored segment as if its target were `target` (present):
+/// the check a confirm makes on the text it is about to store, before that
+/// text is written. Everything else (project, profile, glossaries, locales)
+/// is read exactly as [`run_segment_qa`] reads it.
+pub fn run_segment_qa_with_target(
+    db: &Database,
+    segment_id: &Uuid,
+    target: &str,
+    profile: Option<QaProfile>,
+) -> Result<QaResult, QaServiceError> {
+    let mut prepared = prepare_segment_qa(db, segment_id, profile, || {})?;
+    for segment in &mut prepared.segments {
+        segment.target = target.to_owned();
+        segment.target_present = true;
+    }
+    run_prepared_segment(prepared)
+}
+
+/// The QA profile a project has stored (the default when it stores none):
+/// which rules run, and whether errors or warnings block a confirm.
+pub fn project_profile(db: &Database, project_id: &Uuid) -> Result<QaProfile, QaServiceError> {
+    let conn = db.get()?;
+    let project =
+        load_project(&conn, project_id)?.ok_or(QaServiceError::MissingProject(*project_id))?;
+    Ok(project.stored_profile)
+}
+
 /// Run QA for every stored segment in a project using one immutable read snapshot.
 pub fn run_project_qa(
     db: &Database,

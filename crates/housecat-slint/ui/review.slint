@@ -1,0 +1,97 @@
+// The review column beside the translation: the glossary terms of the
+// current segment (journey H-15) and the QA findings of the open file
+// (journey H-16). Everything in it is filled from core through the registry;
+// the panel holds no glossary or QA logic.
+import { Theme, Label, Paragraph, TextField } from "@jethaforge";
+import { ListEntry, PaneTitle, EntryList } from "parts.slint";
+
+export component ReviewPanel inherits Rectangle {
+    /// "提灯 → lantern", one per glossary entry the source activates.
+    in property <[ListEntry]> terms;
+    in property <string> terms-note;
+    in property <bool> terms-complete;
+    in property <[ListEntry]> findings;
+    in-out property <int> current-finding: 0;
+    /// "3 findings · 1 blocks a confirm · 1 ignored", or how to run the check.
+    in property <string> qa-summary;
+    in property <bool> reason-open;
+    in-out property <string> reason;
+    out property <bool> findings-focused: finding-keys.has-focus;
+    out property <bool> reason-focused: reason-field.has-focus;
+    callback finding-chosen(index: int);
+    callback finding-toggled(index: int);
+    callback reason-accepted(text: string);
+    callback reason-cancelled();
+    callback leave();
+    public function focus-findings() { finding-keys.focus(); }
+    public function focus-reason() { reason-field.focus-input(); }
+
+    background: Theme.color.canvas;
+
+    VerticalLayout {
+        PaneTitle { text: "Glossary"; note: root.terms-note; note-good: root.terms-complete; hint: "F8 insert term"; }
+        EntryList {
+            height: 150px;
+            entries: root.terms;
+            list-label: "Glossary terms in this segment";
+            empty-text: "No glossary term in this segment.";
+        }
+        Rectangle { height: 1px; background: Theme.color.border; }
+        PaneTitle { text: "QA"; hint: "F7 check · ↑↓ · Enter go · I ignore/restore"; }
+        Label {
+            height: 22px;
+            x: 10px;
+            text: root.qa-summary;
+            font-size: 10px;
+            color: Theme.color.text-muted;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: root.qa-summary;
+        }
+        finding-keys := FocusScope {
+            vertical-stretch: 1;
+            accessible-role: groupbox;
+            accessible-label: "QA findings";
+            accessible-description: "Arrow keys move between findings, Enter goes to the segment, I ignores or restores";
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) { root.current-finding = min(root.findings.length - 1, root.current-finding + 1); return accept; }
+                if (event.text == Key.UpArrow) { root.current-finding = max(0, root.current-finding - 1); return accept; }
+                if (event.text == Key.Home) { root.current-finding = 0; return accept; }
+                if (event.text == Key.End) { root.current-finding = max(0, root.findings.length - 1); return accept; }
+                if (event.text == Key.Return && root.findings.length > 0) { root.finding-chosen(root.current-finding); return accept; }
+                if ((event.text == "i" || event.text == "I") && !event.modifiers.control && root.findings.length > 0) { root.finding-toggled(root.current-finding); return accept; }
+                if (event.text == Key.Escape) { root.leave(); return accept; }
+                reject
+            }
+            EntryList {
+                width: parent.width;
+                height: parent.height;
+                entries: root.findings;
+                current: finding-keys.has-focus || root.reason-open ? root.current-finding : -1;
+                list-label: "QA findings";
+                empty-text: "No findings.";
+                chosen(index) => { root.current-finding = index; root.finding-chosen(index); }
+            }
+            if finding-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
+        }
+        Rectangle {
+            height: root.reason-open ? 86px : 0px;
+            visible: root.reason-open;
+            FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { root.reason-cancelled(); return accept; }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 8px;
+                    reason-field := TextField {
+                        label: "Why is this not a problem?";
+                        text <=> root.reason;
+                        helper-text: "Enter ignores the finding · Esc cancels";
+                        accepted(text) => { root.reason-accepted(text); }
+                    }
+                }
+            }
+        }
+    }
+}
