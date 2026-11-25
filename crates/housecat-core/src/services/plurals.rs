@@ -16,7 +16,7 @@ use crate::services::variant::{self, VariantServiceError};
 
 /// A language's plural rule: how many forms it has, what each is called, and
 /// which form a count takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct PluralRule {
     pub language: &'static str,
     pub names: &'static [&'static str],
@@ -89,20 +89,22 @@ const TWO: &[&str] = &["one", "other"];
 const THREE: &[&str] = &["one", "few", "many"];
 const SIX: &[&str] = &["zero", "one", "two", "few", "many", "other"];
 
-const RULES: &[(&[&str], &str, &[&str], fn(u64) -> usize)] = &[
-    (&["ja", "zh", "ko", "vi", "th", "id", "ms", "lo", "my"], "", ONE, only),
+/// Language codes, form names, and which form a count takes.
+type Rule = (&'static [&'static str], &'static [&'static str], fn(u64) -> usize);
+
+const RULES: &[Rule] = &[
+    (&["ja", "zh", "ko", "vi", "th", "id", "ms", "lo", "my"], ONE, only),
     (
         &["en", "de", "nl", "sv", "da", "no", "nb", "nn", "fi", "et", "it", "es", "el", "hu", "tr", "bg", "ca", "he", "hi"],
-        "",
         TWO,
         one_other,
     ),
-    (&["fr", "pt-BR"], "", TWO, zero_one_other),
-    (&["pt"], "", TWO, one_other),
-    (&["ru", "uk", "be", "sr", "hr", "bs"], "", THREE, slavic),
-    (&["pl"], "", THREE, polish),
-    (&["cs", "sk"], "", THREE, czech),
-    (&["ar"], "", SIX, arabic),
+    (&["fr", "pt-BR"], TWO, zero_one_other),
+    (&["pt"], TWO, one_other),
+    (&["ru", "uk", "be", "sr", "hr", "bs"], THREE, slavic),
+    (&["pl"], THREE, polish),
+    (&["cs", "sk"], THREE, czech),
+    (&["ar"], SIX, arabic),
 ];
 
 const LANGUAGE_NAMES: &[(&str, &str)] = &[
@@ -125,7 +127,7 @@ pub fn rule_for(code: &str) -> Option<PluralRule> {
         .iter()
         .find(|(c, _)| *c == base)
         .map_or("This language", |(_, name)| *name);
-    let (_, _, names, pick) = *found;
+    let (_, names, pick) = *found;
     Some(PluralRule { language: name, names, pick })
 }
 
