@@ -448,6 +448,9 @@ mod tests {
         "glossary_import_tbx",
         "glossary_export_tbx",
         "qa_check",
+        "qa_findings",
+        "qa_finding_ignore",
+        "qa_finding_restore",
         // L09-02: the segmentation engine, reachable at last.
         "segmentation_preview",
         "character_list",
@@ -553,14 +556,16 @@ mod tests {
     /// `voice_*` tools and `mt_translate`) left four written by hand:
     /// `project_open`, `file_export_preserved`, `project_backup` and
     /// `project_restore`. `card_migrate_files` (the card files of the old
-    /// project-folder store, brought into the database): 87. Schema 11's
-    /// `speaker_list`, `speaker_map`, `speaker_unmap` and `schema_report`: 91.
+    /// project-folder store, brought into the database): 87. The three QA
+    /// review actions of journey H-16 (`qa_findings`, `qa_finding_ignore`,
+    /// `qa_finding_restore`) and schema 11's `speaker_list`, `speaker_map`,
+    /// `speaker_unmap` and `schema_report`: 94.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 91);
-        assert_eq!(EXPECTED.len(), 91);
+        assert_eq!(tools().len(), 94);
+        assert_eq!(EXPECTED.len(), 94);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 87);
+        assert_eq!(housecat_core::services::actions::all().len(), 90);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

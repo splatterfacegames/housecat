@@ -80,7 +80,7 @@ Actions in the registry follow these rules, and tests hold them to it
 | `kit_note_list` | H-37 | no | `project_id` | `count`, `notes` |
 | `kit_note_delete` | H-37 | yes | `note_id` | `deleted`; a note that is not there gives `changed: false` |
 | `returns_export` | H-37 | yes | `kit_id`, `out` (a file outside any `.byron` folder) | `path`, `notes`, `fact_notes`, `chunk_notes` |
-| `kit_segment_list` | H-37 | no | `kit_id` | `count`, `segments`, each with its `segment_id`, `chunk_id`, `scene_id`, `position` and `status` |
+| `kit_segment_list` | H-37 | no | `kit_id` | `count`, `segments`, each with its `segment_id`, `chunk_id`, `scene_id`, `position`, `status` and `source` |
 | `kit_record_list` | H-37 | no | `kit_id` | `count`, `records`, each with its `kind` (`entity`, `alias`, `fact`), Byron `id` and `row` |
 | `tm_create` | H-12 | yes | `name`, `source_lang`, `target_lang`, `tm_type` (`project` by default, `master`, or `client`: quarantined, never confirmed into, merged or exported with the master; its matches carry `tm_source: client`) | `id`, `tm`; the same name, languages and type again returns the existing one |
 | `glossary_create` | H-15 | yes | `name`, `source_lang`, `target_lang` | `id`, `glossary`; the same name and languages again returns the existing one |
@@ -118,6 +118,9 @@ Actions in the registry follow these rules, and tests hold them to it
 | `project_glossary_unlink` | H-15 | yes | `project_id`, `glossary_id` | `links`; not linked gives `changed: false` |
 | `project_glossary_reprioritise` | H-15 | yes | `project_id`, `glossary_id`, `priority` | `links` |
 | `qa_check` | H-40 | no | `segment_id` or `project_id` | the issues found |
+| `qa_findings` | H-16 | no | `segment_id` (with an optional `target` to check instead of the stored one) or `file_id` | `count`, `blocking`, `findings`, each with its `key`, rule, severity, message, spans, `blocking` and `ignored` (reason, actor, time, or null) |
+| `qa_finding_ignore` | H-16 | yes | `segment_id`, `finding_key`, `reason` | `ignored`; the same finding and reason again gives `changed: false`; a key that is not a current finding of the segment is refused |
+| `qa_finding_restore` | H-16 | yes | `segment_id`, `finding_key` | `restored`; a finding that was not ignored gives `changed: false` |
 | `segment_batch_v2` | H-40 | yes | `operation_id`, `project_id`, `intent`, `changes` | `operation_id`, `outcome` |
 | `segment_grid_v2` | H-40 | yes | `operation_id`, `project_id`, `scope_file_id`, `groups` | `operation_id`, `outcome` |
 | `segment_undo_v2` | H-40 | yes | `operation_id`, `project_id`, `original_operation_id` | `operation_id`, `outcome` |

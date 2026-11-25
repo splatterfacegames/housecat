@@ -1155,6 +1155,60 @@ Not run for this branch: the jethaForge UI harness, the IME check, the NVDA
 check, `cargo clippy`, `npm run lint`, the vitest suite, and anything on
 Linux.
 
+## Resumed 2026-11-25 (new lane session after the usage-limit pause)
+
+A new Housecat lane session took over from the previous lane agent and its
+two helpers, which all stopped on the usage limit.
+
+### PR #58 (H-29) merged
+
+- `master` at `4d01a41` merged into `core/archive-byron-tables` (no conflict).
+- Gates on `985fcce`, Windows: `cargo test --workspace --no-fail-fast` exit
+  0, 1624 passed, 0 failed, 24 binaries (log
+  `D:\build\housecat\logs\h29-final-ws.out`); Slint crate tests 13 passed;
+  Slint release build exit 0; the self-test on that release build 7 of 7
+  journeys.
+- Merged as `6ef597a`. Deleted branch `core/archive-byron-tables`, tip
+  `985fcce0d62aca2e107ae5f6bd3e8346cfd96c46`.
+
+### The lost-Ctrl investigation (with the jethaForge lane)
+
+- `housecat-slint` re-pinned to jethaForge `58b0caf` (PR #79's NVDA chord
+  timing, #76, #77 and #82). Same Slint rev `688a805`.
+- The self-test now watches the foreground and logs every Control chord (see
+  `docs/slint-port.md`, "The foreground watch in the self-test"). Branch
+  `slint/ctrl-loss-log`.
+- What it showed: in four full runs, no Control chord ever reached the
+  editor or grid with Control unset. The jethaForge lane showed with real
+  input (`focus-modifiers.ps1`) and with dispatched whole chords that the
+  shell does not lose a held Control across a foreground change. The one
+  failure seen was different: in a run started without the harness lock the
+  window lost the foreground, typing still reached the palette, and Enter in
+  the palette did nothing. Cause (jethaForge lane): the palette ran Enter only
+  when its field `has-focus`, which is false in an inactive window although
+  the field still receives keys; the same in the editor's find and replace
+  fields. Fixed in jethaForge PR #82 (a `SearchInput` `accepted` callback);
+  `housecat-slint` is pinned to that, jethaForge `58b0caf`. HouseCat's own `.slint`
+  has no key handler gated on `has-focus`.
+- `checks/selftest.sh` now holds the UI harness lock for the run, so another
+  lane's real-input check cannot take the foreground in the middle of it.
+  Three runs under the lock: 7 of 7 journeys each.
+
+### Decision: one character model (approved 2026-11-25)
+
+Approved by the coordinator for Jetha: a card is the editable sheet of a
+character's phase. The narrative character (key, aliases, phases,
+boundaries, segment speaker, TM voice keys) is the identity.
+`character_cards` gains `character_id` and `phase_id`; `speaker_card_links`
+is retired and a speaker tag resolves only through `character_aliases`.
+Conditions: a timestamped `.pre-v11` copy of the database file before the
+data step changes anything; the step is transactional and idempotent and
+reports what it did (logged, and readable by an agent); never matched by
+name; a test fails if anything still reads `speaker_card_links`.
+
+**One-way step:** this takes the database to schema 11. A database a build
+with it has opened cannot be opened by an earlier build, as with 10. The
+`.pre-v11` copy is the way back. This belongs in the release notes.
 ## The voice tools and machine translation on the registry; the card files brought into the database
 
 Branch `agent/registry-migration-3`.
@@ -1375,3 +1429,43 @@ Self-test history on this branch today: runs failed in H-12 three times
 updated on an unchanged re-confirm) before the final pass. One run had every
 journey after H-31 fail because it ran against a binary that did not
 compile (the build step's failure was not checked); not counted.
+
+## H-15, H-16, H-35..37 and the lost-Ctrl log, landed together (2026-11-25, Opus lane)
+
+`slint/qa-glossary` (H-15, H-16), `slint/kit-screens` (H-35, H-36, H-37) and
+`slint/ctrl-loss-log` (the self-test logs a Ctrl chord that lost Control and
+watches the foreground; jethaForge pinned at 58b0caf) were each merged
+forward onto the one before (tm-mt, then registry-3), and the whole stack was
+gated once, on `slint/ctrl-loss-log`, so the single CI runner is not run three
+times. Each branch has its own PR; merging the last merges the others.
+
+Merge decisions:
+- The TM pane (H-11/H-12) and the review column (H-15/H-16) share the
+  right-hand column, one above the other.
+- A confirm checks QA blockers first, then goes through `services::confirm`
+  (so a blocked confirm writes and learns nothing).
+- The archive keeps master's Byron kit tables and refuses `qa_overrides` by
+  name, as the QA branch did.
+- The action form's readiness comes from the field's `took-focus`
+  (jethaForge 58b0caf); the kits branch's `has-focus` flag was dropped.
+- One merge slip (an unclosed step function where the H-16 and kit sections
+  meet) was caught by the Slint build and fixed on `slint/kit-screens`.
+- **A defect the stack exposed:** with the kit journeys after the QA ones,
+  every confirm on a kit line was refused ("Not saved: QA could not check the
+  line: empty TargetTerm in approved glossary entry"). A Byron kit's
+  glossary holds the author's terms without translations, the TBX import
+  made them approved, and the terminology snapshot refuses an approved entry
+  without both forms, so QA failed for the whole project. A TBX term with no
+  translation now comes in `pending` (`glossary_io::imported_entry`, with a
+  test).
+
+Gates, Windows 11, on `slint/ctrl-loss-log` with all three merged
+(targets `D:uild\housecat	arget-registry`, `target-qa-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1641 passed, 0 failed (before the glossary fix) |
+| `cargo test -p housecat-core --lib glossary_io` | 6 passed (after the fix, with its new test) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | first run 11 of 14 (the kit defect above); after the fix 14 of 14, 116 steps |
