@@ -23,6 +23,20 @@ const REQUEST_KEY: &str =
 
 pub(super) const ACTIONS: &[Action] = &[
     Action {
+        spec: read(
+            "segment_search",
+            "Find a line in source or target",
+            "Every line of the project whose source or translation contains `text` (case is ignored), in file and line order, each with its `file_id`, `index`, `source`, `target` and `status`, and where it matched (`in_source`, `in_target`). With `status`, only lines in that status. Reads only.",
+            "H-14",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                required("text", ParamKind::Text, "What to look for"),
+                optional("status", ParamKind::Text, "Only lines in this status: untranslated, draft, translated, reviewed, approved"),
+            ],
+        ),
+        run: segment_search,
+    },
+    Action {
         spec: write(
             "segment_replace_all",
             "Find and replace in every line",
@@ -406,4 +420,43 @@ fn batch_finish(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             "Call work_recovered to see which batches can be finished.",
         )),
     }
+}
+
+fn segment_search(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    require_project(db, project_id)?;
+    let needle = args.text("text").unwrap_or_default().to_lowercase();
+    let status = args.text("status").map(str::to_ascii_lowercase);
+    let wanted = |segment: &crate::models::Segment| -> bool {
+        match status.as_deref() {
+            None => true,
+            Some("untranslated") => !segment.target_present,
+            Some(name) => segment.target_present && format!("{:?}", segment.status).eq_ignore_ascii_case(name),
+        }
+    };
+    let files = crate::db::ProjectRepository::new(db).list_files(&project_id).map_err(storage_failure)?;
+    let mut hits = Vec::new();
+    for file in &files {
+        let segments = crate::db::SegmentRepository::new(db).list_segments_by_file(&file.id).map_err(storage_failure)?;
+        for segment in segments.iter().filter(|segment| wanted(segment)) {
+            let in_source = segment.source.to_lowercase().contains(&needle);
+            let in_target = segment.target_present && segment.target.to_lowercase().contains(&needle);
+            if in_source || in_target {
+                hits.push(json!({
+                    "segment_id": segment.id,
+                    "file_id": file.id,
+                    "file": file.filename,
+                    "index": segment.index,
+                    "source": segment.source,
+                    "target": segment.target,
+                    "target_present": segment.target_present,
+                    "status": segment.status,
+                    "locked": segment.locked,
+                    "in_source": in_source,
+                    "in_target": in_target,
+                }));
+            }
+        }
+    }
+    Ok(json!({ "count": hits.len(), "hits": hits }))
 }

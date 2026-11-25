@@ -127,6 +127,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "draft_discard",
     "batch_finish",
     "project_start",
+    "segment_search",
     "segment_resume_v2",
 ];
 

@@ -1,0 +1,121 @@
+// A plain list chooser: an optional query field over a list of entries.
+// Up and Down move, Enter chooses, Escape closes. The Rust side decides what
+// the list is (find hits, checkpoints, kept work, history) and what choosing
+// an entry does; nothing here knows.
+import { Theme, Modal, ModalSize, TextField, Paragraph, Announcement, DialogButtonKind } from "@jethaforge";
+import { ListEntry, EntryList } from "parts.slint";
+
+/// A field that takes the keyboard one timer tick after the dialog opens (a
+/// popup's content cannot be focused while it is being created).
+component PickerField inherits TextField {
+    in property <bool> grab-focus;
+    private property <bool> grabbed;
+    Timer {
+        interval: 30ms;
+        running: root.grab-focus && !root.grabbed;
+        triggered => {
+            root.grabbed = true;
+            root.focus-input();
+        }
+    }
+}
+
+export component Picker inherits Modal {
+    in property <bool> has-query;
+    in property <string> query-label;
+    in-out property <string> query;
+    in property <[ListEntry]> entries;
+    in-out property <int> current: 0;
+    in property <string> empty-text;
+    /// What the last choice did, or why it did not.
+    in property <string> note;
+    in property <bool> note-failed;
+    /// The keys, in words.
+    in property <string> hint;
+    /// For the self-test: the list has the keyboard.
+    out property <bool> list-focused: keys.has-focus;
+    callback query-edited(text: string);
+    callback chosen(index: int);
+    /// Up or Down moved the selection.
+    callback current-changed(index: int);
+    /// Delete on an entry (discard it, where that means something).
+    callback removed(index: int);
+    callback closed();
+
+    size: ModalSize.xl;
+    close-on-overlay-click: false;
+    footer-actions: [{ id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false }];
+    close-requested => {
+        root.open = false;
+        root.closed();
+    }
+    footer-action(id) => {
+        root.open = false;
+        root.closed();
+    }
+
+    public function focus-list() { keys.focus(); }
+
+    private property <bool> list-grabbed;
+    Timer {
+        interval: 30ms;
+        running: root.open && !root.has-query && !root.list-grabbed;
+        triggered => {
+            root.list-grabbed = true;
+            keys.focus();
+        }
+    }
+    changed open => { root.list-grabbed = false; }
+
+    keys := FocusScope {
+        accessible-role: list;
+        accessible-label: root.title;
+        key-pressed(event) => {
+            if (event.text == Key.DownArrow) { root.current = min(root.entries.length - 1, root.current + 1); root.current-changed(root.current); return accept; }
+            if (event.text == Key.UpArrow) { root.current = max(0, root.current - 1); root.current-changed(root.current); return accept; }
+            if (event.text == Key.Return && root.entries.length > 0) { root.chosen(root.current); return accept; }
+            if (event.text == Key.Delete && root.entries.length > 0) { root.removed(root.current); return accept; }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            if root.has-query: PickerField {
+                label: root.query-label;
+                text <=> root.query;
+                grab-focus: root.open;
+                edited(text) => { root.query-edited(text); }
+                accepted(text) => {
+                    if (root.entries.length > 0) { root.chosen(root.current); }
+                }
+            }
+            EntryList {
+                height: 320px;
+                entries: root.entries;
+                current: root.current;
+                list-label: root.title;
+                empty-text: root.empty-text;
+                chosen(index) => {
+                    root.current = index;
+                    root.chosen(index);
+                }
+            }
+            Announcement {
+                text: root.entries.length == 0 ? root.empty-text
+                    : (root.current + 1) + " of " + root.entries.length + ": " + root.entries[root.current].title + ", " + root.entries[root.current].detail;
+            }
+            if root.note != "": Rectangle {
+                accessible-role: text;
+                accessible-label: root.note;
+                background: Theme.color.surface-raised;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.note-failed ? Theme.color.danger : Theme.color.border;
+                VerticalLayout {
+                    padding: 8px;
+                    Paragraph { text: root.note; font-size: 12px; accessible-role: none; }
+                }
+            }
+            Paragraph { text: root.hint; font-size: 11px; color: Theme.color.text-muted; }
+        }
+    }
+}
