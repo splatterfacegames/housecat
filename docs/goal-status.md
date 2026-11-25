@@ -1661,7 +1661,9 @@ front of OpenRouter (`openai/gpt-4o-mini`). The proxy holds the key from
 
 - Ctrl+Shift+T on Hana's line with her card sent `character_context` (card
   revision 3, 3 examples), and the model drafted "You're late!".
-- Without the card, no context was sent, and the draft was "I'm late!".
+- Without the card, no context was sent. The draft was "I'm late!" in one
+  run (the wrong meaning) and "You're late!" in another; with the card it was
+  "You're late!" both times.
 - Neither draft was inserted, and the line was unchanged.
 - Ctrl+Shift+V on her confirmed line went to the proxy's Ollama-shaped
   endpoint. The real reply was "OFF VOICE \n…a polite phrase that she would
