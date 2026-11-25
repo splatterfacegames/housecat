@@ -187,3 +187,25 @@ fn voice_aware_matching_is_a_project_switch() {
     assert_eq!(project["settings"]["voice"]["enabled"], true, "{project}");
 }
 
+
+/// Importing a character's later phase does not move their unbounded lines
+/// into it: the project's default phase for them stays where it was.
+#[test]
+fn a_later_phase_does_not_become_the_project_default() {
+    let w = world();
+    let character = run(&w, "card_get", json!({ "card_id": w.card_id })).unwrap()["character_id"].clone();
+    // Resolve the tag so the lines are attributed and stamped with a phase.
+    run(&w, "speaker_unmap", json!({ "project_id": w.project_id, "speaker": "Mika" })).unwrap();
+    run(&w, "voice_add_alias", json!({ "project_id": w.project_id, "character_id": character, "alias": "Mika" })).unwrap();
+    let first = run(&w, "segment_get", json!({ "id": w.segments[0] })).unwrap()["current"]["phase_id"].clone();
+    assert!(first.is_string(), "the mapped line has a phase");
+    let card = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "data": { "name": "Mika", "personality": "Quiet now." } });
+    run(
+        &w,
+        "voice_import_card",
+        json!({ "project_id": w.project_id, "json": card.to_string(), "character_id": character, "phase_key": "later", "phase_name": "Later", "phase_index": 1 }),
+    )
+    .unwrap();
+    let after = run(&w, "segment_get", json!({ "id": w.segments[0] })).unwrap()["current"]["phase_id"].clone();
+    assert_eq!(after, first, "a later phase moved an unbounded line");
+}

@@ -7,6 +7,7 @@
 //! revision-checked operation the Tauri shell's `apply_segment_edit` command
 //! calls. The shell only decides *which* edit to ask for.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use housecat_core::db::{Database, ProjectRepository, SegmentRepository};
@@ -146,6 +147,8 @@ pub struct Workspace {
     pub files: Vec<ProjectFile>,
     pub file: Option<usize>,
     pub segments: Vec<Segment>,
+    /// Character and phase names by id, for the grid's speaker column.
+    voice_names: RefCell<std::collections::HashMap<Uuid, String>>,
     /// The open file's QA findings as last checked (H-16), in segment order.
     pub findings: Vec<qa_review::Finding>,
     /// Whether the open file has been checked since it was opened.
@@ -167,6 +170,7 @@ impl Workspace {
             files: Vec::new(),
             file: None,
             segments: Vec::new(),
+            voice_names: RefCell::new(std::collections::HashMap::new()),
             findings: Vec::new(),
             findings_checked: false,
             last_confirm: None,
@@ -408,6 +412,7 @@ impl Workspace {
         self.segments = SegmentRepository::new(&self.db)
             .list_segments_by_file(&file_id)
             .map_err(|error| error.to_string())?;
+        self.voice_names.borrow_mut().clear();
         self.file = Some(index);
         // Another file's findings are not this one's; the same file read
         // again (after an action) keeps its list.
@@ -456,6 +461,37 @@ impl Workspace {
                 ..SegmentPatch::default()
             },
         )
+    }
+
+    /// Who speaks `segment` and in which phase, for the grid: "Mika · Before
+    /// the fire", the raw tag when it resolves to no character, or nothing.
+    pub fn speaker_label(&self, segment: &Segment) -> String {
+        let name = |id: Uuid, character: bool| -> Option<String> {
+            if let Some(known) = self.voice_names.borrow().get(&id) {
+                return Some(known.clone());
+            }
+            let found = if character {
+                housecat_core::services::character::get_character(&self.db, &id).ok().flatten().map(|c| c.name)
+            } else {
+                housecat_core::services::character::get_phase(&self.db, &id).ok().flatten().map(|p| p.name)
+            }?;
+            self.voice_names.borrow_mut().insert(id, found.clone());
+            Some(found)
+        };
+        let who = segment
+            .speaker_id
+            .and_then(|id| name(id, true))
+            .or_else(|| segment.speaker_raw.clone())
+            .unwrap_or_default();
+        match segment.phase_id.and_then(|id| name(id, false)) {
+            Some(phase) if !who.is_empty() => format!("{who} · {phase}"),
+            _ => who,
+        }
+    }
+
+    /// Forget the cached names (after a character or phase changed).
+    pub fn forget_voice_names(&self) {
+        self.voice_names.borrow_mut().clear();
     }
 
     /// Confirm `row` with `text`: one journalled operation through

@@ -732,10 +732,20 @@ fn add_alias(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             _ => None,
         };
         let touched = resolved.as_ref().is_some_and(|pass| pass.segments_resolved > 0);
+        // Attribution is what makes a phase applicable: newly attributed
+        // lines get the phase their character is in there (a marked
+        // boundary, or the default). Manually set phases are left alone.
+        let phases = match (touched, project_id) {
+            (true, Some(project_id)) => {
+                Some(voice::rematerialize_phases(db, &project_id).map_err(voice_failure)?.segments_restamped)
+            }
+            _ => None,
+        };
         Ok(json!({
             "alias": to_value(&record)?,
             "scope": if global { "global" } else { "project" },
             "resolved": to_value(&resolved)?,
+            "phases_restamped": phases,
             "changed": added || touched,
         }))
     })

@@ -503,7 +503,16 @@ pub fn import_sillytavern_card(db: &Database, raw_json: &str, opts: &CardImport)
     let character = apply_default_phase(db, character, &phase, opts.set_as_default_phase)?;
 
     if let Some(project_id) = opts.project_id {
-        repo.link_character_to_project(&project_id, &character.id, Some(&phase.id))?;
+        // A new phase becomes the project's default for this character only
+        // when asked, or when the character is new to the project: importing
+        // a character's later phase must not move every unbounded line of
+        // theirs into it.
+        let linked = list_project_characters(db, &project_id)?
+            .iter()
+            .any(|link| link.character_id == character.id);
+        if opts.set_as_default_phase || !linked {
+            repo.link_character_to_project(&project_id, &character.id, Some(&phase.id))?;
+        }
     }
 
     Ok(ImportedCard {
