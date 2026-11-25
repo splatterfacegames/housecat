@@ -454,6 +454,21 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
+-- A checkpoint (journey H-26): every line's target, presence and status in a
+-- project at one moment, with the translator's note. Rolling back is a batch
+-- operation, so it has its own undo.
+CREATE TABLE IF NOT EXISTS project_checkpoints (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_checkpoints_project
+    ON project_checkpoints(project_id, created_at);
+
 -- ============================================================
 -- Schema Version
 -- ============================================================
