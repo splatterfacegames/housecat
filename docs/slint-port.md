@@ -596,6 +596,17 @@ a typed reason and Enter store the override with the reason and
 and a misspelling typed into the target is a squiggle where the system has
 an English checker, gone after Backspace.
 
+Run on 2026-11-25, Windows 11, debug build, while other lanes were building
+and running their own self-tests: on the final binary, five runs started and
+five passed, 90 steps and 9 of 9 journeys each (two more attempts waited ten
+minutes for the UI harness lock, held by another lane, and did not start).
+The three runs before them, on earlier code, failed in H-15 for faults in
+the new steps (typing before the form's first field had the keyboard, and
+Ctrl+K unanswered after a form closed with nothing focused, which the
+window now fixes); every earlier journey passed in all of them. The
+real-key harness, the IME check and the NVDA check have not been run on the
+review column.
+
 ## IME check (automated)
 
 `crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`
