@@ -63,6 +63,10 @@ struct Options {
     selftest: Option<PathBuf>,
     /// The journeys to report on; empty means all of them.
     journeys: Vec<String>,
+    /// `--open characters` or `--open form:<action id>`: show that view or
+    /// action form on start, so an outside check (the IME and screen-reader
+    /// harness) finds its fields.
+    open: Option<String>,
 }
 
 fn options() -> Options {
@@ -75,6 +79,7 @@ fn options() -> Options {
         confirm_with: None,
         selftest: None,
         journeys: Vec::new(),
+        open: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -86,6 +91,7 @@ fn options() -> Options {
             "--snapshot" => options.snapshot = args.next().map(PathBuf::from),
             "--confirm-with" => options.confirm_with = args.next(),
             "--selftest" => options.selftest = args.next().map(PathBuf::from),
+            "--open" => options.open = args.next(),
             // After `--selftest <dir>`, bare words are journey ids.
             id if options.selftest.is_some() && !id.starts_with('-') => options.journeys.push(id.to_string()),
             other => eprintln!("ignoring unknown argument {other}"),
@@ -1238,6 +1244,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     window.show()?;
     window.invoke_focus_grid();
+    if let Some(view) = options.open.clone() {
+        // Half a second in, so the window has laid out.
+        let weak = Rc::downgrade(&app);
+        slint::Timer::single_shot(Duration::from_millis(500), move || {
+            let Some(app) = weak.upgrade() else { return };
+            match view.as_str() {
+                "characters" => app.open_characters(),
+                form => match form.strip_prefix("form:").and_then(housecat_core::services::actions::find) {
+                    Some(action) => app.open_action_form(action.spec.id),
+                    None => eprintln!("--open: no view or action {form}"),
+                },
+            }
+        });
+    }
     if let Some(text) = options.confirm_with.clone() {
         // Half a second in, so the window has laid out and the grid has rows.
         let weak = Rc::downgrade(&app);
