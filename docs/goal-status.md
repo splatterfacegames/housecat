@@ -8,7 +8,7 @@ Environment: Windows 11, rustc 1.98.1, cargo 1.98.1, node v24.15.0. Cargo
 output went to `D:\build\housecat\target*` because `B:` had 21 GB free. Logs
 are in `D:\build\housecat\logs\` (local, not committed).
 
-Last updated: 2026-11-24.
+Last updated: 2026-11-25.
 
 ## Summary
 
@@ -1538,3 +1538,24 @@ a translator would), H-23 (the later-phase default, fixed in core above),
 H-24 (the step looked for different wording than the pane uses), H-17 (the
 later phase had no card, fixed in core above), and one run against a binary
 that did not build (a merge mid-build); every later run passed.
+
+## React and Tauri removed (PR #72)
+
+Branch `chore/remove-react`. Every Ship journey has its Slint screen, so the
+React app, `src-tauri`, every npm dependency and `@jethac/tools-frontend-stack`
+are deleted. CI and the release workflow build `housecat-slint` and
+`housecat-headless` only; see the PR for the full list.
+
+Gates, Windows 11, on `f94abc04` (master `8809977e`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1593 passed, 0 failed (the Tauri crate's tests went with it) |
+| `cargo clippy --workspace --all-targets --locked` | no errors |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
+| Slint debug and release builds | finished |
+| `housecat-slint --selftest` (release) | 22 of 22 journeys |
+| WSL Ubuntu, xvfb (Linux CI pending: broker outage) | 22 of 22 journeys |
+
+Merge waits for the Byron lane's #67, #68 and #69. The branch is then rebased
+onto them and the gates are rerun.
