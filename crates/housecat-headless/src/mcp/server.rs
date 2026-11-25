@@ -1263,6 +1263,21 @@ mod tests {
         "segment_batch_v2",
         "segment_grid_v2",
         "segment_undo_v2",
+        "segment_replace_all",
+        "file_pretranslate",
+        "segment_fill_repeats",
+        "batch_history",
+        "batch_undo",
+        "checkpoint_create",
+        "checkpoint_list",
+        "checkpoint_compare",
+        "checkpoint_rollback",
+        "work_recovered",
+        "draft_restore",
+        "draft_discard",
+        "batch_finish",
+        "project_start",
+        "segment_search",
         "segment_resume_v2",
         // L04-06: `project_tm_links` is the authority for a project's
         // memories, so linking one is an operation every adapter can reach.
@@ -1295,13 +1310,15 @@ mod tests {
     /// left 34 written by hand; nor the eighteen of the second move, which
     /// left 16: `project_open`, `mt_translate`, the eleven `voice_*` tools,
     /// `file_export_preserved`, `project_backup` and `project_restore`); the
-    /// eight card actions of journey H-19: 86.
+    /// eight card actions of journey H-19: 86; the fifteen batch, checkpoint,
+    /// recovery and project-start actions of H-01, H-02, H-13, H-14, H-26 and
+    /// H-30: 101.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 86);
-        assert_eq!(EXPECTED.len(), 86);
+        assert_eq!(tools().len(), 101);
+        assert_eq!(EXPECTED.len(), 101);
         assert_eq!(hand_written_tools().len(), 16);
-        assert_eq!(housecat_core::services::actions::all().len(), 70);
+        assert_eq!(housecat_core::services::actions::all().len(), 85);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
