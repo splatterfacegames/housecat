@@ -559,6 +559,8 @@ export component AppWindow inherits WorkspaceShell {
         compare-requested => { root.kit-compare(); }
         change-chosen(index) => { root.kit-change-chosen(index); }
         close-requested => { root.kits-close(); }
+    }
+
     SettingsDialog {
         open <=> root.settings-open;
         title: "Settings";
