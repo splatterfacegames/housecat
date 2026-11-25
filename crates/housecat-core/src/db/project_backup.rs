@@ -816,19 +816,20 @@ pub fn restore_project_to(
         &mut expanded_total,
         limits,
     )?;
-    // L14-05 seam (i): read-time format dispatch. A format-3 archive belongs
-    // to the successor reader (`services::archive`); this reader never
-    // guesses at it.
+    // L14-05 seam (i): read-time format dispatch. A format-3 archive, and
+    // every later format, belongs to the successor reader
+    // (`services::archive`); this reader never guesses at it.
     #[derive(Deserialize)]
     struct ManifestFormat {
         format: u32,
     }
     let declared_format: ManifestFormat = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
-    if declared_format.format == crate::db::project_archive_v3::ARCHIVE_FORMAT {
-        return Err(ProjectBackupError::Invalid(
-            "format 3 project archive: this reader serves format 2 only; restore it through the successor reader".into(),
-        ));
+    if declared_format.format >= crate::db::project_archive_v3::ARCHIVE_FORMAT {
+        return Err(ProjectBackupError::Invalid(format!(
+            "format {} project archive: this reader serves format 2 only; restore it through the successor reader",
+            declared_format.format
+        )));
     }
     let archive_manifest: ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;

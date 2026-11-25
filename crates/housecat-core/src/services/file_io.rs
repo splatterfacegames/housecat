@@ -29,6 +29,7 @@ use crate::db::{Commit, Database, DbError, ProjectRepository, SegmentRepository}
 use crate::git::GitRepo;
 use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
 use crate::db::archive_store::AssetStore;
+use crate::services::assets::AssetProducers;
 use crate::models::{ActorId, OperationId};
 use crate::parser::{detect_format, parsed_segment_to_model, ParsedFile, ParserError};
 use crate::services::docx_delivery::{self, DocxDeliveryError, DocxImportReceipt};
@@ -63,6 +64,20 @@ pub enum FileIoError {
     CopyIntoProject(#[source] std::io::Error),
     #[error("File not found")]
     FileNotFound,
+    /// The file's bytes could not be read to be kept as the project's record
+    /// of the source. Nothing was imported.
+    #[error("Failed to read the file to record its source: {0}")]
+    ReadSource(#[source] std::io::Error),
+    /// The file was not the same before and after it was parsed, so what was
+    /// parsed is not known to be what would be recorded. Nothing was
+    /// imported.
+    #[error("{0} changed while it was being read; nothing was imported. Import it again once it is no longer being written")]
+    SourceChanged(String),
+    /// The asset store refused the record of the file's source. No file row
+    /// or segment was stored, and a copy this import placed in the project
+    /// folder was removed again (a file it replaced there is not put back).
+    #[error("Failed to record the imported file's source, so it was not imported: {0}")]
+    RecordSource(#[from] crate::db::archive_store::ArchiveStoreError),
     /// An export that cannot proceed; the text is shown to the user as is.
     #[error("{0}")]
     Export(String),
@@ -258,6 +273,12 @@ pub fn import_file_as_with(
     let project = project_repo
         .get_project(&project_id)?
         .ok_or(FileIoError::ProjectNotFound)?;
+    // The parsers read the path themselves, so the bytes kept as the file's
+    // source are read here, before the parse, and again after it: only when
+    // both reads agree are they known to be what was parsed. They are then
+    // the bytes copied into the project and recorded in the asset store.
+    // A file that cannot be read at all is the parser's to report.
+    let read_before = std::fs::read(path);
     let parsed = segmentation::parse_and_segment(
         path,
         format,
@@ -268,6 +289,10 @@ pub fn import_file_as_with(
         SegmentationError::Parse(parser) => FileIoError::Parser(parser),
         other => FileIoError::Segmentation(other),
     })?;
+    let source_bytes = read_before.map_err(FileIoError::ReadSource)?;
+    if std::fs::read(path).map_err(FileIoError::ReadSource)? != source_bytes {
+        return Err(FileIoError::SourceChanged(path.display().to_string()));
+    }
 
     let filename = path
         .file_name()
@@ -281,6 +306,9 @@ pub fn import_file_as_with(
         .canonicalize()
         .unwrap_or_else(|_| project_path.clone());
 
+    // The copy this import makes in the project folder, when it makes one
+    // where no file was: removed again if the import then fails to store.
+    let mut placed_copy: Option<PathBuf> = None;
     let stored_path = match canonical_file.strip_prefix(&canonical_project) {
         // Inside the project: store it relative, so the project can move.
         Ok(relative) => relative.to_path_buf(),
@@ -289,8 +317,12 @@ pub fn import_file_as_with(
             OutsidePlacement::CopyIntoProject => {
                 std::fs::create_dir_all(&project_path)
                     .map_err(FileIoError::CreateProjectDirectory)?;
-                std::fs::copy(&canonical_file, project_path.join(&filename))
-                    .map_err(FileIoError::CopyIntoProject)?;
+                let destination = project_path.join(&filename);
+                let was_there = destination.exists();
+                std::fs::write(&destination, &source_bytes).map_err(FileIoError::CopyIntoProject)?;
+                if !was_there {
+                    placed_copy = Some(destination);
+                }
                 PathBuf::from(&filename)
             }
             OutsidePlacement::ReferenceInPlace => canonical_file.clone(),
@@ -362,7 +394,17 @@ pub fn import_file_as_with(
             speaker_resolution_warning: None,
         })));
     }
-    project_repo.add_file(&file)?;
+    // The file row and the bytes it was read from go in together: the asset
+    // store keeps the source as the file's first generation, which is what a
+    // project backup carries and a later reimport is compared against. The
+    // store is the one beside the database, the same for every front end.
+    let store = AssetStore::for_database(db);
+    if let Err(error) = AssetProducers::new(db, &store).add_file_with_source(&file, &source_bytes) {
+        if let Some(copy) = placed_copy {
+            let _ = std::fs::remove_file(copy);
+        }
+        return Err(error.into());
+    }
     let segment_repo = SegmentRepository::new(db);
     segment_repo.bulk_insert_segments(&segments)?;
 

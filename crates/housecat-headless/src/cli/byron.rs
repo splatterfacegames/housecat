@@ -38,6 +38,13 @@ enum ByronCommand {
         /// Path to the newer kit folder
         new_kit: String,
     },
+    /// Point an imported kit at an unchanged copy of its folder (after a restore
+    /// on another machine, or after the folder moved). The copy is hash-checked
+    RelocateKit {
+        kit_id: String,
+        /// Path to a copy of the kit folder exactly as it was imported
+        kit: String,
+    },
     /// Add a note for the author. Give exactly one of --fact, --chunk, --segment
     NoteAdd {
         kit_id: String,
@@ -95,6 +102,11 @@ impl ByronArgs {
                 &rt.db,
                 Uuid::parse_str(kit_id)?,
                 &PathBuf::from(new_kit),
+            )?),
+            ByronCommand::RelocateKit { kit_id, kit } => print(&byron_kit::relocate_kit(
+                &rt.db,
+                Uuid::parse_str(kit_id)?,
+                &PathBuf::from(kit),
             )?),
             ByronCommand::NoteAdd {
                 kit_id,
