@@ -491,6 +491,10 @@ mod tests {
         "segment_variant_edit",
         // H-10: the plural check.
         "file_plural_check",
+        // H-42: editor settings; never a key.
+        "settings_get",
+        "settings_set",
+        "settings_test_provider",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
         "project_backup",
