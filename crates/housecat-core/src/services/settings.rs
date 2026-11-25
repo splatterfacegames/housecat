@@ -123,6 +123,19 @@ pub fn get(db: &Database) -> Result<AppSettings, SettingsError> {
     }
 }
 
+/// The stored theme, if the settings were ever saved: a fresh install has
+/// none, and the window keeps its own default.
+pub fn stored_theme(db: &Database) -> Option<String> {
+    let conn = db.get().ok()?;
+    let stored: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
+        "SELECT value FROM app_settings WHERE key = 'settings'",
+        [],
+        |row| row.get(0),
+    ))
+    .ok()?;
+    stored.and_then(|json| serde_json::from_str::<AppSettings>(&json).ok()).map(|s| s.theme)
+}
+
 /// Save the whole record. Returns whether anything changed.
 pub fn save(db: &Database, settings: &AppSettings) -> Result<bool, SettingsError> {
     if get(db)? == *settings {
@@ -181,6 +194,62 @@ pub fn stored_keys() -> Vec<(&'static str, bool)> {
             (*provider, matches!(crate::secrets::get_secret_blocking(name), Ok(Some(value)) if !value.is_empty()))
         })
         .collect()
+}
+
+/// Ask a provider whether it answers, with the key stored for it and the
+/// endpoints in `settings` (the "Test" button, H-42). The key is read from
+/// the credential store here and goes nowhere else; the result names the
+/// provider and says whether it answered, never what the key is.
+pub fn test_provider(provider: &str, settings: &AppSettings) -> Result<String, String> {
+    use crate::mt::{DeepLProvider, MtProvider, OllamaProvider, OpenAIProvider};
+
+    let key = |name: &str| -> Result<String, String> {
+        let entry = KEY_NAMES
+            .iter()
+            .find(|(p, _)| *p == name)
+            .map(|(_, entry)| *entry)
+            .ok_or_else(|| format!("{name} has no key"))?;
+        match crate::secrets::get_secret_blocking(entry) {
+            Ok(Some(value)) if !value.is_empty() => Ok(value),
+            Ok(_) => Err(format!("No {name} key is stored. Type it in Settings and save first.")),
+            Err(error) => Err(format!("The credential store could not be read: {error}")),
+        }
+    };
+    let (label, built): (&str, Box<dyn MtProvider>) = match provider {
+        "deepl" => ("DeepL", Box::new(DeepLProvider::new(key("deepl")?))),
+        "openai" => ("OpenAI", Box::new(OpenAIProvider::new(key("openai")?, None))),
+        "openai_compatible" => {
+            if settings.openai_compatible_endpoint.trim().is_empty() {
+                return Err("Set the OpenAI-compatible endpoint first.".into());
+            }
+            let model = Some(settings.openai_compatible_model.clone()).filter(|m| !m.is_empty());
+            (
+                "The OpenAI-compatible server",
+                Box::new(
+                    OpenAIProvider::new(key("openai_compatible")?, model)
+                        .with_base_url(settings.openai_compatible_endpoint.trim().to_string()),
+                ),
+            )
+        }
+        "ollama" => (
+            "Ollama",
+            Box::new(OllamaProvider::new(Some(settings.ollama_endpoint.trim().to_string()), None)),
+        ),
+        other => return Err(format!("There is no provider {other}; use deepl, openai, openai_compatible or ollama.")),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let answered = runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(15), built.test_connection()).await
+    });
+    match answered {
+        Ok(Ok(true)) => Ok(format!("{label} answered. The connection works.")),
+        Ok(Ok(false)) => Err(format!("{label} answered but refused the connection. Check the key or the endpoint.")),
+        Ok(Err(error)) => Err(format!("{label} did not answer: {error}")),
+        Err(_) => Err(format!("{label} did not answer within 15 seconds.")),
+    }
 }
 
 #[cfg(test)]

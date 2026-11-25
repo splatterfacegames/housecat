@@ -34,6 +34,16 @@ pub(super) const ACTIONS: &[Action] = &[
         ),
         run: settings_set,
     },
+    Action {
+        spec: read(
+            "settings_test_provider",
+            "Test a machine translation provider",
+            "Ask `provider` (deepl, openai, openai_compatible or ollama) whether it answers, using              the key stored for it in the OS credential store and the endpoints in the editor              settings. Says whether it answered; the key itself is never read back.",
+            "H-42",
+            &[required("provider", ParamKind::Text, "deepl, openai, openai_compatible or ollama")],
+        ),
+        run: settings_test_provider,
+    },
 ];
 
 fn settings_failure(error: SettingsError) -> Failure {
@@ -81,4 +91,16 @@ fn settings_set(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         settings::save(db, &next).map_err(settings_failure)?;
     }
     Ok(json!({ "settings": to_value(&next)?, "changed": changed }))
+}
+
+fn settings_test_provider(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let current = settings::get(db).map_err(settings_failure)?;
+    let provider = args.text("provider").unwrap_or_default();
+    match settings::test_provider(provider, &current) {
+        Ok(said) => Ok(json!({ "provider": provider, "answered": true, "message": said })),
+        Err(said) => Err(Failure::new(
+            said,
+            "Store the provider's key in Settings (or set its environment variable for the command line), check its endpoint in settings_get, then test again.",
+        )),
+    }
 }

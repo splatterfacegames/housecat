@@ -451,6 +451,28 @@ journeys passed. The first run, before H-04: 10 steps, 2 of 2 journeys passed;
 a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
 has not run on the Linux runner yet.
 
+### Settings and keys (H-42)
+
+**Ctrl+,** or "Settings: editor, machine translation and keys" in the palette
+opens the Settings dialog (`ui/settings.slint`, glue in `src/settings.rs`):
+theme, font size, the Ollama endpoint, an OpenAI-compatible endpoint, and a
+password field for each key (DeepL, OpenAI, OpenAI-compatible) that says
+whether one is stored. Save sends each changed setting through the
+registry's `settings_set` and puts each typed key into the OS credential
+store (`secrets::set_secret_blocking`) under the names the headless binary's
+`keys.rs` reads, so the CLI and MCP find the same keys. A key is never shown
+again, never written to the settings record, and has no action: `settings_set`
+refuses a name that looks like a key, and `settings_get` says only whether a
+key is stored. A single space in a key field deletes the stored key. Cancel
+discards everything typed. "Test DeepL", "Test OpenAI-compatible" and "Test
+Ollama" run `settings_test_provider`, which asks the provider whether it
+answers with the stored key and says so without the key. The theme saved here
+is the one the window starts in.
+
+The self-test runs on an isolated credential service
+(`secrets::use_isolated_service`), deleted on exit, so it never reads or
+writes the real keys.
+
 ## IME check (automated)
 
 `crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`

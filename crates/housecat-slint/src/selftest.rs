@@ -81,6 +81,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-19", "Keep a card for each character"),
     ("H-11", "Show me what I translated before"),
     ("H-12", "Teach the TM when I confirm"),
+    ("H-42", "Set the editor up and store keys once"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -158,7 +159,77 @@ const STEPS: &[Step] = &[
     step("H-12", "Ctrl+Enter confirms and teaches the project memory exactly one unit", confirm_teaches_one_unit),
     step("H-12", "a confirmed line comes back for its repeat, from the project memory", repeat_is_offered_from_the_project_memory),
     step("H-12", "the repeat is its own unit, and confirming a line again adds nothing", confirming_a_known_line_teaches_nothing_new),
+    step("H-42", "Ctrl+, opens Settings on the stored settings, with no key stored", settings_open_by_key),
+    step("H-42", "Save puts a typed key in the credential store, never in the settings, and applies the theme", settings_store_a_key),
+    step("H-42", "Cancel discards a typed key", settings_cancel_discards),
+    step("H-42", "a key is never a setting, and Test says when a provider does not answer", settings_refuse_and_test),
 ];
+
+const SELFTEST_KEY: &str = "hc-selftest-not-a-real-key-42";
+
+fn settings_open_by_key(app: &App, _dir: &Path) -> Result<String, String> {
+    check(housecat_core::secrets::is_isolated(), "the self-test is not on an isolated credential service")?;
+    if !app.window.get_settings_open() {
+        chord(app, Key::Control, ",");
+    }
+    check(app.window.get_settings_open(), format!("{WAIT}Ctrl+, did not open Settings"))?;
+    let theme = app.window.get_settings_theme().to_string();
+    let stored = housecat_core::services::settings::get(&database(app)).map_err(|error| error.to_string())?;
+    check(theme == stored.theme, format!("the dialog shows theme {theme:?}, the settings say {:?}", stored.theme))?;
+    check(app.window.get_settings_deepl_state() == "not stored", "a DeepL key is already stored")?;
+    Ok(format!("theme {theme}; DeepL key not stored"))
+}
+
+fn settings_store_a_key(app: &App, _dir: &Path) -> Result<String, String> {
+    let w = &app.window;
+    w.set_settings_theme("light".into());
+    w.set_settings_deepl_key(SELFTEST_KEY.into());
+    w.invoke_settings_save();
+    let result = w.get_settings_result().to_string();
+    check(!w.get_settings_failed(), format!("Save failed: {result}"))?;
+    let stored = housecat_core::secrets::get_secret_blocking("deepl_api_key").map_err(|error| error.to_string())?;
+    check(stored.as_deref() == Some(SELFTEST_KEY), "the key is not in the credential store")?;
+    check(w.get_settings_deepl_key().is_empty(), "the typed key is still in the window")?;
+    check(w.get_settings_deepl_state() == "stored", "the dialog does not say the key is stored")?;
+    let record = housecat_core::services::settings::get(&database(app)).map_err(|error| error.to_string())?;
+    let json = serde_json::to_string(&record).map_err(|error| error.to_string())?;
+    check(!json.contains(SELFTEST_KEY), "the key reached the settings record")?;
+    check(record.theme == "light" && !app.dark.get(), "the theme was not saved and applied")?;
+    // The CLI and MCP read the same: settings_get says a key is stored.
+    let read = app.workspace.borrow().action("settings_get", serde_json::json!({}))?;
+    check(read["keys_stored"]["deepl"] == true, format!("settings_get says {}", read["keys_stored"]))?;
+    check(!read.to_string().contains(SELFTEST_KEY), "settings_get returned the key")?;
+    Ok(result)
+}
+
+fn settings_cancel_discards(app: &App, _dir: &Path) -> Result<String, String> {
+    let w = &app.window;
+    w.set_settings_openai_key("typed-then-cancelled".into());
+    w.invoke_settings_cancel();
+    check(!w.get_settings_open(), "Cancel did not close Settings")?;
+    let stored = housecat_core::secrets::get_secret_blocking("openai_api_key").map_err(|error| error.to_string())?;
+    check(stored.is_none(), "a cancelled key was stored")?;
+    check(w.get_settings_openai_key().is_empty(), "the cancelled key is still in the window")?;
+    Ok("cancelled; nothing stored".into())
+}
+
+fn settings_refuse_and_test(app: &App, _dir: &Path) -> Result<String, String> {
+    let refused = app
+        .workspace
+        .borrow()
+        .action("settings_set", serde_json::json!({ "name": "deepl_api_key", "value": "x" }));
+    check(refused.as_ref().is_err_and(|e| e.contains("keys are never settings")), format!("settings_set took a key: {refused:?}"))?;
+    let w = &app.window;
+    app.open_settings();
+    // Nothing listens on port 9, so the provider cannot answer.
+    w.set_settings_ollama_endpoint("http://127.0.0.1:9".into());
+    w.invoke_settings_save();
+    w.invoke_settings_test("ollama".into());
+    let said = w.get_settings_result().to_string();
+    check(w.get_settings_failed() && said.contains("did not answer"), format!("Test said {said:?}"))?;
+    w.invoke_settings_cancel();
+    Ok(said)
+}
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(what.into()) }
