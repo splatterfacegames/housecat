@@ -173,35 +173,23 @@ impl CanonicalPropagationRequest {
 
     fn scope_file_id(&self) -> Option<Uuid> {
         match self {
-            Self::Direct(request) => match &request.intent {
-                BatchEditIntent::Propagation { scope_file_id, .. } => *scope_file_id,
-            },
+            Self::Direct(request) => request.intent.scope_file_id(),
             Self::Grid(request) => request.scope_file_id,
-            Self::DirectV2(request) => match &request.intent {
-                BatchEditIntent::Propagation { scope_file_id, .. } => *scope_file_id,
-            },
+            Self::DirectV2(request) => request.intent.scope_file_id(),
             Self::GridV2(request) => request.scope_file_id,
         }
     }
 
     fn target_file_ids(&self) -> Vec<Option<Uuid>> {
         match self {
-            Self::Direct(request) => match &request.intent {
-                BatchEditIntent::Propagation { scope_file_id, .. } => {
-                    vec![*scope_file_id; request.changes.len()]
-                }
-            },
+            Self::Direct(request) => vec![request.intent.scope_file_id(); request.changes.len()],
             Self::Grid(request) => request
                 .groups
                 .iter()
                 .flat_map(|group| &group.targets)
                 .map(|target| Some(target.file_id))
                 .collect(),
-            Self::DirectV2(request) => match &request.intent {
-                BatchEditIntent::Propagation { scope_file_id, .. } => {
-                    vec![*scope_file_id; request.changes.len()]
-                }
-            },
+            Self::DirectV2(request) => vec![request.intent.scope_file_id(); request.changes.len()],
             Self::GridV2(request) => request
                 .groups
                 .iter()
@@ -350,7 +338,15 @@ pub fn apply_segment_batch(
         source_segment_id,
         source_expected_revision,
         scope_file_id,
-    } = &request.intent;
+    } = &request.intent
+    else {
+        return commit_rejection(
+            tx,
+            &operation,
+            "unsupported_intent",
+            "a schema-1 batch can only be a propagation; send a schema-2 batch",
+        );
+    };
     if source_expected_revision.0 < 0
         || request
             .changes
@@ -1292,26 +1288,27 @@ fn preflight_new_v1(
 
     let unrepresentable = match request {
         CanonicalKnownRequest::Direct(request) => {
-            let BatchEditIntent::Propagation {
-                source_segment_id,
-                source_expected_revision,
-                scope_file_id,
-            } = &request.intent;
-            let mut unrepresentable = raw_segment_is_unrepresentable_in_scope(
-                tx,
-                *source_segment_id,
-                *source_expected_revision,
-                request.project_id,
-                *scope_file_id,
-                None,
-            )?;
+            let scope_file_id = request.intent.scope_file_id();
+            let mut unrepresentable = match request.intent.donor() {
+                Some((source_segment_id, source_expected_revision)) => {
+                    raw_segment_is_unrepresentable_in_scope(
+                        tx,
+                        source_segment_id,
+                        source_expected_revision,
+                        request.project_id,
+                        scope_file_id,
+                        None,
+                    )?
+                }
+                None => false,
+            };
             for change in &request.changes {
                 unrepresentable |= raw_segment_is_unrepresentable_in_scope(
                     tx,
                     change.segment_id,
                     change.expected_revision,
                     request.project_id,
-                    *scope_file_id,
+                    scope_file_id,
                     None,
                 )?;
             }
@@ -1363,11 +1360,10 @@ fn new_v1_request_is_structurally_valid(
     }
     match request {
         CanonicalKnownRequest::Direct(request) => {
-            let BatchEditIntent::Propagation {
-                source_segment_id,
-                source_expected_revision,
-                ..
-            } = &request.intent;
+            // Only a propagation can be a schema-1 batch.
+            let Some((source_segment_id, source_expected_revision)) = request.intent.donor() else {
+                return false;
+            };
             if request.changes.is_empty()
                 || source_expected_revision.0 < 0
                 || request
@@ -1379,7 +1375,7 @@ fn new_v1_request_is_structurally_valid(
             }
             let mut target_ids = std::collections::HashSet::with_capacity(request.changes.len());
             request.changes.iter().all(|change| {
-                change.segment_id != *source_segment_id && target_ids.insert(change.segment_id)
+                change.segment_id != source_segment_id && target_ids.insert(change.segment_id)
             })
         }
         CanonicalKnownRequest::Grid(request) => {
@@ -2743,12 +2739,17 @@ fn recovered_identities(
             .filter(|segment| is_raw_in_scope(segment, project_id, scope_file_id))
             .map(|segment| segment.file_id))
     };
-    let direct = |source_segment_id: Uuid| -> Result<_, EditServiceError> {
-        let donors = vec![RecoveredSegmentIdentity {
-            project_id,
-            file_id: live_file(source_segment_id)?,
-            segment_id: source_segment_id,
-        }];
+    let direct = |source_segment_id: Option<Uuid>| -> Result<_, EditServiceError> {
+        let donors = source_segment_id
+            .map(|source_segment_id| {
+                Ok::<_, EditServiceError>(RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: live_file(source_segment_id)?,
+                    segment_id: source_segment_id,
+                })
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
         let targets = target_ids
             .iter()
             .map(|segment_id| {
@@ -2763,16 +2764,10 @@ fn recovered_identities(
     };
     match request {
         CanonicalPropagationRequest::Direct(request) => {
-            let BatchEditIntent::Propagation {
-                source_segment_id, ..
-            } = &request.intent;
-            direct(*source_segment_id)
+            direct(request.intent.donor().map(|(id, _)| id))
         }
         CanonicalPropagationRequest::DirectV2(request) => {
-            let BatchEditIntent::Propagation {
-                source_segment_id, ..
-            } = &request.intent;
-            direct(*source_segment_id)
+            direct(request.intent.donor().map(|(id, _)| id))
         }
         CanonicalPropagationRequest::Grid(request) => Ok((
             request
@@ -3904,11 +3899,17 @@ fn apply_segment_batch_v2_inner(
             "segment batch must contain at least one target",
         );
     }
+    if request.intent.donor().is_none() {
+        return apply_explicit_batch_v2(tx, request, &operation, failpoints);
+    }
     let BatchEditIntent::Propagation {
         source_segment_id,
         source_expected_revision,
         scope_file_id,
-    } = &request.intent;
+    } = &request.intent
+    else {
+        unreachable!("only a propagation has a donor")
+    };
     if source_expected_revision.0 < 0
         || request
             .changes
@@ -4057,6 +4058,118 @@ fn apply_segment_batch_v2_inner(
     }
     let outcome = apply_planned_changes_v2(&tx, &operation, &planned, failpoints.after_cas)?;
     complete_dispatch(&tx, request.project_id, &operation)?;
+    operation.commit.finish(tx)?;
+    Ok(outcome)
+}
+
+/// The state a change of a batch without a donor leaves its segment in, or
+/// why the change is refused: a replacement sets only the text of a present
+/// target; a pretranslation fills an absent target with a non-empty draft.
+/// The same rule plans the batch and checks its stored history.
+fn explicit_after_v2(
+    intent: &BatchEditIntent,
+    before: &SegmentSnapshotV2,
+    patch: &SegmentPatchV2,
+) -> Result<SegmentSnapshotV2, (&'static str, &'static str)> {
+    let TargetChangeV2::Set(text) = &patch.target else {
+        return Err(("invalid_batch_patch", "every change of this batch must set the target text"));
+    };
+    if text.contains('\0') {
+        return Err(("invalid_batch_patch", "a target cannot contain a NUL character"));
+    }
+    let rest_kept = patch.notes.is_keep()
+        && patch.locked.is_keep()
+        && patch.match_info.is_keep()
+        && patch.voice.is_keep()
+        && patch.append_note.is_none();
+    let mut after = before.clone();
+    match intent {
+        BatchEditIntent::Replace { .. } => {
+            if !(rest_kept && patch.status.is_keep()) {
+                return Err(("invalid_batch_patch", "a replacement changes only the target text"));
+            }
+            if !before.target_present {
+                return Err(("absent_target", "a replacement never touches an absent target"));
+            }
+            after.target = text.clone();
+        }
+        BatchEditIntent::Pretranslate { .. } => {
+            if !(rest_kept && matches!(patch.status, FieldChange::Set(SegmentStatus::Draft))) {
+                return Err(("invalid_batch_patch", "a pretranslation sets only the target text, as a draft"));
+            }
+            if text.is_empty() {
+                return Err(("invalid_batch_patch", "a pretranslation cannot fill a target with nothing"));
+            }
+            if before.target_present {
+                return Err(("present_target", "a pretranslation fills only absent targets"));
+            }
+            after.target = text.clone();
+            after.target_present = true;
+            after.status = SegmentStatus::Draft;
+        }
+        BatchEditIntent::Propagation { .. } => {
+            return Err(("invalid_batch_patch", "a propagation has a donor"));
+        }
+    }
+    Ok(after)
+}
+
+/// A schema-2 batch without a donor (find and replace, pretranslation): the
+/// caller's patches are explicit, every one is checked against
+/// [`explicit_after_v2`] and every revision before anything is written, and
+/// the whole batch is one operation with one undo.
+fn apply_explicit_batch_v2(
+    tx: Transaction<'_>,
+    request: &BatchSegmentEditRequestV2,
+    operation: &OperationEnvelope,
+    failpoints: BatchFailPoints<'_>,
+) -> Result<ApplyOutcome<BatchEditReceiptV2>, EditServiceError> {
+    if request.changes.iter().any(|change| change.expected_revision.0 < 0) {
+        return commit_rejection_v2(tx, operation, "invalid_revision", "expected revisions cannot be negative");
+    }
+    let scope_file_id = request.intent.scope_file_id();
+    let mut target_ids = std::collections::HashSet::with_capacity(request.changes.len());
+    let mut raw_targets = Vec::with_capacity(request.changes.len());
+    for change in &request.changes {
+        if !target_ids.insert(change.segment_id) {
+            return commit_rejection_v2(tx, operation, "duplicate_target", "batch target IDs must be unique");
+        }
+        let Some(target) = load_raw_live_segment(&tx, change.segment_id)? else {
+            return commit_rejection_v2(tx, operation, "target_not_found", "batch target does not exist");
+        };
+        if !is_raw_in_scope(&target, request.project_id, scope_file_id) {
+            return commit_rejection_v2(
+                tx,
+                operation,
+                "target_scope_mismatch",
+                "batch target is outside the declared project or file scope",
+            );
+        }
+        raw_targets.push((change, target));
+    }
+    let conflicts: Vec<Uuid> = raw_targets
+        .iter()
+        .filter_map(|(change, target)| (target.revision != change.expected_revision).then_some(change.segment_id))
+        .collect();
+    if !conflicts.is_empty() {
+        return commit_outcome_v2(tx, operation, ApplyOutcome::Conflict { entity_ids: conflicts });
+    }
+    if let Some(failpoint) = failpoints.before_projection {
+        failpoint()?;
+    }
+    let mut planned = Vec::with_capacity(raw_targets.len());
+    for (change, target_raw) in raw_targets {
+        let before = load_snapshot_v2(&tx, target_raw.segment_id)?;
+        if before.locked {
+            return commit_rejection_v2(tx, operation, "segment_locked", "locked segments cannot be changed");
+        }
+        match explicit_after_v2(&request.intent, &before, &change.patch) {
+            Ok(after) => planned.push(PlannedSegmentChangeV2 { expected_revision: change.expected_revision, after }),
+            Err((code, message)) => return commit_rejection_v2(tx, operation, code, message),
+        }
+    }
+    let outcome = apply_planned_changes_v2(&tx, operation, &planned, failpoints.after_cas)?;
+    complete_dispatch(&tx, request.project_id, operation)?;
     operation.commit.finish(tx)?;
     Ok(outcome)
 }
@@ -4771,22 +4884,28 @@ fn verify_original_history_v2(
                 "original receipt identity or before revision disagrees with its request",
             ));
         }
-        let requested_target = match &requested.patch.target {
-            TargetChangeV2::Set(target)
-                if valid_propagation_patch_v2(&requested.patch, target) && !target.is_empty() =>
-            {
-                target
-            }
-            _ => {
-                return Err(invalid_stored(
-                    "original propagation request contains an invalid patch",
-                ));
-            }
+        let mut expected_after = if request.intent.donor().is_some() {
+            let requested_target = match &requested.patch.target {
+                TargetChangeV2::Set(target)
+                    if valid_propagation_patch_v2(&requested.patch, target) && !target.is_empty() =>
+                {
+                    target
+                }
+                _ => {
+                    return Err(invalid_stored(
+                        "original propagation request contains an invalid patch",
+                    ));
+                }
+            };
+            let mut expected_after = received.before.clone();
+            expected_after.target = requested_target.clone();
+            expected_after.target_present = true;
+            expected_after.status = SegmentStatus::Draft;
+            expected_after
+        } else {
+            explicit_after_v2(&request.intent, &received.before, &requested.patch)
+                .map_err(|_| invalid_stored("original batch request contains an invalid patch"))?
         };
-        let mut expected_after = received.before.clone();
-        expected_after.target = requested_target.clone();
-        expected_after.target_present = true;
-        expected_after.status = SegmentStatus::Draft;
         let expected_changed = !same_editable_state_v2(&received.before, &expected_after)?;
         if received.changed != expected_changed {
             return Err(invalid_stored(

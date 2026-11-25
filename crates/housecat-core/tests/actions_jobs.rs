@@ -1,0 +1,169 @@
+//! Batches a person starts (H-13, H-14), through the registry: one batch,
+//! one step in history, one undo that restores exact values or refuses.
+
+use housecat_core::db::{Database, ProjectRepository};
+use housecat_core::models::{LanguageCode, Project};
+use housecat_core::services::actions;
+use serde_json::{json, Map, Value};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+struct World {
+    _dir: TempDir,
+    db: std::sync::Arc<Database>,
+    project_id: Uuid,
+    file_id: String,
+    segments: Vec<String>,
+}
+
+const SCENE: &str = "提灯が消えた。\n待って、ミカ！\nここの提灯は明るい。\n待って、ミカ！\n待って、ミカ！\n";
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let project_dir = dir.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let db = std::sync::Arc::new(Database::new(dir.path().join("housecat.db")).unwrap());
+    let project = Project::new(
+        "jobs".into(),
+        LanguageCode::new_unchecked("ja"),
+        LanguageCode::new_unchecked("en"),
+        project_dir.clone(),
+    );
+    ProjectRepository::new(&db).create_project(&project).unwrap();
+    let file = project_dir.join("scene.txt");
+    std::fs::write(&file, SCENE).unwrap();
+    let imported = actions::run(&db, "file_import", &args(json!({ "project_id": project.id, "file_path": file })), "test:local").unwrap();
+    let listed = actions::run(&db, "segment_list", &args(json!({ "project_id": project.id })), "test:local").unwrap();
+    let segments = listed["segments"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    World { _dir: dir, db, project_id: project.id, file_id: imported["file_id"].as_str().unwrap().to_string(), segments }
+}
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+fn run(w: &World, id: &str, value: Value) -> Result<Value, actions::Failure> {
+    actions::run(&w.db, id, &args(value), "test:local")
+}
+
+fn segment(w: &World, index: usize) -> Value {
+    run(w, "segment_get", json!({ "id": w.segments[index] })).unwrap()["current"].clone()
+}
+
+fn translate(w: &World, index: usize, text: &str) {
+    let current = segment(w, index);
+    run(
+        w,
+        "segment_edit_v2",
+        json!({
+            "segment_id": w.segments[index],
+            "operation_id": Uuid::new_v4(),
+            "expected_revision": current["revision"],
+            "patch": { "target": { "set": text } },
+        }),
+    )
+    .unwrap();
+}
+
+fn targets(w: &World) -> Vec<(String, bool, String)> {
+    (0..w.segments.len())
+        .map(|index| {
+            let s = segment(w, index);
+            (
+                s["target"].as_str().unwrap_or_default().to_string(),
+                s["target_present"].as_bool().unwrap_or(false),
+                s["status"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn replace_all_is_one_batch_with_one_undo() {
+    let w = world();
+    translate(&w, 0, "The lantern went out.");
+    translate(&w, 2, "This lantern is bright.");
+    let before = targets(&w);
+
+    let preview = run(&w, "segment_replace_all", json!({ "project_id": w.project_id, "find": "lantern", "replace": "paper lamp", "dry_run": true })).unwrap();
+    assert_eq!(preview["line_count"], 2, "{preview}");
+    assert_eq!(preview["changed"], false);
+    assert_eq!(targets(&w), before, "a dry run wrote");
+
+    let done = run(&w, "segment_replace_all", json!({ "project_id": w.project_id, "find": "lantern", "replace": "paper lamp", "request_key": "r1" })).unwrap();
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(done["line_count"], 2);
+    assert_eq!(segment(&w, 0)["target"], "The paper lamp went out.");
+    assert_eq!(segment(&w, 1)["target_present"], false, "an untranslated line was touched");
+
+    // The same request again finds the first run.
+    let again = run(&w, "segment_replace_all", json!({ "project_id": w.project_id, "find": "lantern", "replace": "paper lamp", "request_key": "r1" })).unwrap();
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(again["operation_id"], done["operation_id"]);
+
+    let history = run(&w, "batch_history", json!({ "project_id": w.project_id })).unwrap();
+    let batches = history["batches"].as_array().unwrap();
+    assert_eq!(batches.len(), 1, "{history}");
+    assert_eq!(batches[0]["label"], "Replace \"lantern\" with \"paper lamp\"");
+    assert_eq!(batches[0]["lines"], 2);
+
+    let undone = run(&w, "batch_undo", json!({ "project_id": w.project_id })).unwrap();
+    assert_eq!(undone["restored"], 2, "{undone}");
+    assert_eq!(targets(&w), before);
+    let history = run(&w, "batch_history", json!({ "project_id": w.project_id })).unwrap();
+    assert_eq!(history["batches"][0]["label"], "Undo: Replace \"lantern\" with \"paper lamp\"");
+    assert_eq!(history["batches"][1]["undone"], true);
+    let nothing = run(&w, "batch_undo", json!({ "project_id": w.project_id })).unwrap_err();
+    assert!(nothing.error.contains("no batch to undo"), "{nothing:?}");
+}
+
+#[test]
+fn an_undo_after_a_later_edit_refuses_and_writes_nothing() {
+    let w = world();
+    translate(&w, 0, "The lantern went out.");
+    translate(&w, 2, "This lantern is bright.");
+    run(&w, "segment_replace_all", json!({ "project_id": w.project_id, "find": "lantern", "replace": "lamp" })).unwrap();
+    translate(&w, 2, "This lamp is very bright.");
+    let after_edit = targets(&w);
+    let refused = run(&w, "batch_undo", json!({ "project_id": w.project_id })).unwrap_err();
+    assert!(refused.error.contains("Nothing was undone"), "{refused:?}");
+    assert!(!refused.next.is_empty());
+    assert_eq!(targets(&w), after_edit, "a refused undo wrote");
+}
+
+#[test]
+fn pretranslate_fills_only_empty_lines_as_drafts_in_one_batch() {
+    let w = world();
+    let tm = run(&w, "tm_create", json!({ "name": "Work", "source_lang": "ja", "target_lang": "en", "tm_type": "project" })).unwrap();
+    let tm_id = tm["id"].as_str().unwrap().to_string();
+    run(&w, "project_tm_link", json!({ "project_id": w.project_id, "tm_id": tm_id })).unwrap();
+    // Teach the memory one line by confirming it, then clear nothing else.
+    translate(&w, 1, "Wait, Mika!");
+    let s1 = segment(&w, 1);
+    run(&w, "segment_confirm", json!({ "segment_id": w.segments[1], "operation_id": Uuid::new_v4(), "expected_revision": s1["revision"] })).unwrap();
+    translate(&w, 3, "Hold on, Mika!");
+    let before = targets(&w);
+
+    let done = run(&w, "file_pretranslate", json!({ "project_id": w.project_id, "file_id": w.file_id })).unwrap();
+    assert_eq!(done["line_count"], 1, "{done}");
+    let after = targets(&w);
+    assert_eq!(after[4], ("Wait, Mika!".to_string(), true, "draft".to_string()));
+    assert_eq!(after[3], before[3], "a translated line was overwritten");
+    assert_eq!(after[1], before[1], "a confirmed line was changed");
+
+    run(&w, "batch_undo", json!({ "project_id": w.project_id })).unwrap();
+    assert_eq!(targets(&w), before);
+}
+
+#[test]
+fn fill_repeats_copies_into_empty_repeats_only() {
+    let w = world();
+    translate(&w, 1, "Wait, Mika!");
+    translate(&w, 3, "Hold on, Mika!");
+    let done = run(&w, "segment_fill_repeats", json!({ "project_id": w.project_id, "segment_id": w.segments[1] })).unwrap();
+    assert_eq!(done["line_count"], 1, "{done}");
+    assert_eq!(done["skipped"][0]["reason"], "has its own translation");
+    assert_eq!(segment(&w, 4)["target"], "Wait, Mika!");
+    assert_eq!(segment(&w, 3)["target"], "Hold on, Mika!");
+    assert_eq!(run(&w, "batch_history", json!({ "project_id": w.project_id })).unwrap()["batches"][0]["label"], "Fill repeats");
+}

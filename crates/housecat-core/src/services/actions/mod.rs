@@ -38,6 +38,7 @@ mod cards;
 mod character;
 mod file;
 mod glossary;
+mod jobs;
 mod kit;
 mod links;
 mod project;
@@ -68,6 +69,7 @@ const AREAS: &[&[Action]] = &[
     file::ACTIONS,
     segment::ACTIONS,
     batch::ACTIONS,
+    jobs::ACTIONS,
     tm::ACTIONS,
     glossary::ACTIONS,
     links::ACTIONS,

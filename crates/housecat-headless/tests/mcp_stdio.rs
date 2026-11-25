@@ -113,6 +113,11 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_batch_v2",
     "segment_grid_v2",
     "segment_undo_v2",
+    "segment_replace_all",
+    "file_pretranslate",
+    "segment_fill_repeats",
+    "batch_history",
+    "batch_undo",
     "segment_resume_v2",
 ];
 

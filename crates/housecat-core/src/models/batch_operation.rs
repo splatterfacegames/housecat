@@ -20,6 +20,51 @@ pub enum BatchEditIntent {
         /// `None` is project-wide; `Some(file)` confines donor and targets.
         scope_file_id: Option<Uuid>,
     },
+    /// Find and replace (journey H-14). Every change sets only the target
+    /// text of a target that is present; `find` and `replace` are kept so
+    /// history can say what the batch did.
+    Replace {
+        find: String,
+        replace: String,
+        /// `None` is project-wide; `Some(file)` confines the targets.
+        scope_file_id: Option<Uuid>,
+    },
+    /// Pretranslation from the memory (journey H-13). Every change fills an
+    /// absent target with a non-empty text as a draft.
+    Pretranslate {
+        /// `None` is project-wide; `Some(file)` confines the targets.
+        scope_file_id: Option<Uuid>,
+    },
+}
+
+impl BatchEditIntent {
+    /// The file the batch is confined to, if any.
+    pub fn scope_file_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Propagation { scope_file_id, .. }
+            | Self::Replace { scope_file_id, .. }
+            | Self::Pretranslate { scope_file_id } => *scope_file_id,
+        }
+    }
+
+    /// The donor segment and its expected revision, for a propagation.
+    pub fn donor(&self) -> Option<(Uuid, RevisionToken)> {
+        match self {
+            Self::Propagation { source_segment_id, source_expected_revision, .. } => {
+                Some((*source_segment_id, *source_expected_revision))
+            }
+            Self::Replace { .. } | Self::Pretranslate { .. } => None,
+        }
+    }
+
+    /// A short label for history: what the batch did.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Propagation { .. } => "Fill repeats".to_string(),
+            Self::Replace { find, replace, .. } => format!("Replace \"{find}\" with \"{replace}\""),
+            Self::Pretranslate { .. } => "Pretranslate".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
