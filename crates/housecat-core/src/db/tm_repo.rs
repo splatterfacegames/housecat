@@ -825,6 +825,33 @@ pub fn find_confirmed_tu(
     Ok(result)
 }
 
+/// A unit in `tm_id` with exactly this source, target and voice scope, if
+/// there is one. A confirm of a repeated line finds the unit the first
+/// confirm wrote and does not add a second copy of the same pair.
+pub fn find_tu_with_text(
+    conn: &Connection,
+    tm_id: &Uuid,
+    source: &str,
+    target: &str,
+    character_key: Option<&str>,
+    phase_key: Option<&str>,
+) -> DbResult<Option<TranslationUnit>> {
+    let result = conn
+        .query_row(
+            r#"
+            SELECT * FROM translation_units
+            WHERE tm_id = ?1 AND source = ?2 AND target = ?3
+              AND voice_character_key IS ?4 AND voice_phase_key IS ?5
+            ORDER BY created_at, id
+            LIMIT 1
+            "#,
+            params![tm_id.to_string(), source, target, character_key, phase_key],
+            TmRepository::row_to_tu,
+        )
+        .optional()?;
+    Ok(result)
+}
+
 fn tm_type_to_str(tm_type: &TmType) -> &'static str {
     match tm_type {
         TmType::Master => "master",

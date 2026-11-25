@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::core::{TmContext, TmEngine, TmEngineConfig, TmEngineError, VoiceLookup};
 use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
-use crate::models::{LanguageCode, LanguageError, Segment, VoiceScope};
+use crate::models::{LanguageCode, LanguageError, Segment, TmSourceType, TmType, VoiceScope};
 use crate::services::voice::{self, VoiceError};
 
 // Re-exported so callers need only one import to name a lookup and its result.
@@ -310,8 +310,38 @@ pub fn find_matches(
         voice: resolve_voice(db, query, project_uuid)?,
     };
 
-    let matches = engine.find_matches(&query.source_text, &source, &target, &tm_uuids, &context)?;
+    let mut matches = engine.find_matches(&query.source_text, &source, &target, &tm_uuids, &context)?;
+    label_origins(db, &mut matches)?;
     Ok(matches)
+}
+
+/// Say which kind of memory each match came from. The engine leaves
+/// `tm_source` unset (and sets `from_project_tm` only on context matches), so
+/// without this every front end had to guess, and a project memory's exact
+/// match was shown as the master's. An origin the engine did set is kept.
+fn label_origins(db: &Arc<Database>, matches: &mut [TmMatch]) -> Result<(), TmMatchError> {
+    let repo = crate::db::TmRepository::new(db);
+    let mut types: HashMap<Uuid, Option<TmType>> = HashMap::new();
+    for found in matches.iter_mut() {
+        let tm_type = match types.get(&found.tu.tm_id) {
+            Some(known) => *known,
+            None => {
+                let known = repo.get_tm(&found.tu.tm_id)?.map(|tm| tm.tm_type);
+                types.insert(found.tu.tm_id, known);
+                known
+            }
+        };
+        let Some(tm_type) = tm_type else { continue };
+        if found.tm_source.is_none() {
+            found.tm_source = Some(match tm_type {
+                TmType::Master => TmSourceType::Master,
+                TmType::Project => TmSourceType::Project,
+                TmType::Reference => TmSourceType::Reference,
+            });
+        }
+        found.from_project_tm = tm_type == TmType::Project;
+    }
+    Ok(())
 }
 
 /// Search TM source and target text for a substring.
@@ -477,6 +507,46 @@ mod tests {
             segment_id: None,
             voice_scope: Some(VoiceScope::new("miyako", "p3-yandere")),
         }
+    }
+
+    /// Every match says which kind of memory it came from: the same line in
+    /// a master and in a project memory comes back once labelled each way.
+    #[test]
+    fn every_match_names_the_kind_of_memory_it_came_from() {
+        let (db, project, master) = voice_fixture(VoiceSettings::default());
+        let repo = TmRepository::new(&db);
+        let mut working = TranslationMemory::new_master(
+            "Working".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        working.tm_type = TmType::Project;
+        repo.create_tm(&working).unwrap();
+        repo.add_tu(&TranslationUnit::new(
+            working.id,
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            "きらい".to_string(),
+            "I hate it.".to_string(),
+        ))
+        .unwrap();
+
+        let matches = find_matches(
+            &db,
+            &TmMatchQuery {
+                tm_ids: vec![master.id.to_string(), working.id.to_string()],
+                voice_scope: None,
+                ..scoped_query(&project, &master)
+            },
+        )
+        .unwrap();
+
+        let origin = |target: &str| {
+            let found = matches.iter().find(|found| found.tu.target == target).expect(target);
+            (found.tm_source, found.from_project_tm)
+        };
+        assert_eq!(origin("I don't like it..."), (Some(TmSourceType::Master), false));
+        assert_eq!(origin("I hate it."), (Some(TmSourceType::Project), true));
     }
 
     /// With `voice.enabled == false` — the default — a query that explicitly

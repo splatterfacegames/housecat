@@ -14,7 +14,10 @@ use housecat_core::models::{
     ActorId, ApplyOutcome, EditSegmentRequest, FieldChange, OperationId, Project, ProjectFile,
     RevisionToken, Segment, SegmentPatch, SegmentStatus,
 };
+use housecat_core::models::TmMatch;
+use housecat_core::services::confirm::{self, ConfirmError, ConfirmReceipt, ConfirmRequest};
 use housecat_core::services::edit;
+use housecat_core::services::tm_match::{self, TmMatchQuery};
 use uuid::Uuid;
 
 /// The actor recorded on every edit made from this shell. The Tauri shell
@@ -133,6 +136,9 @@ pub struct Workspace {
     pub files: Vec<ProjectFile>,
     pub file: Option<usize>,
     pub segments: Vec<Segment>,
+    /// What the last confirm did, for the status line: whether the project
+    /// memory learned the line, and why not when it did not.
+    pub last_confirm: Option<ConfirmReceipt>,
 }
 
 impl Workspace {
@@ -144,6 +150,7 @@ impl Workspace {
             files: Vec::new(),
             file: None,
             segments: Vec::new(),
+            last_confirm: None,
         };
         workspace.refresh_projects()?;
         Ok(workspace)
@@ -423,27 +430,73 @@ impl Workspace {
         )
     }
 
-    /// Confirm `row`: save `text` if it differs and mark the segment
-    /// reviewed, in one operation. `reviewed` is what the Tauri shell's
-    /// confirm sets.
+    /// Confirm `row` with `text`: one journalled operation through
+    /// `services::confirm` saves the text if it differs, marks the segment
+    /// reviewed and teaches the project memory the line (journey H-12). The
+    /// Tauri shell's Ctrl+Enter and the `segment_confirm` action call the
+    /// same service. It presents the revision this window last read, so a
+    /// write from elsewhere since is a conflict, not an overwrite.
+    ///
+    /// Returns whether anything changed.
     pub fn confirm(&mut self, row: usize, text: &str) -> Result<bool, EditProblem> {
         let segment = self.segments.get(row).ok_or(EditProblem::NoSuchRow)?;
-        let target = if segment.target == text {
-            FieldChange::Keep
-        } else {
-            FieldChange::Set(text.to_string())
-        };
-        if target.is_keep() && segment.status == SegmentStatus::Reviewed {
+        // A confirmed line confirmed again unchanged writes nothing, not even
+        // a ledger operation.
+        if segment.target == text && segment.target_present && segment.status == SegmentStatus::Reviewed {
             return Ok(false);
         }
-        self.apply(
-            row,
-            SegmentPatch {
-                target,
-                status: FieldChange::Set(SegmentStatus::Reviewed),
-                ..SegmentPatch::default()
-            },
-        )
+        let segment_id = segment.id;
+        let request = ConfirmRequest {
+            segment_id,
+            actor_id: ActorId(ACTOR.to_string()),
+            operation_id: OperationId(Uuid::new_v4()),
+            expected_revision: Some(RevisionToken(segment.revision)),
+            policy: None,
+            target: Some(text.to_string()),
+        };
+        match confirm::confirm_segment(&self.db, &request) {
+            Ok(receipt) => {
+                let changed = receipt.status_changed || receipt.learned;
+                self.reload_row(row, segment_id)?;
+                self.last_confirm = Some(receipt);
+                Ok(changed)
+            }
+            Err(ConfirmError::RevisionConflict { .. }) => {
+                self.reload_row(row, segment_id)?;
+                Err(EditProblem::Conflict)
+            }
+            Err(ConfirmError::SegmentLocked(_)) => Err(EditProblem::Rejected {
+                code: "locked".into(),
+                message: "this segment is locked".into(),
+            }),
+            Err(error) => Err(EditProblem::Failed(error.to_string())),
+        }
+    }
+
+    /// The translation memory's matches for `row`, best first, in the
+    /// product's order (102%, 101%, 100%, out of voice, fuzzy), from the
+    /// memories linked to the project. The same service the Tauri
+    /// `find_tm_matches` command and the `tm_find_matches` action call.
+    pub fn matches(&self, row: usize) -> Result<Vec<TmMatch>, String> {
+        let (Some(project), Some(segment)) = (self.current_project(), self.segments.get(row)) else {
+            return Ok(Vec::new());
+        };
+        let neighbour = |index: Option<usize>| {
+            index.and_then(|index| self.segments.get(index)).map(|segment| segment.source.clone())
+        };
+        let query = TmMatchQuery {
+            source_text: segment.source.clone(),
+            source_lang: project.source_lang.to_string(),
+            target_lang: project.target_lang.to_string(),
+            tm_ids: Vec::new(),
+            project_id: project.id.to_string(),
+            preceding_source: neighbour(row.checked_sub(1)),
+            following_source: neighbour(Some(row + 1)),
+            fuzzy_threshold: None,
+            segment_id: Some(segment.id.to_string()),
+            voice_scope: None,
+        };
+        tm_match::find_matches(&self.db, &query).map_err(|error| error.to_string())
     }
 
     /// The next row after `row` that still needs a translation, wrapping

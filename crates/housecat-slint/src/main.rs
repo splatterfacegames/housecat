@@ -9,6 +9,7 @@
 
 mod characters;
 mod selftest;
+mod tm;
 mod workspace;
 
 use std::cell::{Cell, RefCell};
@@ -171,6 +172,8 @@ struct App {
     /// Used only by the self-test: whether a step that waits has already
     /// pressed its key, so a retry does not press it again.
     selftest_flag: Cell<bool>,
+    /// The targets of the matches on screen, in their order, for Ctrl+digit.
+    matches: RefCell<Vec<String>>,
 }
 
 impl App {
@@ -297,7 +300,75 @@ impl App {
         self.refresh_tags(&source, &target);
         self.window.set_target_text(target.into());
         self.announce_row(row);
+        self.refresh_matches(row);
         self.refresh_status();
+    }
+
+    /// Show the translation memory's matches for `row` (journey H-11).
+    fn refresh_matches(&self, row: usize) {
+        let found = self.workspace.borrow().matches(row);
+        let (views, announcement, empty) = match found {
+            Ok(found) => {
+                let views: Vec<TmMatchView> = found
+                    .iter()
+                    .enumerate()
+                    .map(|(index, found)| TmMatchView {
+                        title: tm::title(index, found).into(),
+                        source: found.tu.source.as_str().into(),
+                        target: found.tu.target.as_str().into(),
+                        out_of_voice: found.match_type == housecat_core::models::TmMatchType::ExactOutOfVoice,
+                    })
+                    .collect();
+                let empty = if self.workspace.borrow().segments.is_empty() {
+                    "Open a segment to see what the memory holds for it."
+                } else {
+                    "No matches in the memories linked to this project."
+                };
+                (views, tm::announcement(&found), empty.to_string())
+            }
+            Err(error) => (Vec::new(), String::new(), format!("The memory could not be searched: {error}")),
+        };
+        *self.matches.borrow_mut() = views.iter().map(|view| view.target.to_string()).collect();
+        self.window.set_tm_matches(ModelRc::new(VecModel::from(views)));
+        self.window.set_tm_empty_text(empty.into());
+        self.window.set_tm_announcement(announcement.into());
+    }
+
+    /// Replace the target with match `index`, as one undoable edit. The
+    /// translator still confirms it: nothing is confirmed by inserting.
+    fn insert_match(&self, index: usize) {
+        if self.window.get_target_read_only() || self.window.get_characters_open() {
+            return;
+        }
+        let Some(target) = self.matches.borrow().get(index).cloned() else {
+            drop(self.toasts.info(format!("There is no match {}.", index + 1)));
+            return;
+        };
+        self.window.invoke_focus_target();
+        self.window.invoke_replace_target(target.into());
+    }
+
+    /// Say what the last confirm taught the memory (journey H-12).
+    fn show_learned(&self) {
+        use housecat_core::services::confirm::NotLearned;
+        let workspace = self.workspace.borrow();
+        let text = match &workspace.last_confirm {
+            None => String::new(),
+            Some(receipt) if receipt.learned => "Confirmed. The project memory learned this line.".to_string(),
+            Some(receipt) => match receipt.not_learned {
+                Some(NotLearned::NoEligibleProjectTm) => {
+                    "Confirmed. Nothing was learned: no writable project memory is linked to this project.".to_string()
+                }
+                Some(NotLearned::EmptyTarget) => "Confirmed. Nothing was learned: the translation is empty.".to_string(),
+                Some(NotLearned::EmptySource) => "Confirmed. Nothing was learned: the source is empty.".to_string(),
+                None if receipt.tm.is_some() => {
+                    "Confirmed. The project memory already held this line.".to_string()
+                }
+                None => "Confirmed.".to_string(),
+            },
+        };
+        drop(workspace);
+        self.window.set_tm_learned(text.into());
     }
 
     /// Mark the target's tags and placeholders and count them against the
@@ -565,6 +636,7 @@ impl App {
         self.model.notify.row_changed(row);
         match result {
             Ok(_) => {
+                self.show_learned();
                 let next = self.workspace.borrow().next_untranslated(row);
                 let count = self.workspace.borrow().segments.len();
                 match next {
@@ -726,6 +798,25 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             Box::new(App::close_characters),
         ),
     ];
+    // Ctrl+1 to Ctrl+9 insert the translation memory's match of that number.
+    let mut actions = actions;
+    let mut tm_ids: Vec<String> = Vec::new();
+    for index in 0..tm::SHORTCUTS {
+        let id = format!("tm.insert-{}", index + 1);
+        let weak = Rc::downgrade(app);
+        actions.push(
+            Action::new(id.as_str(), format!("Insert translation memory match {}", index + 1).as_str())
+                .group("Translation memory")
+                .shortcut(format!("Ctrl {}", index + 1).as_str())
+                .on_invoke(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.insert_match(index);
+                    }
+                }),
+        );
+        tm_ids.push(id);
+    }
+    let tm_items: Vec<&str> = tm_ids.iter().map(String::as_str).collect();
     // Every registry action the window can supply the arguments for is a
     // command: in the palette (Ctrl+K) and under the Actions menu. Nothing
     // here names one; a new registry entry appears by itself.
@@ -781,6 +872,7 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     "characters.close",
                 ],
             ),
+            menu("tm", "Memory", &tm_items),
             menu("actions", "Actions", &registry_items),
         ],
     ))
@@ -848,6 +940,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         form: RefCell::new(None),
         characters: RefCell::new(characters::Characters::default()),
         selftest_flag: Cell::new(false),
+        matches: RefCell::new(Vec::new()),
     });
     let window = &app.window;
     window.set_theme(theme);

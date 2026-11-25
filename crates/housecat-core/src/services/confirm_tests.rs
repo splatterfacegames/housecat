@@ -77,6 +77,7 @@ fn segment(fx: &Fixture, idx: u32, source: &str, target: &str, present: bool) ->
 
 fn request(segment_id: Uuid) -> ConfirmRequest {
     ConfirmRequest {
+        target: None,
         segment_id,
         actor_id: ActorId("test:reviewer".to_string()),
         operation_id: OperationId(Uuid::new_v4()),
@@ -378,6 +379,7 @@ fn an_explicit_read_only_destination_rolls_the_confirm_back() {
     let result = confirm_segment(
         &fx.db,
         &ConfirmRequest {
+            target: None,
             policy: Some(ConfirmTmPolicy::ProjectResource { tm_id: locked.id }),
             ..request(seg.id)
         },
@@ -407,6 +409,7 @@ fn an_explicit_master_destination_rolls_the_confirm_back() {
     let result = confirm_segment(
         &fx.db,
         &ConfirmRequest {
+            target: None,
             policy: Some(ConfirmTmPolicy::ProjectResource { tm_id: master.id }),
             ..request(seg.id)
         },
@@ -459,6 +462,7 @@ fn a_stale_revision_is_a_conflict_and_writes_nothing() {
     let result = confirm_segment(
         &fx.db,
         &ConfirmRequest {
+            target: None,
             expected_revision: Some(RevisionToken(7)),
             ..request(seg.id)
         },
@@ -739,6 +743,7 @@ fn replaying_a_confirm_writes_nothing_new() {
     memory(&fx, "project", TmType::Project, Some((0, false)));
     let seg = segment(&fx, 0, "きらい", "I hate you.", true);
     let req = ConfirmRequest {
+        target: None,
         expected_revision: Some(RevisionToken(0)),
         ..request(seg.id)
     };
@@ -777,4 +782,87 @@ fn a_retry_under_a_bound_id_at_a_new_revision_is_refused() {
         "{result:?}"
     );
     assert_eq!((journal_counts(&fx), units(&fx)), after_first);
+}
+
+/// Confirming with a new text sets it and learns it in one journalled
+/// operation: one revision, one operation row, and the unit holds the new
+/// text, not what the row held before.
+#[test]
+fn a_confirm_with_a_new_text_saves_and_learns_it_in_one_operation() {
+    let fx = fixture();
+    memory(&fx, "project", TmType::Project, Some((0, false)));
+    let seg = segment(&fx, 0, "おはよう", "", false);
+
+    let receipt = confirm_segment(
+        &fx.db,
+        &ConfirmRequest { target: Some("Good morning.".to_string()), ..request(seg.id) },
+    )
+    .unwrap();
+
+    assert!(receipt.status_changed && receipt.learned, "{receipt:?}");
+    assert_eq!(receipt.revision, RevisionToken(1));
+    let stored = crate::db::SegmentRepository::new(&fx.db).get_segment(&seg.id).unwrap().unwrap();
+    assert_eq!(stored.target, "Good morning.");
+    assert!(stored.target_present);
+    assert_eq!(stored.status, SegmentStatus::Reviewed);
+    let rows = units(&fx);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["target"], "Good morning.");
+    let conn = fx.db.get().unwrap();
+    let operations: i64 = conn.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0)).unwrap();
+    assert_eq!(operations, 1);
+    drop(conn);
+
+    // The same text again changes nothing and learns nothing new.
+    let again = confirm_segment(
+        &fx.db,
+        &ConfirmRequest { target: Some("Good morning.".to_string()), ..request(seg.id) },
+    )
+    .unwrap();
+    assert!(!again.status_changed && !again.learned, "{again:?}");
+    assert_eq!(units(&fx).len(), 1);
+}
+
+/// A stale confirm with a new text writes neither the text nor the status.
+#[test]
+fn a_stale_confirm_with_a_new_text_writes_nothing() {
+    let fx = fixture();
+    memory(&fx, "project", TmType::Project, Some((0, false)));
+    let seg = segment(&fx, 0, "おはよう", "Morning.", true);
+
+    let result = confirm_segment(
+        &fx.db,
+        &ConfirmRequest {
+            target: Some("Good morning.".to_string()),
+            expected_revision: Some(RevisionToken(3)),
+            ..request(seg.id)
+        },
+    );
+
+    assert!(matches!(result, Err(ConfirmError::RevisionConflict { .. })), "{result:?}");
+    let stored = crate::db::SegmentRepository::new(&fx.db).get_segment(&seg.id).unwrap().unwrap();
+    assert_eq!(stored.target, "Morning.");
+    assert_eq!(segment_state(&fx, &seg.id), ("translated".to_string(), 0));
+    assert!(units(&fx).is_empty());
+}
+
+/// A repeated line confirmed with the same text is not learned twice: the
+/// memory keeps one unit for the pair, and the second receipt says so.
+#[test]
+fn a_repeat_confirmed_with_the_same_text_is_learned_once() {
+    let fx = fixture();
+    memory(&fx, "project", TmType::Project, Some((0, false)));
+    let first = segment(&fx, 0, "また明日。", "See you tomorrow.", true);
+    let repeat = segment(&fx, 1, "また明日。", "See you tomorrow.", true);
+
+    let one = confirm_segment(&fx.db, &request(first.id)).unwrap();
+    let two = confirm_segment(&fx.db, &request(repeat.id)).unwrap();
+
+    assert!(one.learned, "{one:?}");
+    assert!(two.status_changed && !two.learned, "{two:?}");
+    assert_eq!(units(&fx).len(), 1);
+    // A different translation of the same line is a new unit.
+    let other = segment(&fx, 2, "また明日。", "Until tomorrow.", true);
+    assert!(confirm_segment(&fx.db, &request(other.id)).unwrap().learned);
+    assert_eq!(units(&fx).len(), 2);
 }
