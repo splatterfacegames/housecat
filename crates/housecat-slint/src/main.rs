@@ -12,6 +12,7 @@ mod characters;
 mod kits;
 mod review;
 mod plurals;
+mod jobs;
 mod selftest;
 mod settings;
 mod tm;
@@ -196,6 +197,12 @@ struct App {
     plurals: RefCell<plurals::Plurals>,
     /// The settings as the Settings dialog last read them (H-42).
     settings: RefCell<settings::Loaded>,
+    /// The list screen that is open (checkpoints, history, find, recovered
+    /// work), if one is.
+    jobs: RefCell<Option<jobs::Jobs>>,
+    /// Projects whose kept work has been offered in this run: it is offered
+    /// on the first open after a launch, not on every reopen.
+    offered: RefCell<std::collections::HashSet<uuid::Uuid>>,
 }
 
 impl App {
@@ -321,6 +328,7 @@ impl App {
     /// Push the project and file lists and the status bar to the window.
     fn refresh_lists(&self) {
         let workspace = self.workspace.borrow();
+        self.window.set_first_run(workspace.projects.is_empty());
         self.window.set_projects(Self::entries(
             workspace
                 .projects
@@ -395,6 +403,7 @@ impl App {
 
     /// Load `row` into the source pane and the target editor.
     fn show_row(&self, row: usize) {
+        self.workspace.borrow_mut().active_row = row;
         let workspace = self.workspace.borrow();
         let (source, target, locked) = workspace
             .segments
@@ -618,7 +627,10 @@ impl App {
         let result = self.workspace.borrow_mut().set_target(row, &text);
         self.model.notify.row_changed(row);
         let saved = match result {
-            Ok(_) => true,
+            Ok(_) => {
+                self.workspace.borrow().clear_draft(row);
+                true
+            }
             Err(problem) => {
                 self.toasts.error(problem.to_string());
                 false
@@ -632,6 +644,7 @@ impl App {
         let row = self.window.get_current_row().max(0) as usize;
         self.refresh_tags(&self.current_source(), &text);
         self.refresh_terms(&self.current_source(), &text);
+        self.workspace.borrow().record_draft(row, &text);
         *self.pending.borrow_mut() = Some((row, text));
         let weak = Rc::downgrade(self);
         self.autosave
@@ -655,11 +668,167 @@ impl App {
             return;
         }
         let result = self.workspace.borrow_mut().open_project(index);
+        let opened = result.is_ok();
         if let Err(message) = result {
             self.toasts.error(message);
         }
         self.refresh_lists();
         self.reset_grid();
+        if opened {
+            self.offer_recovered_work();
+        }
+    }
+
+    /// H-30: on opening a project, say what was kept from a run that did
+    /// not end cleanly, before anything else is done, and open the list.
+    fn offer_recovered_work(&self) {
+        let Some(project) = self.workspace.borrow().current_project().map(|p| p.id) else { return };
+        if !self.offered.borrow_mut().insert(project) {
+            return;
+        }
+        let found = jobs::Jobs::load(&self.workspace.borrow(), jobs::Mode::Recovered, "");
+        if let Ok(found) = found {
+            if !found.rows.is_empty() {
+                let drafts = found.rows.iter().filter(|row| row["kind"] == "draft").count();
+                let batches = found.rows.len() - drafts;
+                drop(self.toasts.warning(format!(
+                    "HouseCat kept {drafts} unsaved draft(s) and {batches} unfinished batch(es) from last time."
+                )));
+                self.show_jobs(found, String::new(), false);
+            }
+        }
+    }
+
+    /// Open a list screen.
+    pub fn open_jobs(&self, mode: jobs::Mode) {
+        if !self.flush() {
+            return;
+        }
+        let query = if mode == jobs::Mode::Find { self.window.get_jobs_query().to_string() } else { String::new() };
+        match jobs::Jobs::load(&self.workspace.borrow(), mode, &query) {
+            Ok(found) => self.show_jobs(found, String::new(), false),
+            Err(error) => drop(self.toasts.error(error)),
+        }
+    }
+
+    fn show_jobs(&self, found: jobs::Jobs, note: String, failed: bool) {
+        let w = &self.window;
+        w.set_jobs_title(found.title().into());
+        w.set_jobs_has_query(found.mode == jobs::Mode::Find);
+        w.set_jobs_entries(Self::entries(found.entries()));
+        let current = w.get_jobs_current().clamp(0, (found.rows.len() as i32 - 1).max(0));
+        w.set_jobs_current(current);
+        w.set_jobs_empty(found.empty().into());
+        w.set_jobs_hint(found.hint().into());
+        w.set_jobs_primary_label(found.primary().into());
+        w.set_jobs_note(note.into());
+        w.set_jobs_note_failed(failed);
+        *self.jobs.borrow_mut() = Some(found);
+        w.set_jobs_open(true);
+    }
+
+    /// The list again, after a write, with what the write did.
+    fn reload_jobs(&self, note: String, failed: bool) {
+        let mode = self.jobs.borrow().as_ref().map(|jobs| jobs.mode.clone());
+        let Some(mode) = mode else { return };
+        let query = self.window.get_jobs_query().to_string();
+        match jobs::Jobs::load(&self.workspace.borrow(), mode, &query) {
+            Ok(found) => self.show_jobs(found, note, failed),
+            Err(error) => {
+                self.window.set_jobs_note(error.into());
+                self.window.set_jobs_note_failed(true);
+            }
+        }
+    }
+
+    fn jobs_step(&self, step: Result<jobs::Step, String>) {
+        match step {
+            Ok(jobs::Step::Show(mode)) => {
+                self.window.set_jobs_current(0);
+                self.open_jobs(mode);
+            }
+            Ok(jobs::Step::GoTo { file_id, segment_id }) => {
+                self.window.set_jobs_open(false);
+                *self.jobs.borrow_mut() = None;
+                self.go_to(file_id, segment_id);
+            }
+            Ok(jobs::Step::Done(said)) => {
+                // A batch, a restore or a rollback changed lines: the grid
+                // and the open line are read again.
+                self.reload_open_file();
+                self.window.set_current_announcement(said.as_str().into());
+                self.reload_jobs(said, false);
+            }
+            Ok(jobs::Step::Form(id, values)) => {
+                self.window.set_jobs_open(false);
+                *self.jobs.borrow_mut() = None;
+                self.open_action_form_with(id, &values);
+            }
+            Ok(jobs::Step::Close) => {
+                self.window.set_jobs_open(false);
+                *self.jobs.borrow_mut() = None;
+            }
+            Ok(jobs::Step::Nothing) => {}
+            Err(error) => {
+                self.window.set_jobs_note(error.into());
+                self.window.set_jobs_note_failed(true);
+            }
+        }
+    }
+
+    /// Read the open file's lines again and show the current one.
+    fn reload_open_file(&self) {
+        let file = self.workspace.borrow().file;
+        if let Some(index) = file {
+            let _ = self.workspace.borrow_mut().open_file(index);
+        }
+        self.model.notify.reset();
+        self.show_row(self.window.get_current_row().max(0) as usize);
+    }
+
+    /// Open the file that holds `segment_id` and put the grid on that line.
+    fn go_to(&self, file_id: uuid::Uuid, segment_id: uuid::Uuid) {
+        let open = self.workspace.borrow().current_file().map(|file| file.id);
+        if open != Some(file_id) && !file_id.is_nil() {
+            let index = self.workspace.borrow().files.iter().position(|file| file.id == file_id);
+            if let Some(index) = index {
+                self.open_file(index);
+            }
+        }
+        let row = self.workspace.borrow().segments.iter().position(|segment| segment.id == segment_id);
+        match row {
+            Some(row) => self.window.invoke_select_row(row as i32),
+            None => drop(self.toasts.error("That line is not in the open file.")),
+        }
+    }
+
+    /// H-01: the first-run buttons.
+    fn first_run_step(&self, step: &str) {
+        if step == "master" {
+            self.open_action_form_with(
+                "tm_create",
+                &[("name".into(), "My career TM".into()), ("tm_type".into(), "master".into())],
+            );
+            return;
+        }
+        // The newest master memory, if one was made, is linked read-only.
+        let master = self
+            .workspace
+            .borrow()
+            .action("tm_list", serde_json::json!({}))
+            .ok()
+            .and_then(|list| {
+                let rows = list.as_array().cloned().or_else(|| list["tms"].as_array().cloned()).unwrap_or_default();
+                rows.into_iter()
+                    .rev()
+                    .find(|tm| tm["tm_type"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("master")))
+                    .and_then(|tm| tm["id"].as_str().map(str::to_string))
+            });
+        let mut values = Vec::new();
+        if let Some(id) = master {
+            values.push(("master_tm_id".to_string(), id));
+        }
+        self.open_action_form_with("project_start", &values);
     }
 
     fn open_file(&self, index: usize) {
@@ -690,12 +859,19 @@ impl App {
     /// Open the action form on a registry action that needs arguments the
     /// window cannot supply.
     fn open_action_form(&self, id: &'static str) {
+        self.open_action_form_with(id, &[]);
+    }
+
+    /// The action form, with some fields already filled in (they can still
+    /// be changed).
+    fn open_action_form_with(&self, id: &'static str, prefill: &[(String, String)]) {
         let Some(action) = housecat_core::services::actions::find(id) else {
             return;
         };
         let fields = Workspace::form_fields(id);
+        let filled = |name: &str| prefill.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or_default();
         *self.form.borrow_mut() =
-            Some((id, fields.iter().map(|field| (field.name.to_string(), String::new())).collect()));
+            Some((id, fields.iter().map(|field| (field.name.to_string(), filled(field.name))).collect()));
         self.window.set_action_form_title(action.spec.title.into());
         self.window.set_action_form_about(action.spec.about.into());
         self.window.set_action_form_writes(action.spec.writes);
@@ -708,7 +884,7 @@ impl App {
                     name: field.name.into(),
                     label: field.label.into(),
                     hint: field.hint.into(),
-                    value: "".into(),
+                    value: filled(field.name).into(),
                 })
                 .collect::<Vec<_>>(),
         )));
@@ -742,6 +918,9 @@ impl App {
                     .set_action_form_result(format!("{heading}\n{}", workspace::describe_result(&value)).into());
                 self.window.set_action_form_failed(false);
                 if !dry_run {
+                    // An action may have made a project (project_start,
+                    // project_create): the list is read again.
+                    let _ = self.workspace.borrow_mut().refresh_projects();
                     self.refresh_lists();
                     self.model.notify.reset();
                     self.show_row(self.window.get_current_row().max(0) as usize);
@@ -867,6 +1046,34 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             "Ctrl ,",
             "File",
             Box::new(App::open_settings),
+        ),
+        action(
+            "history.checkpoints",
+            "Checkpoints: save one, compare with now, roll back",
+            "Ctrl Shift K",
+            "History",
+            Box::new(|app| app.open_jobs(jobs::Mode::Checkpoints)),
+        ),
+        action(
+            "history.batches",
+            "History: undo a batch (replace, pretranslate, fill)",
+            "Ctrl Shift Y",
+            "History",
+            Box::new(|app| app.open_jobs(jobs::Mode::History)),
+        ),
+        action(
+            "edit.find",
+            "Find in the project, then replace everywhere",
+            "Ctrl F",
+            "Edit",
+            Box::new(|app| app.open_jobs(jobs::Mode::Find)),
+        ),
+        action(
+            "history.recovered",
+            "Recovered work: drafts and batches kept after a crash",
+            "",
+            "History",
+            Box::new(|app| app.open_jobs(jobs::Mode::Recovered)),
         ),
         action(
             "view.theme",
@@ -1200,6 +1407,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pick: RefCell::new(cast::Pick::None),
         plurals: RefCell::new(plurals::Plurals::default()),
         settings: RefCell::new(settings::Loaded::default()),
+        jobs: RefCell::new(None),
+        offered: RefCell::new(std::collections::HashSet::new()),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -1213,6 +1422,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(app) = weak.upgrade() {
             if let Some(draft) = app.plurals.borrow_mut().drafts.get_mut(index.max(0) as usize) {
                 *draft = text.to_string();
+            }
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_jobs_query_edited(move |_| {
+        if let Some(app) = weak.upgrade() {
+            app.reload_jobs(String::new(), false);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_jobs_chosen(move |index| {
+        if let Some(app) = weak.upgrade() {
+            let step = app.jobs.borrow().as_ref().map(|jobs| jobs::choose(&app.workspace.borrow(), jobs, index.max(0) as usize));
+            if let Some(step) = step {
+                app.jobs_step(step);
             }
         }
     });
@@ -1238,6 +1462,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_settings_cancel(move || {
         if let Some(app) = weak.upgrade() {
             app.cancel_settings();
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_jobs_removed(move |index| {
+        if let Some(app) = weak.upgrade() {
+            let step = app.jobs.borrow().as_ref().map(|jobs| jobs::remove(&app.workspace.borrow(), jobs, index.max(0) as usize));
+            if let Some(step) = step {
+                app.jobs_step(step);
+            }
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_jobs_primary(move || {
+        if let Some(app) = weak.upgrade() {
+            let query = app.window.get_jobs_query().to_string();
+            let step = app.jobs.borrow().as_ref().map(|jobs| jobs::primary(&app.workspace.borrow(), jobs, &query));
+            if let Some(step) = step {
+                app.jobs_step(step);
+            }
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_jobs_closed(move || {
+        if let Some(app) = weak.upgrade() {
+            *app.jobs.borrow_mut() = None;
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_first_run_step(move |step| {
+        if let Some(app) = weak.upgrade() {
+            app.first_run_step(&step);
         }
     });
     let weak = Rc::downgrade(&app);

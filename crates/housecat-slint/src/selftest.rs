@@ -97,6 +97,11 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-02", "Start a project for this game"),
     ("H-10", "Translate every plural form"),
     ("H-42", "Set the editor up and store keys once"),
+    ("H-26", "Checkpoint and go back"),
+    ("H-14", "Find that line and fix it everywhere"),
+    ("H-13", "Pre-fill the file and fill repeats"),
+    ("H-30", "Give me my work back after a crash"),
+    ("H-01", "Show me how this works the first time"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -289,6 +294,19 @@ const STEPS: &[Step] = &[
     step("H-42", "Save puts a typed key in the credential store, never in the settings, and applies the theme", settings_store_a_key),
     step("H-42", "Cancel discards a typed key", settings_cancel_discards),
     step("H-42", "a key is never a setting, and Test says when a provider does not answer", settings_refuse_and_test),
+    step("H-26", "a checkpoint is saved with a note from the Checkpoints list", save_a_checkpoint),
+    step("H-26", "after a change, the checkpoint compares line by line with now", compare_a_checkpoint),
+    step("H-26", "roll back puts the line back and saves where you were first; nothing is lost", roll_back_a_checkpoint),
+    step("H-14", "Ctrl+F finds a word in source and translation across the project, and Enter goes to the line", find_across_the_project),
+    step("H-14", "Replace all fixes every copy, with a preview first, as one batch", replace_everywhere),
+    step("H-14", "the replace is one entry in History and one undo puts every line back", undo_the_replace),
+    step("H-13", "fill repeats copies one line's translation to its repeats as one batch", fill_the_repeats),
+    step("H-13", "pretranslate fills empty lines from the memory as drafts, as one batch", pretranslate_the_file),
+    step("H-13", "undo puts every line back exactly, untranslated where it was untranslated", undo_restores_exactly),
+    step("H-30", "what is typed is kept as it is typed, and offered back on the next open", typed_work_is_kept),
+    step("H-30", "Enter restores the kept draft to its line; Delete discards one", restore_and_discard_drafts),
+    step("H-01", "the welcome shows only when there is no project; it sets up a Master TM", first_run_master_tm),
+    step("H-01", "the first project is created with the Master TM linked read-only, its own TM and a first checkpoint", first_run_project),
 ];
 
 
@@ -425,6 +443,253 @@ fn settings_refuse_and_test(app: &App, _dir: &Path) -> Result<String, String> {
     check(w.get_settings_failed() && said.contains("did not answer"), format!("Test said {said:?}"))?;
     w.invoke_settings_cancel();
     Ok(said)
+}
+
+
+
+fn fill_form(app: &App, values: &[(&str, &str)]) -> Result<(), String> {
+    let names: Vec<String> = app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    for (name, value) in values {
+        let index = names.iter().position(|field| field == name).ok_or_else(|| format!("the form has no {name}: {names:?}"))?;
+        app.window.invoke_action_form_edited(index as i32, (*value).into());
+    }
+    Ok(())
+}
+
+fn submit_form(app: &App, dry_run: bool) -> Result<String, String> {
+    app.window.invoke_action_form_submitted(dry_run);
+    let said = app.window.get_action_form_result().to_string();
+    if app.window.get_action_form_failed() {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+fn close_form(app: &App) {
+    app.window.set_action_form_open(false);
+    app.window.invoke_action_form_closed();
+}
+
+fn job_titles(app: &App) -> Vec<String> {
+    app.window.get_jobs_entries().iter().map(|entry| format!("{} | {}", entry.title, entry.detail)).collect()
+}
+
+fn line(app: &App, row: usize) -> Result<Segment, String> {
+    stored(app)?.get(row).cloned().ok_or_else(|| format!("no line {row}"))
+}
+
+fn save_a_checkpoint(app: &App, _dir: &Path) -> Result<String, String> {
+    open_named_file(app, "memory.txt")?;
+    app.open_jobs(crate::jobs::Mode::Checkpoints);
+    check(app.window.get_jobs_open() && app.window.get_jobs_title() == "Checkpoints", "Checkpoints did not open")?;
+    app.window.invoke_jobs_primary();
+    check(app.window.get_action_form_open(), "Save a checkpoint did not open its form")?;
+    fill_form(app, &[("note", "Before the tone pass")])?;
+    let said = submit_form(app, false)?;
+    close_form(app);
+    app.open_jobs(crate::jobs::Mode::Checkpoints);
+    let titles = job_titles(app);
+    check(titles.iter().any(|t| t.starts_with("Before the tone pass")), format!("the list is {titles:?}"))?;
+    Ok(said.lines().last().unwrap_or_default().to_string())
+}
+
+fn compare_a_checkpoint(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.set_jobs_open(false);
+    let before = line(app, 0)?;
+    app.workspace.borrow_mut().set_target(0, "Changed after the checkpoint.").map_err(|e| e.to_string())?;
+    app.open_jobs(crate::jobs::Mode::Checkpoints);
+    let index = job_titles(app).iter().position(|t| t.starts_with("Before the tone pass")).ok_or("the checkpoint is gone")?;
+    app.window.set_jobs_current(index as i32);
+    app.window.invoke_jobs_chosen(index as i32);
+    check(app.window.get_jobs_title() == "Compare with now", "Enter did not compare")?;
+    let lines = job_titles(app);
+    check(
+        lines.len() == 1 && lines[0].contains("now: Changed after the checkpoint.") && lines[0].contains(&format!("then: {}", before.target)),
+        format!("the comparison is {lines:?}"),
+    )?;
+    Ok(lines.join(" / "))
+}
+
+fn roll_back_a_checkpoint(app: &App, _dir: &Path) -> Result<String, String> {
+    let primary = app.window.get_jobs_primary_label().to_string();
+    check(primary.starts_with("Roll back"), format!("the button is {primary:?}"))?;
+    app.window.invoke_jobs_primary();
+    let note = app.window.get_jobs_note().to_string();
+    check(!app.window.get_jobs_note_failed() && note.starts_with("Rolled back"), format!("roll back said {note:?}"))?;
+    let back = line(app, 0)?;
+    check(back.target != "Changed after the checkpoint.", "the line was not put back")?;
+    // Where the project was is a checkpoint now: nothing is lost.
+    app.open_jobs(crate::jobs::Mode::Checkpoints);
+    let titles = job_titles(app);
+    check(titles.iter().any(|t| t.starts_with("Before rollback")), format!("no 'Before rollback' checkpoint: {titles:?}"))?;
+    // No git words on screen.
+    let shown = titles.join(" ").to_lowercase() + &note.to_lowercase();
+    for word in ["commit", "branch", "git", "revert", "head"] {
+        check(!shown.contains(word), format!("the screen says {word:?}"))?;
+    }
+    app.window.set_jobs_open(false);
+    Ok(note)
+}
+
+fn find_across_the_project(app: &App, _dir: &Path) -> Result<String, String> {
+    for row in [1, 3] {
+        app.workspace.borrow_mut().set_target(row, "The kettle sang.").map_err(|e| e.to_string())?;
+    }
+    app.model.notify.reset();
+    chord(app, Key::Control, "f");
+    check(app.window.get_jobs_open() && app.window.get_jobs_has_query(), format!("{WAIT}Ctrl+F did not open Find"))?;
+    app.window.set_jobs_query("kettle".into());
+    app.window.invoke_jobs_query_edited("kettle".into());
+    let hits = job_titles(app);
+    check(hits.len() == 2, format!("the hits are {hits:?}"))?;
+    app.window.set_jobs_current(1);
+    app.window.invoke_jobs_chosen(1);
+    check(!app.window.get_jobs_open() && app.window.get_current_row() == 3, format!("Enter went to row {}", app.window.get_current_row()))?;
+    Ok(hits.join(" / "))
+}
+
+fn replace_everywhere(app: &App, _dir: &Path) -> Result<String, String> {
+    app.open_jobs(crate::jobs::Mode::Find);
+    app.window.invoke_jobs_primary();
+    check(app.window.get_action_form_open(), "Replace all did not open its form")?;
+    let fields: Vec<(String, String)> = app.window.get_action_form_fields().iter().map(|f| (f.name.to_string(), f.value.to_string())).collect();
+    check(fields.iter().any(|(n, v)| n == "find" && v == "kettle"), format!("the form is {fields:?}"))?;
+    fill_form(app, &[("replace", "teapot")])?;
+    let preview = submit_form(app, true)?;
+    check(line(app, 1)?.target == "The kettle sang.", "the preview wrote")?;
+    let done = submit_form(app, false)?;
+    close_form(app);
+    let lines: Vec<String> = [1, 3].iter().map(|row| line(app, *row).map(|s| s.target)).collect::<Result<_, _>>()?;
+    check(lines.iter().all(|t| t == "The teapot sang."), format!("the lines are {lines:?}"))?;
+    Ok(format!("{} / {}", preview.lines().next().unwrap_or_default(), done.lines().next().unwrap_or_default()))
+}
+
+fn undo_the_replace(app: &App, _dir: &Path) -> Result<String, String> {
+    app.open_jobs(crate::jobs::Mode::History);
+    let batches = job_titles(app);
+    check(batches.first().is_some_and(|b| b.contains("teapot") && b.contains("2 line")), format!("the history is {batches:?}"))?;
+    app.window.set_jobs_current(0);
+    app.window.invoke_jobs_chosen(0);
+    let note = app.window.get_jobs_note().to_string();
+    check(!app.window.get_jobs_note_failed(), format!("undo said {note:?}"))?;
+    let lines: Vec<String> = [1, 3].iter().map(|row| line(app, *row).map(|s| s.target)).collect::<Result<_, _>>()?;
+    check(lines.iter().all(|t| t == "The kettle sang."), format!("after undo the lines are {lines:?}"))?;
+    app.window.set_jobs_open(false);
+    Ok(note)
+}
+
+const REPEATS: &str = "鐘が鳴った。\n誰もいない。\n鐘が鳴った。\nまた明日。\n鐘が鳴った。\n";
+
+fn fill_the_repeats(app: &App, _dir: &Path) -> Result<String, String> {
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let file = project.path.join("repeats.txt");
+    std::fs::write(&file, REPEATS).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import").map_err(|e| e.to_string())?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    app.window.set_jobs_open(false);
+    open_named_file(app, "repeats.txt")?;
+    app.window.invoke_select_row(0);
+    app.workspace.borrow_mut().set_target(0, "The bell rang.").map_err(|e| e.to_string())?;
+    let said = app.workspace.borrow_mut().run_action("segment_fill_repeats")?;
+    let lines = stored(app)?;
+    check(lines[2].target == "The bell rang." && lines[4].target == "The bell rang.", format!("the repeats hold {:?} and {:?}", lines[2].target, lines[4].target))?;
+    check(!lines[1].target_present, "a line that is not a repeat was filled")?;
+    Ok(said)
+}
+
+fn pretranslate_the_file(app: &App, _dir: &Path) -> Result<String, String> {
+    let said = app.workspace.borrow_mut().run_action("file_pretranslate")?;
+    let lines = stored(app)?;
+    check(lines[3].target_present && lines[3].target == "See you tomorrow.", format!("line 4 holds {:?}", lines[3].target))?;
+    check(lines[3].status == housecat_core::models::SegmentStatus::Draft, "a pretranslated line is not a draft")?;
+    Ok(said)
+}
+
+fn undo_restores_exactly(app: &App, _dir: &Path) -> Result<String, String> {
+    app.open_jobs(crate::jobs::Mode::History);
+    let batches = job_titles(app);
+    // Newest first: pretranslate, then fill repeats.
+    app.window.invoke_jobs_primary();
+    app.window.invoke_jobs_primary();
+    let lines = stored(app)?;
+    check(!lines[3].target_present && !lines[2].target_present && !lines[4].target_present, format!("after two undos: {:?}", lines.iter().map(|l| (l.target_present, l.target.clone())).collect::<Vec<_>>()))?;
+    check(lines[0].target == "The bell rang.", "the line typed by hand was undone too")?;
+    app.window.set_jobs_open(false);
+    Ok(batches.into_iter().take(2).collect::<Vec<_>>().join(" / "))
+}
+
+fn typed_work_is_kept(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_select_row(1);
+    app.window.invoke_focus_target();
+    type_text(app, "Nobody");
+    // The machine goes down before the autosave: nothing was saved.
+    app.autosave.stop();
+    app.pending.borrow_mut().take();
+    check(!line(app, 1)?.target_present, "the typing was saved, so there is nothing to recover")?;
+    // The next launch opens the project and says what was kept, before
+    // anything else: what a launch does, without the relaunch.
+    let project = app.workspace.borrow().current_project().map(|p| p.id).ok_or("no project")?;
+    app.offered.borrow_mut().remove(&project);
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    check(app.window.get_jobs_open() && app.window.get_jobs_title() == "Recovered work", "opening the project did not offer the kept work")?;
+    let kept = job_titles(app);
+    check(kept.iter().any(|k| k.contains("Nobody")), format!("kept: {kept:?}"))?;
+    Ok(kept.join(" / "))
+}
+
+fn restore_and_discard_drafts(app: &App, _dir: &Path) -> Result<String, String> {
+    let index = job_titles(app).iter().position(|k| k.contains("Nobody")).ok_or("the draft is gone")?;
+    app.window.set_jobs_current(index as i32);
+    app.window.invoke_jobs_chosen(index as i32);
+    check(!app.window.get_jobs_note_failed(), format!("restore said {}", app.window.get_jobs_note()))?;
+    open_named_file(app, "repeats.txt")?;
+    check(line(app, 1)?.target == "Nobody", format!("the line holds {:?}", line(app, 1)?.target))?;
+    // A second draft, discarded: the line keeps what was saved.
+    app.window.set_jobs_open(false);
+    app.window.invoke_select_row(3);
+    app.window.invoke_focus_target();
+    type_text(app, "Later");
+    app.autosave.stop();
+    app.pending.borrow_mut().take();
+    app.open_jobs(crate::jobs::Mode::Recovered);
+    let index = job_titles(app).iter().position(|k| k.contains("Later")).ok_or("the second draft was not kept")?;
+    app.window.set_jobs_current(index as i32);
+    app.window.invoke_jobs_removed(index as i32);
+    check(!line(app, 3)?.target_present, "discarding wrote the draft")?;
+    check(!job_titles(app).iter().any(|k| k.contains("Later")), "the discarded draft is still offered")?;
+    app.window.set_jobs_open(false);
+    Ok("restored one draft, discarded another".into())
+}
+
+fn first_run_master_tm(app: &App, _dir: &Path) -> Result<String, String> {
+    let empty = app.workspace.borrow().projects.is_empty();
+    check(app.window.get_first_run() == empty, "the welcome does not follow whether a project exists")?;
+    app.first_run_step("master");
+    check(app.window.get_action_form_open(), "Set up your Master TM did not open its form")?;
+    fill_form(app, &[("source_lang", "ja"), ("target_lang", "en")])?;
+    let said = submit_form(app, false)?;
+    close_form(app);
+    Ok(said.lines().last().unwrap_or_default().to_string())
+}
+
+fn first_run_project(app: &App, dir: &Path) -> Result<String, String> {
+    app.first_run_step("project");
+    check(app.window.get_action_form_open(), "Create your first project did not open its form")?;
+    let fields: Vec<(String, String)> = app.window.get_action_form_fields().iter().map(|f| (f.name.to_string(), f.value.to_string())).collect();
+    check(fields.iter().any(|(n, v)| n == "master_tm_id" && !v.is_empty()), format!("the Master TM is not filled in: {fields:?}"))?;
+    let folder = dir.join("lantern-street");
+    fill_form(app, &[("name", "Lantern Street"), ("source_lang", "ja"), ("target_lang", "en"), ("path", folder.to_string_lossy().as_ref())])?;
+    let said = submit_form(app, false)?;
+    close_form(app);
+    let project = app.workspace.borrow().projects.iter().find(|p| p.name == "Lantern Street").cloned().ok_or("the project is not listed")?;
+    let links = ProjectRepository::new(&database(app)).get_project_tm_links(&project.id).map_err(|e| e.to_string())?;
+    check(links.len() >= 2, format!("the project has {} memory link(s)", links.len()))?;
+    let checkpoints = app.workspace.borrow().action("checkpoint_list", serde_json::json!({ "project_id": project.id }))?;
+    check(checkpoints.to_string().contains("Project created"), format!("no first checkpoint: {checkpoints}"))?;
+    Ok(said.lines().last().unwrap_or_default().to_string())
 }
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
