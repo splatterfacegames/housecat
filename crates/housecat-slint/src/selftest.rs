@@ -3470,7 +3470,7 @@ fn out_of_voice_is_labelled(app: &App, _dir: &Path) -> Result<String, String> {
     TmRepository::new(&db).add_tu(&unit).map_err(|error| error.to_string())?;
     app.window.invoke_select_row(4);
     let titles = match_titles(app);
-    let labelled = titles.iter().find(|title| title.contains("out of voice"));
+    let labelled = titles.iter().find(|title| title.contains("same words in a different voice"));
     check(labelled.is_some(), format!("line 5's matches are {titles:?}"))?;
     Ok(format!("seeded a unit said in Hana's first phase; line 5 offers {:?}", labelled.unwrap()))
 }
