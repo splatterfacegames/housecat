@@ -151,6 +151,18 @@ fn mt_translate(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         }
     };
 
+    // A language code reaches a provider's request, and an LLM provider's
+    // prompt, so anything that is not a language code is refused here.
+    for (name, which) in [("source_lang", "source"), ("target_lang", "target")] {
+        let code = args.text(name).unwrap_or_default();
+        if crate::models::LanguageCode::new(code).is_err() {
+            return Err(Failure::new(
+                format!("`{}` is not a {which} language code.", code.escape_debug()),
+                format!("Pass `{name}` as a language code such as en, ja or pt-BR."),
+            ));
+        }
+    }
+
     // Caller-supplied hints win. With none, the project's own terminology
     // fills them in through the one recognizer, so a provider is told about
     // exactly the terms QA will check. Without a project either, the request

@@ -1407,4 +1407,100 @@ mod tests {
         // The stored segments are the only copy now, and they are untouched.
         assert_eq!(rows(&w.f.db, w.file_id), before);
     }
+
+    // Ported from the Tauri shell's file command tests when it was removed.
+
+    #[test]
+    fn the_persisted_template_wins_over_a_changed_project_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("captions.srt"), "mutated source\n").unwrap();
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert(
+            crate::parser::SOURCE_TEMPLATE_KEY.to_string(),
+            "persisted import\n".to_string(),
+        );
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            filename: "captions.srt".into(),
+            format: FileFormat::Srt,
+            relative_path: "captions.srt".into(),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: crate::models::FileStats::default(),
+            metadata,
+        };
+        let (template, recovered) = export_template_for_file(&file, dir.path(), "srt").unwrap();
+        assert_eq!(template, "persisted import\n");
+        assert!(recovered.is_none(), "nothing to recover when the row holds its template");
+    }
+
+    #[test]
+    fn a_docx_import_is_preserved_and_its_reimport_is_refused_naming_the_epoch() {
+        const DOCX: &[u8] =
+            include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        let f = fixture();
+        let source = f.dir.path().join("doc.docx");
+        std::fs::write(&source, DOCX).unwrap();
+        let count = |sql: &str, id: &Uuid| -> i64 {
+            f.db.get().unwrap().query_row(sql, [id.to_string()], |row| row.get(0)).unwrap()
+        };
+
+        let outcome = super::import_file(
+            &f.db,
+            f.project_id,
+            &source,
+            OutsidePlacement::CopyIntoProject,
+            "test:import",
+        )
+        .unwrap();
+        let file_id = outcome.file_id();
+        let segments = outcome.segment_count() as i64;
+        assert_eq!(outcome.filename(), "doc.docx");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", &file_id),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM segments WHERE file_id = ?", &file_id), segments);
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM segments WHERE file_id = ? \
+                 AND (target_present <> 0 OR metadata NOT LIKE '%housecat:docx-unit%')",
+                &file_id
+            ),
+            0,
+            "every segment is bound to the document with an absent target"
+        );
+        let epoch: String = f
+            .db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT document_epoch_value FROM preserved_documents WHERE file_id = ?",
+                [file_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        let error = reimport_file(&f.db, file_id).unwrap_err().to_string();
+        assert!(error.starts_with("docx_reimport_unavailable"), "{error}");
+        assert!(error.contains(&epoch), "{error}");
+        assert_eq!(count("SELECT COUNT(*) FROM segments WHERE file_id = ?", &file_id), segments);
+
+        let error = super::import_file(
+            &f.db,
+            f.project_id,
+            &source,
+            OutsidePlacement::CopyIntoProject,
+            "test:import",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("already_imported"), "{error}");
+        assert!(error.contains(&epoch), "{error}");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM project_files WHERE project_id = ?", &f.project_id),
+            1
+        );
+    }
 }

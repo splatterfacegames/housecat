@@ -1159,4 +1159,118 @@ mod tests {
             CardServiceError::RevisionNotFound { revision: 9, .. }
         ));
     }
+
+    // Ported from the Tauri shell's character command tests when it was
+    // removed: what a save reports, and what an export refuses.
+
+    fn saved_card(db: &Database, project: &Uuid) -> CharacterCard {
+        let card = CharacterCard::new(*project, "Saved card".to_string());
+        CharacterCardRepository::new(db).create_card(&card).unwrap();
+        card
+    }
+
+    #[test]
+    fn a_save_with_nothing_stale_reports_zero_stale_lines() {
+        let (_dir, db, project) = world();
+        let card = saved_card(&db, &project);
+        let edited = CharacterCardData { name: "Saved card".to_string(), ..Default::default() };
+
+        let result = save_card(&db, &project, &card.id, &edited, None, None).unwrap();
+
+        assert_eq!(result.stale_segment_count, Some(0));
+        assert_eq!(result.card.revision, 2);
+    }
+
+    #[test]
+    fn a_failed_stale_count_does_not_undo_a_committed_save() {
+        let (_dir, db, project) = world();
+        let card = saved_card(&db, &project);
+        db.get().unwrap().execute_batch("DROP TABLE segments").unwrap();
+        let edited = CharacterCardData {
+            name: "Saved card".to_string(),
+            personality: "updated".to_string(),
+            ..Default::default()
+        };
+
+        let result = save_card(&db, &project, &card.id, &edited, None, Some("updated voice")).unwrap();
+
+        assert_eq!(result.card.revision, 2);
+        assert_eq!(result.stale_segment_count, None, "the count is unknown, not zero");
+        let repo = CharacterCardRepository::new(&db);
+        assert_eq!(repo.get_card(&card.id).unwrap().unwrap().revision, 2);
+        assert_eq!(repo.list_revisions(&card.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_save_whose_transaction_fails_is_an_error_and_keeps_the_old_revision() {
+        let (_dir, db, project) = world();
+        let card = saved_card(&db, &project);
+        db.get().unwrap().execute_batch("DROP TABLE character_card_revisions").unwrap();
+        let edited = CharacterCardData { name: "Failed save".to_string(), ..Default::default() };
+
+        assert!(save_card(&db, &project, &card.id, &edited, None, None).is_err());
+        let kept = CharacterCardRepository::new(&db).get_card(&card.id).unwrap().unwrap();
+        assert_eq!((kept.revision, kept.data.name.as_str()), (1, "Saved card"));
+    }
+
+    /// A real 1x1 PNG, so a PNG export takes the path a user's avatar takes.
+    const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    fn exportable(db: &Database, project: &Uuid, avatar: Option<&Path>) -> CharacterCard {
+        let mut card = CharacterCard::new(*project, "Ines".to_string());
+        card.data.description = "A tired detective.".to_string();
+        card.avatar_path = avatar.map(|path| path.to_string_lossy().to_string());
+        CharacterCardRepository::new(db).create_card(&card).unwrap();
+        card
+    }
+
+    #[test]
+    fn a_png_export_needs_an_avatar_and_writes_nothing_without_one() {
+        let (dir, db, project) = world();
+        let card = exportable(&db, &project, None);
+        let destination = dir.path().join("ines.png");
+
+        let error = export_card(&db, &card.id, &destination, ExportFormat::Png, ExportMode::AsImported, Store::Write)
+            .unwrap_err();
+
+        assert!(matches!(error, CardServiceError::NoAvatar), "{error}");
+        assert!(error.to_string().contains("JSON"), "the refusal names the way out: {error}");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn a_png_export_refuses_a_jpeg_avatar_and_writes_nothing() {
+        let (dir, db, project) = world();
+        let avatar = dir.path().join("ines.jpg");
+        std::fs::write(&avatar, b"\xff\xd8\xff\xe0 jpeg bytes").unwrap();
+        let card = exportable(&db, &project, Some(&avatar));
+        let destination = dir.path().join("ines.png");
+
+        let error = export_card(&db, &card.id, &destination, ExportFormat::Png, ExportMode::AsImported, Store::Write)
+            .unwrap_err();
+
+        assert!(matches!(error, CardServiceError::AvatarNotPng(_)), "{error}");
+        assert!(error.to_string().contains("not a PNG"), "{error}");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn a_png_export_embeds_the_card_in_the_avatar_and_json_writes_the_v2_envelope() {
+        use base64::Engine as _;
+        let (dir, db, project) = world();
+        let avatar = dir.path().join("ines.png");
+        std::fs::write(&avatar, base64::engine::general_purpose::STANDARD.decode(TINY_PNG).unwrap()).unwrap();
+        let card = exportable(&db, &project, Some(&avatar));
+
+        let png = dir.path().join("ines-card.png");
+        export_card(&db, &card.id, &png, ExportFormat::Png, ExportMode::AsImported, Store::Write).unwrap();
+        let held = extract_card_from_png(&std::fs::read(&png).unwrap()).unwrap();
+        assert_eq!((held.name.as_str(), held.description.as_str()), ("Ines", "A tired detective."));
+
+        let json_path = dir.path().join("ines.json");
+        export_card(&db, &card.id, &json_path, ExportFormat::Json, ExportMode::AsImported, Store::Write).unwrap();
+        let written = std::fs::read_to_string(&json_path).unwrap();
+        assert_eq!(parse_card_json(&written).unwrap().name, "Ines");
+        assert!(written.contains("chara_card_v2"), "{written}");
+    }
 }
