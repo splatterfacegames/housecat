@@ -489,6 +489,8 @@ mod tests {
         // L08-04: a plural form is an editable thing with an identity.
         "segment_variants",
         "segment_variant_edit",
+        // H-10: the plural check.
+        "file_plural_check",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
         "project_backup",
@@ -582,13 +584,13 @@ mod tests {
     /// `speaker_unmap` and `schema_report`: 94; the four cast-review actions
     /// of H-20, H-21 and H-24: 98; `segment_mt_draft` (H-17): 99; the fifteen
     /// batch, checkpoint, recovery and project-start actions of H-01, H-02,
-    /// H-13, H-14, H-26 and H-30: 114.
+    /// H-13, H-14, H-26 and H-30: 114; H-10's `file_plural_check`: 115.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 114);
-        assert_eq!(EXPECTED.len(), 114);
+        assert_eq!(tools().len(), 115);
+        assert_eq!(EXPECTED.len(), 115);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 110);
+        assert_eq!(housecat_core::services::actions::all().len(), 111);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

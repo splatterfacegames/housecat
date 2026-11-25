@@ -677,6 +677,30 @@ Ctrl+K unanswered after a form closed with nothing focused, which the
 window now fixes); every earlier journey passed in all of them. The
 real-key harness, the IME check and the NVDA check have not been run on the
 review column.
+### Plural forms (H-10)
+
+When the open segment is a plural entry (a PO `msgid_plural`), a **Plural
+forms** pane opens under the target editor (`ui/plurals.slint`, glue in
+`src/plurals.rs`). Each form is its own line: its index and what the target
+language calls it ("Form 0, one"; "Form 1, unused" for a form the language
+does not have), the source it translates, and a field. Enter in the field, or
+"Save form N", saves that form alone through the registry's
+`segment_variant_edit` (per-form revisions); form 0 is also the grid's target.
+Under the forms: what the plural check says, then a preview of what a reader
+sees for counts 0, 1, 2 and 5.
+
+The check is `services::plurals` and the registry action
+`file_plural_check` (palette, CLI, MCP): a table of gettext plural rules for
+the common languages (Japanese, Chinese and Korean one form; English, German,
+Spanish and the like two; French two with 0 as singular; Russian, Polish and
+Czech three; Arabic six). It flags an empty form the language uses, a filled
+form it never uses, too few forms, and a general form that drops the
+source's number placeholder (`%d`, `#`, `{count}`, `{0}`). Export writes
+every form back as `msgstr[N]`.
+
+Not built: ICU plural messages (they stay one string target until an ICU
+adapter produces `IcuBranch` variants), adding or removing a form (the PO
+header decides the count), and an "exact value" (`=0`) form.
 
 ## IME check (automated)
 

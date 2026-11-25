@@ -42,6 +42,7 @@ mod jobs;
 mod kit;
 mod links;
 mod mt;
+mod plural;
 mod project;
 mod prompt;
 mod qa;
@@ -71,6 +72,7 @@ const AREAS: &[&[Action]] = &[
     project::ACTIONS,
     file::ACTIONS,
     segment::ACTIONS,
+    plural::ACTIONS,
     batch::ACTIONS,
     jobs::ACTIONS,
     checkpoint::ACTIONS,

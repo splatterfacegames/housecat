@@ -12,7 +12,8 @@ import { KitsView } from "kits.slint";
 import { ReviewPanel } from "review.slint";
 import { TmPane, TmMatchView } from "tm.slint";
 import { PickerBody } from "picker.slint";
-export { ListEntry, CardFields, DifferenceView, TmMatchView }
+import { PluralPane, PluralFormView } from "plurals.slint";
+export { ListEntry, CardFields, DifferenceView, TmMatchView, PluralFormView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
@@ -141,6 +142,13 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> tm-announcement;
     in property <string> tm-learned;
     callback tm-match-chosen(index: int);
+
+    // Plural forms of the open segment (H-10).
+    in property <string> plural-summary;
+    in property <[PluralFormView]> plural-forms;
+    in property <[string]> plural-notes;
+    callback plural-form-edited(index: int, text: string);
+    callback plural-form-saved(index: int);
 
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
@@ -421,6 +429,14 @@ export component AppWindow inherits WorkspaceShell {
                     if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
                     reject
                 }
+            }
+            if root.plural-forms.length > 0: PluralPane {
+                summary: root.plural-summary;
+                forms: root.plural-forms;
+                notes: root.plural-notes;
+                read-only: root.target-read-only;
+                form-edited(index, text) => { root.plural-form-edited(index, text); }
+                form-saved(index) => { root.plural-form-saved(index); }
             }
         }
         Rectangle { width: 1px; background: Theme.color.border; }

@@ -16,6 +16,7 @@ pub mod file_io;
 pub mod glossary_io;
 pub mod find_replace;
 pub mod git_diff;
+pub mod plurals;
 pub mod pretranslate;
 pub mod project;
 pub mod project_resources;
