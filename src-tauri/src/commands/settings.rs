@@ -2,7 +2,6 @@
 
 use tauri::State;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 use super::AppState;
 
@@ -157,67 +156,8 @@ fn redact_backend_failure(mut diagnostic: BackendFailureDiagnostic) -> BackendFa
     diagnostic
 }
 
-/// Every field the settings UI writes has to live here: the payload is stored
-/// verbatim, so a field missing from this struct is silently dropped on save and
-/// comes back `undefined` on the next launch.
-///
-/// `serde(default)` keeps rows written by older builds loadable.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(default)]
-#[ts(export)]
-pub struct AppSettings {
-    pub theme: String,
-    pub language: String,
-    pub auto_save: bool,
-    pub auto_save_interval: u32,
-    pub show_source_preview: bool,
-    pub show_target_preview: bool,
-    pub font_size: u32,
-    pub editor_font_family: String,
-
-    // Display options
-    pub show_whitespace: bool,
-    pub show_non_breaking_spaces: bool,
-    pub show_bidi_chars: bool,
-    pub show_paragraph_markers: bool,
-    pub source_font_size: u32,
-    pub target_font_size: u32,
-    pub source_font_family: String,
-    pub target_font_family: String,
-
-    // Editor behavior
-    pub go_to_next_untranslated_after_confirm: bool,
-    pub insert_source_on_empty: bool,
-    pub allow_translation_equal_source: bool,
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            theme: "dark".to_string(),
-            language: "en".to_string(),
-            auto_save: true,
-            auto_save_interval: 60,
-            show_source_preview: true,
-            show_target_preview: true,
-            font_size: 14,
-            editor_font_family: "JetBrains Mono".to_string(),
-
-            show_whitespace: false,
-            show_non_breaking_spaces: false,
-            show_bidi_chars: false,
-            show_paragraph_markers: false,
-            source_font_size: 14,
-            target_font_size: 14,
-            source_font_family: "system-ui".to_string(),
-            target_font_family: "system-ui".to_string(),
-
-            go_to_next_untranslated_after_confirm: true,
-            insert_source_on_empty: false,
-            allow_translation_equal_source: true,
-        }
-    }
-}
+/// The settings record is core's, shared with the Slint window, the CLI and MCP.
+pub use housecat_core::services::settings::AppSettings;
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {

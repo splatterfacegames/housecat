@@ -113,6 +113,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_batch_v2",
     "segment_grid_v2",
     "segment_undo_v2",
+    "settings_get",
+    "settings_set",
     "segment_resume_v2",
 ];
 

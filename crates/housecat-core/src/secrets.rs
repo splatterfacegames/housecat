@@ -78,44 +78,53 @@ pub enum SecretError {
     Join(#[from] tokio::task::JoinError),
 }
 
+/// Store a secret under `key`, on this thread. An empty `value` deletes
+/// the entry instead.
+pub fn set_secret_blocking(key: &str, value: &str) -> Result<(), SecretError> {
+    if value.is_empty() {
+        return delete_secret_blocking(key);
+    }
+    remember_isolated_key(key);
+    keyring::Entry::new(service_name(), key)?.set_password(value)?;
+    Ok(())
+}
+
+/// Read the secret stored under `key`, on this thread. `None` when unset.
+pub fn get_secret_blocking(key: &str) -> Result<Option<String>, SecretError> {
+    match keyring::Entry::new(service_name(), key)?.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Delete the secret stored under `key`, on this thread. Succeeds if no such
+/// entry exists.
+pub fn delete_secret_blocking(key: &str) -> Result<(), SecretError> {
+    match keyring::Entry::new(service_name(), key)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Store a secret under `key`.
 ///
 /// An empty `value` deletes the entry instead, so callers that round-trip a
 /// text field can clear a secret by submitting a blank one.
 pub async fn set_secret(key: &str, value: &str) -> Result<(), SecretError> {
-    if value.is_empty() {
-        return delete_secret(key).await;
-    }
-
     let key = key.to_string();
     let value = value.to_string();
-    remember_isolated_key(&key);
-    tokio::task::spawn_blocking(move || {
-        keyring::Entry::new(service_name(), &key)?.set_password(&value)?;
-        Ok(())
-    })
-    .await?
+    tokio::task::spawn_blocking(move || set_secret_blocking(&key, &value)).await?
 }
 
 /// Read the secret stored under `key`. Returns `None` when it is not set.
 pub async fn get_secret(key: &str) -> Result<Option<String>, SecretError> {
     let key = key.to_string();
-    tokio::task::spawn_blocking(move || match keyring::Entry::new(service_name(), &key)?.get_password() {
-        Ok(value) => Ok(Some(value)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.into()),
-    })
-    .await?
+    tokio::task::spawn_blocking(move || get_secret_blocking(&key)).await?
 }
 
 /// Delete the secret stored under `key`. Succeeds if no such entry exists.
 pub async fn delete_secret(key: &str) -> Result<(), SecretError> {
     let key = key.to_string();
-    tokio::task::spawn_blocking(
-        move || match keyring::Entry::new(service_name(), &key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.into()),
-        },
-    )
-    .await?
+    tokio::task::spawn_blocking(move || delete_secret_blocking(&key)).await?
 }

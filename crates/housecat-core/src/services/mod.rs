@@ -22,6 +22,7 @@ pub mod project_resources;
 pub mod qa;
 pub mod reconcile;
 pub mod segmentation;
+pub mod settings;
 pub mod terminology;
 pub mod tm_match;
 pub mod tm_write;
