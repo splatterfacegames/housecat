@@ -1782,8 +1782,12 @@ fn read_kit_rows(conn: &Connection, table: &str, where_sql: &str, params: &[&dyn
 /// Contract "Inclusion": an unknown live user table with unclassified
 /// ownership blocks a complete project claim.
 fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
-    const WORKSPACE_TABLES: [&str; 12] = [
+    const WORKSPACE_TABLES: [&str; 13] = [
         "mt_configs",
+        // Checkpoints (H-26) are restore points inside this workspace: a
+        // project archive restores the project as it is, and the workspace
+        // snapshot keeps every table, these included.
+        "project_checkpoints",
         "app_settings",
         "schema_version",
         "restore_journal",

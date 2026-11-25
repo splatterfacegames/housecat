@@ -340,8 +340,8 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
         );
         // The fixture predates the archive successor relations (L14-04), the
         // admission record (L14-05), the draft source contexts (L14-06) and
-        // the editable document variants (L08-04) and the Byron kit tables, so convergence has
-        // exactly those thirteen tables and their indexes to create, and no
+        // the editable document variants (L08-04), the Byron kit tables and the checkpoints (H-26), so convergence has
+        // exactly those fourteen tables and their indexes to create, and no
         // column to add; the unconvergeable column is still reported by name
         // rather than hidden behind that work.
         let mut created_tables = report.created_tables.clone();
@@ -361,6 +361,7 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
                 "draft_source_contexts".to_string(),
                 "operation_project_provenance".to_string(),
                 "preserved_documents".to_string(),
+                "project_checkpoints".to_string(),
                 "workspace_admission".to_string(),
             ]
         );
