@@ -752,6 +752,57 @@ mod tests {
         );
     }
 
+    /// A Trados file whose target carries comments: `<mrk mtype="x-sdl-comment">`
+    /// inside the segment markers, defined in `doc-info`, as Trados Studio
+    /// writes them. Translating its lines keeps every comment.
+    const COMMENTED: &str = r#"<?xml version="1.0" encoding="utf-8"?><xliff xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2" sdl:version="1.0"><doc-info xmlns="http://sdl.com/FileTypes/SdlXliff/1.0"><cmt-defs><cmt-def id="c-part"><Comments><Comment severity="Low" user="reviewer" date="2020-02-25T10:34:00Z" version="1.0">Check the term</Comment></Comments></cmt-def><cmt-def id="c-whole"><Comments><Comment severity="Medium" user="reviewer" date="2020-02-25T10:35:00Z" version="1.0">Too long</Comment></Comments></cmt-def><cmt-def id="c-source"><Comments><Comment severity="Low" user="author" date="2020-02-25T10:36:00Z" version="1.0">Source note</Comment></Comments></cmt-def></cmt-defs></doc-info><file original="quotes.docx" source-language="en-US" target-language="it-IT" datatype="x-sdlfilterframework2"><header/><body><trans-unit id="u1"><source>If you build a <mrk mtype="x-sdl-comment" sdl:cid="c-source">product</mrk> they will come. You will need a bigger boat.</source><seg-source><mrk mtype="seg" mid="1">If you build a <mrk mtype="x-sdl-comment" sdl:cid="c-source">product</mrk> they will come.</mrk> <mrk mtype="seg" mid="2">You will need a bigger boat.</mrk></seg-source><target><mrk mtype="seg" mid="1">Se si crea un <mrk mtype="x-sdl-comment" sdl:cid="c-part">prodotto </mrk>che verrà.</mrk> <mrk mtype="seg" mid="2"><mrk mtype="x-sdl-comment" sdl:cid="c-whole">Avrai bisogno di una barca più grande.</mrk></mrk></target><sdl:seg-defs><sdl:seg id="1" conf="Translated"/><sdl:seg id="2" conf="Translated"/></sdl:seg-defs></trans-unit></body></file></xliff>"#;
+
+    #[test]
+    fn translating_lines_with_trados_comments_keeps_every_comment() {
+        let parser = SdlXliffParser::new();
+        let directory = tempfile::tempdir().unwrap();
+        let parsed = parser.parse_bytes(COMMENTED.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+
+        // Untouched, it is the same file.
+        let untouched = output_path(&directory, "untouched.sdlxliff");
+        parser.write_file(&untouched, &parsed).unwrap();
+        assert_eq!(std::fs::read_to_string(&untouched).unwrap(), COMMENTED);
+
+        // Both lines retranslated without the comment markup: each comment
+        // now covers its line's new text, and every definition is still used.
+        let mut edited = parsed.clone();
+        edited.segments[0].target = "Costruiscilo e verranno.".to_string();
+        edited.segments[1].target = "Serve una barca più grande.".to_string();
+        let output = output_path(&directory, "translated.sdlxliff");
+        parser.write_file(&output, &edited).unwrap();
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert!(written.contains(r#"<mrk mtype="seg" mid="1"><mrk mtype="x-sdl-comment" sdl:cid="c-part">Costruiscilo e verranno.</mrk></mrk>"#), "{written}");
+        assert!(written.contains(r#"<mrk mtype="seg" mid="2"><mrk mtype="x-sdl-comment" sdl:cid="c-whole">Serve una barca più grande.</mrk></mrk>"#), "{written}");
+        for id in ["c-part", "c-whole", "c-source"] {
+            assert!(written.contains(&format!("<cmt-def id=\"{id}\">")), "{id} definition lost");
+            assert!(written.contains(&format!("sdl:cid=\"{id}\"")), "{id} reference lost");
+        }
+        // Outside the two targets, every byte is the original's.
+        let start = COMMENTED.find("<target>").unwrap();
+        let end = COMMENTED.find("</target>").unwrap();
+        assert_eq!(&written[..start], &COMMENTED[..start]);
+        let tail = &COMMENTED[end..];
+        assert!(written.ends_with(tail));
+        let reread = parser.parse_file(&output).unwrap();
+        assert!(reread.segments[0].target.contains("Costruiscilo e verranno."));
+        assert!(reread.segments[0].target.contains("x-sdl-comment"));
+
+        // A translator who keeps a comment marker where it belongs gets it
+        // exactly where they put it.
+        let mut placed = parsed.clone();
+        placed.segments[0].target =
+            r#"Se costruisci un <mrk mtype="x-sdl-comment" sdl:cid="c-part">prodotto</mrk>, verranno."#.to_string();
+        let placed_path = output_path(&directory, "placed.sdlxliff");
+        parser.write_file(&placed_path, &placed).unwrap();
+        assert_eq!(parser.parse_file(&placed_path).unwrap().segments[0].target, placed.segments[0].target);
+    }
+
     #[test]
     fn imported_element_named_root_is_not_treated_as_synthetic_wrapper() {
         let input = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="root-collision.txt"><body><trans-unit id="u"><source><root><x id="p"/></root></source><target><root><x id="p"/></root></target></trans-unit></body></file></xliff>"#;

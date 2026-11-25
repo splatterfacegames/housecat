@@ -35,7 +35,7 @@ use crate::db::archive_store::{
 use crate::db::{Database, DbError, SegmentRepository};
 use crate::models::{FileFormat, Segment};
 use crate::parser::docx::{
-    author_docx_plain_target_v1, author_docx_target_v1, prepare_docx_export_v1,
+    author_docx_display_target_v1, author_docx_plain_target_v1, author_docx_target_v1, prepare_docx_export_v1,
     publish_docx_export_v1, render_docx_export_v1, verify_docx_target_coverage_v1,
     DocxArchiveLimits, DocxExportLease, DocxParagraphItemV1, DocxParser,
     DocxPlainTextPlacementV1, DocxPreservedDocument, DocxSegmentTargetSnapshotV1,
@@ -752,11 +752,38 @@ fn snapshots(
         let skeleton = original
             .skeletons
             .unit(&binding.part_uri, &binding.paragraph_path)?;
+        // The editor stores what the translator typed, in the display form
+        // the source is shown in (`<g id="1">…</g>`); the engine takes a
+        // canonical target graph, authored from it here.
+        let target = if segment.target_present && is_display_form(&segment.target) {
+            author_docx_display_target_v1(
+                &DocxTargetAuthoringContextV1 {
+                    segment_id: segment.id,
+                    expected_segment_revision: segment.revision,
+                    document_epoch: original.document_epoch,
+                    source_graph_sha256: skeleton.source_graph_sha256.clone(),
+                    target_skeleton_sha256: skeleton.target_skeleton_sha256.clone(),
+                },
+                skeleton,
+                &segment.source,
+                &segment.target,
+            )
+            .map_err(|error| match error {
+                DocxTargetError::MalformedTargetGraph(detail) => DocxTargetError::MalformedTargetGraph(format!(
+                    "line {} ({detail})",
+                    segment.index + 1
+                )),
+                other => other,
+            })?
+            .target
+        } else {
+            segment.target.clone()
+        };
         out.push(DocxSegmentTargetSnapshotV1 {
             segment_id: segment.id,
             segment_index: segment.index as usize,
             segment_revision: segment.revision,
-            target: segment.target.clone(),
+            target,
             target_present: segment.target_present,
             part_uri: binding.part_uri,
             paragraph_path: binding.paragraph_path,
@@ -765,6 +792,13 @@ fn snapshots(
         });
     }
     Ok(out)
+}
+
+/// Whether a stored DOCX target is in the editor's display form rather than
+/// canonical: a canonical graph always wraps its text in `<t>` inside a `<c>`
+/// container, and a display form never does.
+fn is_display_form(target: &str) -> bool {
+    !target.is_empty() && !target.contains("<c ") && !target.contains("<t>")
 }
 
 fn staging_directory(destination: &Path) -> PathBuf {

@@ -3443,6 +3443,7 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
     let steps: Vec<Step> = STEPS
         .iter()
         .copied()
+        .chain(crate::selftest_docx::steps())
         .chain(crate::selftest_corpus::steps())
         .chain(crate::selftest_live::steps())
         .collect();

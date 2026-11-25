@@ -196,7 +196,7 @@ fn file_export(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             let next = if error.code() == "legacy_project" {
                 "A Word document imported before the preserved engine has no original package to rebuild: convert it as the error says, or pass `format: xliff` to export it as XLIFF."
             } else {
-                "A translated line does not fit the document's structure: check its tags against the source (F9 puts each one back), confirm it, and export again."
+                "A translated line does not fit the document's structure: keep the source's tags, in the source's order (F9 puts each one back), with the text inside them; confirm it, and export again."
             };
             Failure::new(format!("{}: {error}", error.code()), next)
         })?;

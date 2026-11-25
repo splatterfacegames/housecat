@@ -1088,3 +1088,182 @@ fn a_bound_segment_set_without_a_preserved_row_is_inconsistent_not_legacy() {
         DocxDeliveryError::Inconsistent { .. }
     ));
 }
+
+// ---------------------------------------------------------------------------
+// A translation typed in the editor's display form goes through the engine.
+// ---------------------------------------------------------------------------
+
+/// The `<w:rPr>` blocks of a paragraph, in order: its runs' formatting.
+fn run_properties(paragraph: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = paragraph;
+    while let Some(start) = rest.find("<w:rPr") {
+        let end = rest[start..].find("</w:rPr>").map(|end| start + end + "</w:rPr>".len()).unwrap_or(start + 6);
+        out.push(rest[start..end].to_owned());
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// `source` with the text of every `<g id="N">` replaced by `T<seg>.<N>`,
+/// keeping every tag where it is: what a translator types with F9.
+fn typed(source: &str, segment: usize) -> String {
+    let mut out = String::new();
+    let mut rest = source;
+    while let Some(start) = rest.find("<g id=\"") {
+        let open_end = start + rest[start..].find('>').unwrap() + 1;
+        let id = &rest[start + 7..open_end - 2];
+        let close = open_end + rest[open_end..].find("</g>").unwrap();
+        out.push_str(&rest[..open_end]);
+        out.push_str(&format!("T{segment}.{id} &amp; 訳"));
+        out.push_str("</g>");
+        rest = &rest[close + 4..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn a_translation_typed_in_display_form_exports_and_reimports_as_typed() {
+    let ws = workspace();
+    let project_id = project(&ws);
+    let receipt = import(&ws, project_id, TARGET_GRAPH_DOCX, "target-graph.docx");
+    let document = DocxPreservedDocument::parse(TARGET_GRAPH_DOCX, DocxArchiveLimits::default()).unwrap();
+    let set = document.target_skeletons_v1().unwrap();
+    let segments = segments_of(&ws, receipt.file_id);
+
+    // Every editable line with text, the multi-run ones (inline formatting)
+    // included; a locked line cannot be edited and is left alone.
+    let mut edited = Vec::new();
+    for (index, segment) in segments.iter().enumerate() {
+        let binding = segment_unit_binding(segment).unwrap().unwrap();
+        let skeleton = set.unit(&binding.part_uri, &binding.paragraph_path).unwrap();
+        // Body paragraphs only, so the other parts must come back untouched.
+        if binding.part_uri != "word/document.xml"
+            || skeleton.writable_text_intervals().is_empty()
+            || !segment.source.contains("<g ")
+        {
+            continue;
+        }
+        let target = typed(&segment.source, index);
+        edit(&ws, segment, TargetChangeV2::Set(target.clone()));
+        edited.push((index, target, segment.source.matches("<g ").count()));
+    }
+    assert!(edited.len() >= 3, "only {} editable lines in the fixture", edited.len());
+    assert!(edited.iter().any(|(_, _, runs)| *runs > 1), "no line with inline formatting was edited");
+
+    let out = project_dir(&ws).join("translated.docx");
+    let exported = export(&ws, receipt.file_id, &out).unwrap();
+    assert_eq!(exported.changed_paragraph_count, edited.len(), "{exported:?}");
+    let bytes = fs::read(&out).unwrap();
+
+    // Every other member of the package is byte-identical.
+    let before = member_digests(TARGET_GRAPH_DOCX);
+    let after = member_digests(&bytes);
+    for (name, digest) in &before {
+        if name != "word/document.xml" {
+            assert_eq!(after.get(name), Some(digest), "{name} changed");
+        }
+    }
+    // In the body, the untouched paragraphs are byte-identical, and every
+    // edited one keeps its runs' formatting exactly.
+    let original = paragraph_chunks(&member(TARGET_GRAPH_DOCX, "word/document.xml"));
+    let translated = paragraph_chunks(&member(&bytes, "word/document.xml"));
+    assert_eq!(original.len(), translated.len());
+    let changed: Vec<usize> = (0..original.len()).filter(|i| original[*i] != translated[*i]).collect();
+    assert_eq!(changed.len(), edited.len(), "paragraphs changed: {changed:?}");
+    for index in changed {
+        assert_eq!(run_properties(&original[index]), run_properties(&translated[index]), "paragraph {index} lost formatting");
+    }
+
+    // Imported again, the translated document's lines are what was typed.
+    let again = import(&ws, project_id, &bytes, "roundtrip.docx");
+    let reread = segments_of(&ws, again.file_id);
+    assert_eq!(reread.len(), segments.len());
+    let mut joined = 0;
+    for (index, segment) in segments.iter().enumerate() {
+        let expected = edited
+            .iter()
+            .find(|(edited_index, _, _)| *edited_index == index)
+            .map_or(segment.source.clone(), |(_, target, _)| target.clone());
+        if reread[index].source == expected {
+            continue;
+        }
+        // Slots that share one text interval (adjacent <w:t> in one run,
+        // nothing between them) are one interval to the engine: they come
+        // back as one slot of that run, with the same text.
+        let binding = segment_unit_binding(segment).unwrap().unwrap();
+        let skeleton = set.unit(&binding.part_uri, &binding.paragraph_path).unwrap();
+        let shared = skeleton.text_intervals.iter().any(|interval| interval.source_span_ids.len() > 1);
+        assert!(shared, "line {index}: {:?} came back as {:?}", expected, reread[index].source);
+        assert_eq!(plain(&reread[index].source), plain(&expected), "line {index}: the text differs");
+        assert!(reread[index].source.matches("<g ").count() < expected.matches("<g ").count(), "line {index}");
+        joined += 1;
+    }
+    assert!(joined <= 1, "{joined} lines came back with joined slots");
+}
+
+/// The text of a display form, without its tags.
+fn plain(display: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for character in display.chars() {
+        match character {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(character),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_display_target_with_text_outside_a_tag_is_refused_by_line() {
+    let ws = workspace();
+    let project_id = project(&ws);
+    let receipt = import(&ws, project_id, TARGET_GRAPH_DOCX, "target-graph.docx");
+    let segments = segments_of(&ws, receipt.file_id);
+    let segment = segments.iter().find(|segment| segment.source.contains("<g ")).unwrap();
+    edit(&ws, segment, TargetChangeV2::Set(format!("loose {}", segment.source)));
+    let error = export(&ws, receipt.file_id, &project_dir(&ws).join("out.docx")).unwrap_err().to_string();
+    assert!(error.contains("text outside a tag"), "{error}");
+    assert!(error.contains(&format!("line {}", segment.index + 1)), "{error}");
+    assert!(!project_dir(&ws).join("out.docx").exists());
+}
+
+#[test]
+fn a_translation_that_reorders_fixed_runs_is_refused_by_name_and_writes_nothing() {
+    let ws = workspace();
+    let project_id = project(&ws);
+    let receipt = import(&ws, project_id, TARGET_GRAPH_DOCX, "target-graph.docx");
+    let document = DocxPreservedDocument::parse(TARGET_GRAPH_DOCX, DocxArchiveLimits::default()).unwrap();
+    let set = document.target_skeletons_v1().unwrap();
+    let segments = segments_of(&ws, receipt.file_id);
+    // A body line of plain runs (no codes) with at least two of them, each
+    // in its own interval.
+    let (index, segment) = segments
+        .iter()
+        .enumerate()
+        .find(|(_, segment)| {
+            let binding = segment_unit_binding(segment).unwrap().unwrap();
+            let skeleton = set.unit(&binding.part_uri, &binding.paragraph_path).unwrap();
+            binding.part_uri == "word/document.xml"
+                && !segment.source.contains("<x ")
+                && segment.source.matches("<g ").count() >= 2
+                && skeleton.writable_text_intervals().len() == segment.source.matches("<g ").count()
+        })
+        .expect("a line with two plain runs");
+    let mut slots: Vec<String> = segment.source.split("</g>").filter(|part| !part.is_empty()).map(|part| format!("{part}</g>")).collect();
+    slots.reverse();
+    let target = slots.join("");
+    edit(&ws, segment, TargetChangeV2::Set(target.clone()));
+    let out = project_dir(&ws).join("reordered.docx");
+    // These runs are not movable containers, so the engine refuses the move
+    // by name and writes nothing; it never puts one run's text into another
+    // run's formatting.
+    let error = export(&ws, receipt.file_id, &out).unwrap_err();
+    assert!(matches!(error, DocxDeliveryError::Engine(DocxTargetError::UnsupportedMovement(_))), "{error}");
+    assert!(!out.exists());
+    let _ = index;
+}

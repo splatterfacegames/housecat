@@ -14,6 +14,7 @@ mod plurals;
 mod jobs;
 mod selftest;
 mod selftest_corpus;
+mod selftest_docx;
 mod selftest_live;
 mod settings;
 mod tm;

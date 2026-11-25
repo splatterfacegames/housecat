@@ -1675,3 +1675,41 @@ option uses, with another base URL. Still not tested live: DeepL (`bws` holds
 no DeepL key) and `api.openai.com` itself (the only OpenAI key in `bws` is
 one this lane must not use). The voice check's own endpoint is Ollama's API;
 no Ollama server runs on these machines, so its leg went through the proxy.
+
+## Issue #8 closed: translated DOCX and Trados comments
+
+Branch `core/docx-translated-export`.
+
+- **DOCX.** `author_docx_display_target_v1`
+  (`parser/docx_target_display.rs`) turns the editor's display form
+  (`<g id="N">…</g>`, `<x id="N"/>`) into the canonical target graph through
+  the typed authoring API: the source's containers, each slot's text in its
+  run's interval, the kept codes, and fixed anchors. It first checks that the
+  display numbering, rebuilt from the skeleton, equals the stored source. The
+  export (`docx_delivery::snapshots`) authors every display-form target this
+  way. Untagged text stays refused, as the frozen rule says, and so do run
+  moves the engine forbids (`UnsupportedMovement`).
+  - Core tests: several lines, some with several runs, are typed, exported and
+    reimported. Every other package member and every untouched paragraph is
+    byte-identical, every edited paragraph keeps its runs' `w:rPr`, and the
+    reimported lines are what was typed. The one exception is the fixture's
+    three adjacent `<w:t>` in one run, which come back as one slot with the
+    same text. There are also tests for the refusals.
+  - The self-test steps "H-04 Word: …" import the fixture through the window,
+    type a line with F9 and confirm it, export it, and read it back.
+- **SDLXLIFF.** A Trados comment marker (`<mrk mtype="x-sdl-comment">`) is
+  now an annotation, not an unsupported construct. A replaced target keeps
+  the original target's comments: the new text goes inside them, or stays
+  where the translator put them if they were kept. Every `cmt-def` stays
+  referenced, and every byte outside the targets is unchanged (fixture test
+  `translating_lines_with_trados_comments_keeps_every_comment`).
+- **Corpus run** (`checks/live-mt/run.sh` with the corpus): all 15 formats
+  pass. SampleDoc.docx and the RWS QuotesSample.sdlxliff now export
+  translated with only the typed lines changed. The live check passes too.
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace` | 1617 passed |
+| clippy | clean |
+| Slint unit tests | 17 passed |
+| `housecat-slint --selftest` (release, with corpus and live) | 29 of 29 journeys; corpus 15 of 15; live passed |

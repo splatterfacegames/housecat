@@ -262,7 +262,7 @@ fn segments_of(app: &App, name: &str) -> Result<Vec<housecat_core::models::Segme
     SegmentRepository::new(&workspace.database()).list_segments_by_file(&file.id).map_err(|error| error.to_string())
 }
 
-fn close_form(app: &App, _dir: &Path) -> Result<String, String> {
+pub(crate) fn close_form(app: &App, _dir: &Path) -> Result<String, String> {
     if app.window.get_action_form_open() {
         if !app.selftest_flag.replace(true) {
             press(app, Key::Escape);
