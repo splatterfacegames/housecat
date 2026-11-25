@@ -286,12 +286,8 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
         let rendered = render_annotated_fragment(&segment.target)?;
         let candidate = analyze_fragment(&rendered)?;
         validate_inline_edit(bound, &candidate, &segment.target)?;
-        let rendered = keep_comments(&bound.target_graph, &candidate, rendered);
-        let expected = if rendered.contains("x-sdl-comment") && candidate.comments.is_empty() {
-            decode_fragment(&rendered)?
-        } else {
-            segment.target.clone()
-        };
+        let (rendered, wrapped) = keep_comments(&bound.target_graph, &candidate, rendered);
+        let expected = if wrapped { decode_fragment(&rendered)? } else { segment.target.clone() };
         expected_targets.insert(bound.binding.key.clone(), expected);
         replacements.push((bound.target_inner.start, bound.target_inner.end, rendered));
     }
@@ -1603,21 +1599,31 @@ fn is_comment_marker(name: &str, element: &BytesStart<'_>) -> ParserResult<bool>
     Ok(name == "mrk" && optional_attr(element, b"mtype")?.as_deref() == Some("x-sdl-comment"))
 }
 
-/// A replaced target keeps the original target's comments. When the new
-/// text has none of its own, it goes inside the original's comment markers
-/// (outermost first), so every comment stays on its segment and its
-/// definition in `doc-info` stays referenced. Text a comment marked is gone
-/// with the old target; the comment now covers the new one.
-fn keep_comments(original: &InlineGraph, candidate: &InlineGraph, rendered: String) -> String {
-    if original.comments.is_empty() || !candidate.comments.is_empty() {
-        return rendered;
+/// A replaced target keeps the original target's comments. Every comment
+/// marker of the original that the new text does not carry (by `sdl:cid`)
+/// wraps the new text, outermost first, so every comment stays on its
+/// segment and its definition in `doc-info` stays referenced. Markers the
+/// translator kept, or copied from the source, stay where they were put.
+/// Text a comment marked is gone with the old target; the comment now
+/// covers the new one. Returns the fragment and whether it was wrapped.
+fn keep_comments(original: &InlineGraph, candidate: &InlineGraph, rendered: String) -> (String, bool) {
+    let cid = |tag: &str| {
+        tag.split("sdl:cid=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .map(str::to_string)
+    };
+    let kept: HashSet<Option<String>> = candidate.comments.iter().map(|tag| cid(tag)).collect();
+    let missing: Vec<&String> = original.comments.iter().filter(|tag| !kept.contains(&cid(tag))).collect();
+    if missing.is_empty() {
+        return (rendered, false);
     }
-    let mut wrapped = original.comments.concat();
+    let mut wrapped: String = missing.iter().map(|tag| tag.as_str()).collect();
     wrapped.push_str(&rendered);
-    for _ in &original.comments {
+    for _ in &missing {
         wrapped.push_str("</mrk>");
     }
-    wrapped
+    (wrapped, true)
 }
 
 fn is_inline_name(name: &str) -> bool {

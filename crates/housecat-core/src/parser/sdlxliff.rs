@@ -801,6 +801,17 @@ mod tests {
         let placed_path = output_path(&directory, "placed.sdlxliff");
         parser.write_file(&placed_path, &placed).unwrap();
         assert_eq!(parser.parse_file(&placed_path).unwrap().segments[0].target, placed.segments[0].target);
+
+        // One copied from the source (F9) is not the target's own comment:
+        // that one still wraps the line, so neither is lost.
+        let mut copied = parsed.clone();
+        copied.segments[0].target =
+            r#"Se costruisci un <mrk mtype="x-sdl-comment" sdl:cid="c-source">prodotto</mrk>, verranno."#.to_string();
+        let copied_path = output_path(&directory, "copied.sdlxliff");
+        parser.write_file(&copied_path, &copied).unwrap();
+        let target = parser.parse_file(&copied_path).unwrap().segments[0].target.clone();
+        assert!(target.starts_with(r#"<mrk mtype="x-sdl-comment" sdl:cid="c-part">"#), "{target}");
+        assert!(target.contains(r#"sdl:cid="c-source""#), "{target}");
     }
 
     #[test]

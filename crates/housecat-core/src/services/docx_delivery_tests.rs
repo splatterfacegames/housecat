@@ -1267,3 +1267,40 @@ fn a_translation_that_reorders_fixed_runs_is_refused_by_name_and_writes_nothing(
     assert!(!out.exists());
     let _ = index;
 }
+
+#[test]
+fn slots_of_one_run_swapped_by_the_translator_come_back_in_the_typed_order() {
+    let ws = workspace();
+    let project_id = project(&ws);
+    let receipt = import(&ws, project_id, TARGET_GRAPH_DOCX, "target-graph.docx");
+    let document = DocxPreservedDocument::parse(TARGET_GRAPH_DOCX, DocxArchiveLimits::default()).unwrap();
+    let set = document.target_skeletons_v1().unwrap();
+    let segments = segments_of(&ws, receipt.file_id);
+    // The fixture's run with adjacent <w:t>s: one text interval, three slots.
+    let (index, segment) = segments
+        .iter()
+        .enumerate()
+        .find(|(_, segment)| {
+            let binding = segment_unit_binding(segment).unwrap().unwrap();
+            let skeleton = set.unit(&binding.part_uri, &binding.paragraph_path).unwrap();
+            !skeleton.writable_text_intervals().is_empty()
+                && skeleton.text_intervals.iter().any(|interval| interval.source_span_ids.len() > 1)
+                && !segment.source.contains("<x ")
+        })
+        .expect("a run with adjacent text elements");
+    let ids: Vec<String> = segment
+        .source
+        .match_indices("<g id=\"")
+        .map(|(at, _)| segment.source[at + 7..].split('"').next().unwrap().to_string())
+        .collect();
+    // Typed in reverse, with R&D and a < typed as they are.
+    let target: String = ids.iter().rev().map(|id| format!("<g id=\"{id}\">w{id} R&D x < y </g>")).collect();
+    edit(&ws, segment, TargetChangeV2::Set(target.clone()));
+    let out = project_dir(&ws).join("swapped.docx");
+    export(&ws, receipt.file_id, &out).unwrap();
+    let again = import(&ws, project_id, &fs::read(&out).unwrap(), "swapped-again.docx");
+    let reread = segments_of(&ws, again.file_id);
+    let typed: String = ids.iter().rev().map(|id| format!("w{id} R&D x < y ")).collect();
+    let back = plain(&reread[index].source).replace("&amp;", "&").replace("&lt;", "<");
+    assert_eq!(back, typed, "the slots did not come back in the typed order");
+}

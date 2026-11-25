@@ -1703,13 +1703,20 @@ Branch `core/docx-translated-export`.
   where the translator put them if they were kept. Every `cmt-def` stays
   referenced, and every byte outside the targets is unchanged (fixture test
   `translating_lines_with_trados_comments_keeps_every_comment`).
+- **Review fixes** (Devin on #81), each with a test:
+  - an `&` or `<` typed in a Word slot is the character;
+  - a space typed between two slots stays in the line;
+  - slots of one run swapped by the translator come back in the typed
+    order, and reordering applies at every level;
+  - an SDLXLIFF target that copies the source's comment marker still keeps
+    its own comment.
 - **Corpus run** (`checks/live-mt/run.sh` with the corpus): all 15 formats
   pass. SampleDoc.docx and the RWS QuotesSample.sdlxliff now export
   translated with only the typed lines changed. The live check passes too.
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace` | 1617 passed |
+| `cargo test --workspace` | 1619 passed |
 | clippy | clean |
 | Slint unit tests | 17 passed |
 | `housecat-slint --selftest` (release, with corpus and live) | 29 of 29 journeys; corpus 15 of 15; live passed |

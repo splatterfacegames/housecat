@@ -14,8 +14,9 @@
 //! - fixed anchors and occurrences stay where they are.
 //!
 //! When the target names the slots in another order than the source, the
-//! paragraph's top-level nodes are reordered to match, and the engine's own
-//! movement rules accept or refuse that.
+//! nodes are reordered to match at every level (slots sharing one run's text
+//! interval are joined in the typed order), and the engine's own movement
+//! rules accept or refuse the result.
 //!
 //! The numbering is checked first: the display form rebuilt from the
 //! skeleton must equal the stored source, or nothing is authored.
@@ -96,35 +97,46 @@ fn display_of_source(skeleton: &VerifiedDocxTargetSkeletonV1, items: &[Item]) ->
     Ok(out)
 }
 
-fn unescape(text: &str) -> Result<String, DocxTargetError> {
+
+/// The text of a slot as the editor stored it. The import escapes `&`, `<`
+/// and `>` in the source, but a translator types them as they are, so an
+/// `&` that does not start a known reference is the character itself.
+fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let end = rest.find(';').ok_or_else(|| malformed("an & without its ;"))?;
-        let entity = &rest[1..end];
-        match entity {
-            "amp" => out.push('&'),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            _ => {
-                let code = entity
+        let decoded = rest.find(';').filter(|end| *end <= 12).and_then(|end| {
+            let entity = &rest[1..end];
+            let character = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity
                     .strip_prefix("#x")
                     .or_else(|| entity.strip_prefix("#X"))
-                    .map(|hex| u32::from_str_radix(hex, 16))
-                    .or_else(|| entity.strip_prefix('#').map(|dec| dec.parse::<u32>()))
-                    .ok_or_else(|| malformed(format!("unknown entity &{entity};")))?
-                    .map_err(|_| malformed(format!("bad character reference &{entity};")))?;
-                out.push(char::from_u32(code).ok_or_else(|| malformed(format!("bad character reference &{entity};")))?);
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse::<u32>().ok()))
+                    .and_then(char::from_u32),
+            }?;
+            Some((character, end))
+        });
+        match decoded {
+            Some((character, end)) => {
+                out.push(character);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
             }
         }
-        rest = &rest[end + 1..];
     }
     out.push_str(rest);
-    Ok(out)
+    out
 }
 
 /// The `id="N"` of a tag's attributes.
@@ -137,10 +149,20 @@ fn tag_id(attributes: &str) -> Result<usize, DocxTargetError> {
     value.parse::<usize>().map_err(|_| malformed(format!("a tag id {value:?}")))
 }
 
-/// Split a display-form target into slots and codes. Text outside a slot
-/// has no run to go into, so it is refused.
+/// Whether `rest` starts with one of the display form's tags.
+fn starts_tag(rest: &str) -> bool {
+    rest.starts_with("<g ") || rest.starts_with("</g>") || rest.starts_with("<x ")
+}
+
+/// Split a display-form target into slots and codes.
+///
+/// Inside a slot, a `<` that starts no tag is the character itself (the
+/// translator typed it). Between tags, whitespace belongs to the slot before
+/// it, or to the next one when nothing comes before; other text has no run to
+/// go into, so it is refused.
 fn parse(display: &str) -> Result<Vec<Token>, DocxTargetError> {
-    let mut tokens = Vec::new();
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut leading = String::new();
     let mut rest = display;
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix("<g ") {
@@ -148,21 +170,24 @@ fn parse(display: &str) -> Result<Vec<Token>, DocxTargetError> {
             let id = tag_id(&after[..close])?;
             let body = &after[close + 1..];
             let end = body.find("</g>").ok_or_else(|| malformed(format!("<g id=\"{id}\"> is not closed")))?;
-            let text = &body[..end];
-            if text.contains('<') {
+            let raw = &body[..end];
+            if raw.match_indices('<').any(|(at, _)| starts_tag(&raw[at..])) {
                 return Err(malformed(format!("a tag inside <g id=\"{id}\">")));
             }
-            tokens.push(Token::Slot { id, text: unescape(text)? });
+            let mut text = std::mem::take(&mut leading);
+            text.push_str(&unescape(raw));
+            tokens.push(Token::Slot { id, text });
             rest = &body[end + "</g>".len()..];
         } else if let Some(after) = rest.strip_prefix("<x ") {
             let close = after.find("/>").ok_or_else(|| malformed("an <x> that is not empty"))?;
             tokens.push(Token::Code { id: tag_id(&after[..close])? });
             rest = &after[close + 2..];
         } else {
-            let next = rest.find('<').unwrap_or(rest.len());
-            if next == 0 {
-                return Err(malformed(format!("an unknown tag at {:?}", rest.chars().take(20).collect::<String>())));
-            }
+            let next = rest
+                .match_indices('<')
+                .map(|(at, _)| at)
+                .find(|at| starts_tag(&rest[*at..]))
+                .unwrap_or(rest.len());
             let text = &rest[..next];
             if !text.trim().is_empty() {
                 return Err(malformed(format!(
@@ -170,41 +195,100 @@ fn parse(display: &str) -> Result<Vec<Token>, DocxTargetError> {
                     text.chars().take(40).collect::<String>()
                 )));
             }
+            match tokens.iter_mut().rev().find_map(|token| match token {
+                Token::Slot { text, .. } => Some(text),
+                Token::Code { .. } => None,
+            }) {
+                Some(previous) => previous.push_str(&unescape(text)),
+                None => leading.push_str(&unescape(text)),
+            }
             rest = &rest[next..];
         }
+    }
+    if !leading.trim().is_empty() {
+        return Err(malformed("text outside a tag"));
     }
     Ok(tokens)
 }
 
-/// Build the draft for `nodes`: the source's arrangement, with the typed
-/// text in each slot and the codes the target kept.
-fn draft(
-    nodes: &[DocxSourceTargetNodeV1],
-    texts: &HashMap<String, String>,
-    codes: &HashSet<String>,
-    intervals: &HashMap<String, (String, String)>,
-    written: &mut HashSet<String>,
-) -> Vec<DocxTargetDraftNodeV1> {
+/// The lowest target position among a node's slots and codes.
+fn position(node: &DocxSourceTargetNodeV1, position_of: &HashMap<String, usize>) -> Option<usize> {
+    match node {
+        DocxSourceTargetNodeV1::Container { children, .. } => {
+            children.iter().filter_map(|child| position(child, position_of)).min()
+        }
+        DocxSourceTargetNodeV1::TextTemplate { span_id } => position_of.get(span_id).copied(),
+        DocxSourceTargetNodeV1::Opaque { code_id } => position_of.get(code_id).copied(),
+        _ => None,
+    }
+}
+
+/// `nodes` in the target's order: a node goes where its first slot or code
+/// is in the target, and a node without one stays behind the node before
+/// it. Already in order, nothing moves.
+fn in_target_order<'a>(
+    nodes: &'a [DocxSourceTargetNodeV1],
+    position_of: &HashMap<String, usize>,
+) -> Vec<&'a DocxSourceTargetNodeV1> {
+    let mut key = 0usize;
+    let mut keyed: Vec<(usize, usize, &DocxSourceTargetNodeV1)> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            if let Some(found) = position(node, position_of) {
+                key = found;
+            }
+            (key, index, node)
+        })
+        .collect();
+    keyed.sort_by_key(|(key, index, _)| (*key, *index));
+    keyed.into_iter().map(|(_, _, node)| node).collect()
+}
+
+struct Plan<'a> {
+    texts: &'a HashMap<String, String>,
+    codes: &'a HashSet<String>,
+    position_of: &'a HashMap<String, usize>,
+    /// span id to (run id, interval id).
+    intervals: &'a HashMap<String, (String, String)>,
+    /// interval id to its spans.
+    spans: &'a HashMap<String, Vec<String>>,
+}
+
+/// Build the draft for `nodes`: the source's arrangement in the target's
+/// order, with the typed text in each slot and the codes the target kept.
+/// Slots that share one text interval (adjacent `<w:t>` of one run) are one
+/// text there, joined in the order they were typed.
+fn draft(nodes: &[DocxSourceTargetNodeV1], plan: &Plan<'_>, written: &mut HashSet<String>) -> Vec<DocxTargetDraftNodeV1> {
     let mut out = Vec::new();
-    for node in nodes {
+    for node in in_target_order(nodes, plan.position_of) {
         match node {
             DocxSourceTargetNodeV1::Container { container_id, children } => out.push(DocxTargetDraftNodeV1::Container {
                 container_id: container_id.clone(),
-                children: draft(children, texts, codes, intervals, written),
+                children: draft(children, plan, written),
             }),
             DocxSourceTargetNodeV1::TextTemplate { span_id } => {
-                let Some(text) = texts.get(span_id).filter(|text| !text.is_empty()) else { continue };
-                let Some((run_id, interval_id)) = intervals.get(span_id) else { continue };
-                // Several spans can share one interval; each adds its text.
-                written.insert(interval_id.clone());
+                let Some((run_id, interval_id)) = plan.intervals.get(span_id) else { continue };
+                if !written.insert(interval_id.clone()) {
+                    continue;
+                }
+                let mut parts: Vec<(usize, &String)> = plan.spans[interval_id]
+                    .iter()
+                    .filter_map(|span| Some((*plan.position_of.get(span)?, plan.texts.get(span)?)))
+                    .collect();
+                parts.sort_by_key(|(at, _)| *at);
+                let text: String = parts.into_iter().map(|(_, text)| text.as_str()).collect();
+                if text.is_empty() {
+                    continue;
+                }
                 out.push(DocxTargetDraftNodeV1::Text {
                     destination_run_id: run_id.clone(),
                     destination_text_interval_id: interval_id.clone(),
-                    text: text.clone(),
+                    text,
                 });
             }
             DocxSourceTargetNodeV1::Opaque { code_id } => {
-                if codes.contains(code_id) {
+                if plan.codes.contains(code_id) {
                     out.push(DocxTargetDraftNodeV1::OpaqueCode { code_id: code_id.clone() });
                 }
             }
@@ -217,18 +301,6 @@ fn draft(
         }
     }
     out
-}
-
-/// The display positions a source node holds.
-fn positions(node: &DocxSourceTargetNodeV1, position_of: &HashMap<String, usize>) -> Option<usize> {
-    match node {
-        DocxSourceTargetNodeV1::Container { children, .. } => {
-            children.iter().filter_map(|child| positions(child, position_of)).min()
-        }
-        DocxSourceTargetNodeV1::TextTemplate { span_id } => position_of.get(span_id).copied(),
-        DocxSourceTargetNodeV1::Opaque { code_id } => position_of.get(code_id).copied(),
-        _ => None,
-    }
 }
 
 /// Author the canonical target for `display`, the target as the editor
@@ -256,7 +328,7 @@ pub fn author_docx_display_target_v1(
     let mut codes: HashSet<String> = HashSet::new();
     let mut position_of: HashMap<String, usize> = HashMap::new();
     let mut seen = HashSet::new();
-    for (position, token) in tokens.iter().enumerate() {
+    for (at, token) in tokens.iter().enumerate() {
         let id = match token {
             Token::Slot { id, .. } | Token::Code { id } => *id,
         };
@@ -270,54 +342,27 @@ pub fn author_docx_display_target_v1(
         match (token, item) {
             (Token::Slot { text, .. }, Item::Text { span_id }) => {
                 texts.insert(span_id.clone(), text.clone());
-                position_of.insert(span_id.clone(), position);
+                position_of.insert(span_id.clone(), at);
             }
             (Token::Code { .. }, Item::Code { code_id }) => {
                 codes.insert(code_id.clone());
-                position_of.insert(code_id.clone(), position);
+                position_of.insert(code_id.clone(), at);
             }
             _ => return Err(DocxTargetError::ReferenceKindMismatch(format!("display id {id}"))),
         }
     }
-    let intervals: HashMap<String, (String, String)> = skeleton
-        .text_intervals
-        .iter()
-        .flat_map(|interval| {
-            interval
-                .source_span_ids
-                .iter()
-                .map(move |span| (span.clone(), (interval.source_run_id.clone(), interval.interval_id.clone())))
-        })
-        .collect();
-
-    // In the source's order unless the target reordered the slots: then the
-    // top-level nodes follow the target, each unnamed one staying behind the
-    // node before it.
-    let mut roots: Vec<DocxSourceTargetNodeV1> = skeleton.source_tree.clone();
-    let order: Vec<usize> = tokens
-        .iter()
-        .map(|token| match token {
-            Token::Slot { id, .. } | Token::Code { id } => *id,
-        })
-        .collect();
-    if order.windows(2).any(|pair| pair[0] > pair[1]) {
-        let mut key = 0usize;
-        let mut keyed: Vec<(usize, usize, DocxSourceTargetNodeV1)> = roots
-            .into_iter()
-            .enumerate()
-            .map(|(index, node)| {
-                if let Some(position) = positions(&node, &position_of) {
-                    key = position;
-                }
-                (key, index, node)
-            })
-            .collect();
-        keyed.sort_by_key(|(key, index, _)| (*key, *index));
-        roots = keyed.into_iter().map(|(_, _, node)| node).collect();
+    let mut intervals: HashMap<String, (String, String)> = HashMap::new();
+    let mut spans: HashMap<String, Vec<String>> = HashMap::new();
+    for interval in &skeleton.text_intervals {
+        for span in &interval.source_span_ids {
+            intervals.insert(span.clone(), (interval.source_run_id.clone(), interval.interval_id.clone()));
+        }
+        spans.insert(interval.interval_id.clone(), interval.source_span_ids.clone());
     }
+    let plan = Plan { texts: &texts, codes: &codes, position_of: &position_of, intervals: &intervals, spans: &spans };
     let mut written = HashSet::new();
-    let draft_roots = draft(&roots, &texts, &codes, &intervals, &mut written);
-    author_docx_target_v1(context, skeleton, DocxTargetIntentV1::Graph(DocxTargetGraphDraftV1 { roots: draft_roots }))
+    let roots = draft(&skeleton.source_tree, &plan, &mut written);
+    author_docx_target_v1(context, skeleton, DocxTargetIntentV1::Graph(DocxTargetGraphDraftV1 { roots }))
 }
 
 #[cfg(test)]
@@ -337,6 +382,21 @@ mod tests {
         );
         assert!(parse("loose <g id=\"1\">x</g>").is_err(), "text outside a tag has no run");
         assert!(parse("<g id=\"1\">a<x id=\"2\"/></g>").is_err(), "a code inside a slot");
-        assert_eq!(unescape("a &lt;b&gt; &#65;").unwrap(), "a <b> A");
+        assert_eq!(unescape("a &lt;b&gt; &#65;"), "a <b> A");
+    }
+
+    #[test]
+    fn what_a_translator_types_as_it_is_stays_as_it_is() {
+        // An & or < typed in a slot is the character, not markup.
+        assert_eq!(
+            parse("<g id=\"1\">R&D: x < y &amp; done</g>").unwrap(),
+            vec![Token::Slot { id: 1, text: "R&D: x < y & done".into() }]
+        );
+        // A space typed between two slots stays in the line, in the slot
+        // before it; one before every slot goes to the first.
+        assert_eq!(
+            parse(" <g id=\"1\">two</g> <g id=\"2\">words</g>").unwrap(),
+            vec![Token::Slot { id: 1, text: " two ".into() }, Token::Slot { id: 2, text: "words".into() }]
+        );
     }
 }
