@@ -304,6 +304,21 @@ mod foreground {
         });
     }
 
+    /// For the end of the report: whether the window had the foreground at
+    /// the end, how often that changed, and whether Control was ever lost.
+    pub fn summary() -> String {
+        poll();
+        WATCH.with(|watch| {
+            let watch = watch.borrow();
+            format!(
+                "Foreground: {} at the end, {} change(s) in the run, {} Ctrl chord(s) that lost Control",
+                describe(watch.last),
+                watch.changes,
+                watch.lost
+            )
+        })
+    }
+
     /// For a failed step: the last Control chord and the foreground now.
     pub fn note() -> String {
         poll();
@@ -638,6 +653,7 @@ fn open_export_form(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn preview_export(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     let out = delivered_path(dir);
     // The first field has the keyboard when the form opens.
     type_text(app, &out.to_string_lossy());
@@ -873,6 +889,18 @@ fn find_import_command(app: &App, _dir: &Path) -> Result<String, String> {
 
 /// Wait for the form titled `title` to be open, pressing Enter once to
 /// choose the palette's match.
+/// Wait until the open action form's first field has the keyboard. Its
+/// field takes it from a timer once the form is on screen, and keys typed
+/// before then go to whatever had the focus before. Reads only, so a step may
+/// call it first and be retried.
+fn form_ready(app: &App) -> Result<(), String> {
+    check(app.window.get_action_form_open(), "the form is not open")?;
+    if !app.window.get_action_form_ready() {
+        return Err(format!("{WAIT}the form's first field does not have the keyboard yet"));
+    }
+    Ok(())
+}
+
 fn form_opens(app: &App, title: &str) -> Result<(), String> {
     if !app.window.get_action_form_open() {
         if !app.selftest_flag.replace(true) {
@@ -900,6 +928,7 @@ fn open_import_form(app: &App, dir: &Path) -> Result<String, String> {
 /// Replace the form's field with `path` by keys and press Enter; the form
 /// must say it is done and the file must hold exactly `expected`.
 fn import_by_form(app: &App, dir: &Path, name: &str, expected: &[&str]) -> Result<String, String> {
+    form_ready(app)?;
     chord(app, Key::Control, "a");
     type_text(app, &incoming(dir, name).to_string_lossy());
     press(app, Key::Return);
@@ -932,6 +961,7 @@ fn import_xliff(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn import_missing_file(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     let before = app.window.get_files().row_count();
     chord(app, Key::Control, "a");
     type_text(app, &incoming(dir, "not-there.po").to_string_lossy());
@@ -1241,6 +1271,7 @@ fn open_card_import_form(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn import_json_card(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     type_text(app, &cards_dir(dir).join("mika.json").to_string_lossy());
     press(app, Key::Return);
     let said = app.window.get_action_form_result().to_string();
@@ -1539,6 +1570,7 @@ fn open_import_from_the_button(app: &App, dir: &Path) -> Result<String, String> 
 }
 
 fn import_png_card(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     let source = cards_dir(dir).join("sora.png");
     type_text(app, &source.to_string_lossy());
     press(app, Key::Return);
@@ -1833,6 +1865,11 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
             journey_lines.push(format!("{id} {} {name} ({} steps)", if passed { "pass" } else { "FAIL" }, steps.len()));
         }
         let verdict = format!("{passed_count} of {asked} journeys passed");
+        // How disturbed the desktop was, so a result can be read against it:
+        // in an inactive window keys still arrive but focus and some shortcuts
+        // behave differently (see `foreground`).
+        journey_lines.push(String::new());
+        journey_lines.push(foreground::summary());
         let mut report = run.lines.join("\n");
         report.push_str("\n\n");
         report.push_str(&journey_lines.join("\n"));

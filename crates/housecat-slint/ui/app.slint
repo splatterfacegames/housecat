@@ -31,9 +31,13 @@ export struct ActionField {
 
 /// A field of the action form. The first one takes the keyboard once the
 /// dialog is on screen: a popup's content cannot be focused while it is still
-/// being created, so this waits one timer tick.
+/// being created (focusing it in `init` from inside the form's repeater does
+/// not take), so this waits one timer tick, and then says so through
+/// `took-focus`. Typing sent before that would still go to whatever had the
+/// focus before the form opened, so the self-test waits for it.
 component FormField inherits TextField {
     in property <bool> grab-focus;
+    callback took-focus();
     private property <bool> grabbed;
     Timer {
         interval: 30ms;
@@ -41,6 +45,7 @@ component FormField inherits TextField {
         triggered => {
             root.grabbed = true;
             root.focus-input();
+            root.took-focus();
         }
     }
 }
@@ -95,6 +100,9 @@ export component AppWindow inherits WorkspaceShell {
     /// What the last preview or run said.
     in property <string> action-form-result;
     in property <bool> action-form-failed;
+    /// Set once the form's first field has the keyboard; cleared by the Rust
+    /// side whenever a form opens.
+    in-out property <bool> action-form-ready;
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
@@ -398,6 +406,7 @@ export component AppWindow inherits WorkspaceShell {
                         root.action-form-submitted(false);
                     }
                     grab-focus: index == 0;
+                    took-focus => { root.action-form-ready = true; }
                 }
                 if root.action-form-result != "": Rectangle {
                     accessible-role: text;

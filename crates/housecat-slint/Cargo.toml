@@ -18,10 +18,10 @@ uuid = { version = "1.11", features = ["v4"] }
 # Only for `--snapshot`, which writes the window's own pixels for a launch check.
 png = "0.18"
 
-# jethaForge's Slint shell, pinned by rev (jethaForge main after PR #79).
+# jethaForge's Slint shell, pinned by rev (jethaForge main after PR #82).
 # The slint line must match the one
 # in that crate's Cargo.toml exactly: same fork, same rev, same features.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "9a42a04b7c337185c5f766d064945de6dbd7fc96" }
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "58b0caf3fad36f1cb975acd136c1ed1b8e1c28b2" }
 slint = { git = "https://github.com/jethac/slint.git", rev = "688a805f07940e65d388b21a50f87da6a7700c2b", default-features = false, features = [
   "std",
   "compat-1-2",

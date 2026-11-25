@@ -482,6 +482,7 @@ impl App {
                 })
                 .collect::<Vec<_>>(),
         )));
+        self.window.set_action_form_ready(false);
         self.window.set_action_form_open(true);
     }
 

@@ -19,7 +19,7 @@ Rules:
 
 | What | Pin |
 |---|---|
-| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `9a42a04b7c337185c5f766d064945de6dbd7fc96` (jethaForge `main` after PR #79: Modal Escape from a focused field, palette Enter, `Modal.content-takes-focus`, shortcuts that survive a removed focus item, and the harness that holds a chord's modifiers under NVDA) |
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `58b0caf3fad36f1cb975acd136c1ed1b8e1c28b2` (jethaForge `main` after PR #82: Enter in the palette and the find and replace fields also in an inactive window; before that PR #79: Modal Escape from a focused field, palette Enter, `Modal.content-takes-focus`, shortcuts that survive a removed focus item, and the harness that holds a chord's modifiers under NVDA) |
 | `slint`, `slint-build` | `jethac/slint` rev `688a805f07940e65d388b21a50f87da6a7700c2b`, the same line and features as in `tools-frontend-slint/Cargo.toml` |
 
 Run the real-input checks with the harness from the same jethaForge commit.

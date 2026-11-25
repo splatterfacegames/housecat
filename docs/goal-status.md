@@ -1036,6 +1036,61 @@ Not run for this branch: the jethaForge UI harness, the IME check, the NVDA
 check, `cargo clippy`, `npm run lint`, the vitest suite, and anything on
 Linux.
 
+## Resumed 2026-11-25 (new lane session after the usage-limit pause)
+
+A new Housecat lane session took over from the previous lane agent and its
+two helpers, which all stopped on the usage limit.
+
+### PR #58 (H-29) merged
+
+- `master` at `4d01a41` merged into `core/archive-byron-tables` (no conflict).
+- Gates on `985fcce`, Windows: `cargo test --workspace --no-fail-fast` exit
+  0, 1624 passed, 0 failed, 24 binaries (log
+  `D:\build\housecat\logs\h29-final-ws.out`); Slint crate tests 13 passed;
+  Slint release build exit 0; the self-test on that release build 7 of 7
+  journeys.
+- Merged as `6ef597a`. Deleted branch `core/archive-byron-tables`, tip
+  `985fcce0d62aca2e107ae5f6bd3e8346cfd96c46`.
+
+### The lost-Ctrl investigation (with the jethaForge lane)
+
+- `housecat-slint` re-pinned to jethaForge `58b0caf` (PR #79's NVDA chord
+  timing, #76, #77 and #82). Same Slint rev `688a805`.
+- The self-test now watches the foreground and logs every Control chord (see
+  `docs/slint-port.md`, "The foreground watch in the self-test"). Branch
+  `slint/ctrl-loss-log`.
+- What it showed: in four full runs, no Control chord ever reached the
+  editor or grid with Control unset. The jethaForge lane showed with real
+  input (`focus-modifiers.ps1`) and with dispatched whole chords that the
+  shell does not lose a held Control across a foreground change. The one
+  failure seen was different: in a run started without the harness lock the
+  window lost the foreground, typing still reached the palette, and Enter in
+  the palette did nothing. Cause (jethaForge lane): the palette ran Enter only
+  when its field `has-focus`, which is false in an inactive window although
+  the field still receives keys; the same in the editor's find and replace
+  fields. Fixed in jethaForge PR #82 (a `SearchInput` `accepted` callback);
+  `housecat-slint` is pinned to that, jethaForge `58b0caf`. HouseCat's own `.slint`
+  has no key handler gated on `has-focus`.
+- `checks/selftest.sh` now holds the UI harness lock for the run, so another
+  lane's real-input check cannot take the foreground in the middle of it.
+  Three runs under the lock: 7 of 7 journeys each.
+
+### Decision: one character model (approved 2026-11-25)
+
+Approved by the coordinator for Jetha: a card is the editable sheet of a
+character's phase. The narrative character (key, aliases, phases,
+boundaries, segment speaker, TM voice keys) is the identity.
+`character_cards` gains `character_id` and `phase_id`; `speaker_card_links`
+is retired and a speaker tag resolves only through `character_aliases`.
+Conditions: a timestamped `.pre-v11` copy of the database file before the
+data step changes anything; the step is transactional and idempotent and
+reports what it did (logged, and readable by an agent); never matched by
+name; a test fails if anything still reads `speaker_card_links`.
+
+**One-way step:** this takes the database to schema 11. A database a build
+with it has opened cannot be opened by an earlier build, as with 10. The
+`.pre-v11` copy is the way back. This belongs in the release notes.
+
 ## Open items
 
 - Open design question: Housecat has two character models (SillyTavern cards
