@@ -364,6 +364,26 @@ CREATE INDEX IF NOT EXISTS idx_rework_project ON rework_requests(project_id, sta
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rework_open
     ON rework_requests(segment_id, card_id) WHERE status IN ('pending', 'in_progress');
 
+-- A QA finding the translator or reviewer chose to ignore, with why
+-- (`services::qa_review`, journey H-16). `finding_key` is the finding's
+-- fingerprint over the rule, the spans, the message and the segment's source
+-- and target text, so an override applies to the text it was made on: edit
+-- the target and the finding is checked afresh.
+CREATE TABLE IF NOT EXISTS qa_overrides (
+    project_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    finding_key TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (trim(reason) <> ''),
+    actor_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (segment_id, finding_key),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_qa_overrides_project ON qa_overrides(project_id);
+
 -- ============================================================
 -- Style References
 -- ============================================================

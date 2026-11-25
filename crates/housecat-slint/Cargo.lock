@@ -2382,9 +2382,12 @@ dependencies = [
 name = "housecat-slint"
 version = "0.1.0"
 dependencies = [
+ "byron-core",
+ "byron-formats",
  "housecat-core",
  "png",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
  "tempfile",

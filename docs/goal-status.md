@@ -1209,6 +1209,77 @@ name; a test fails if anything still reads `speaker_card_links`.
 **One-way step:** this takes the database to schema 11. A database a build
 with it has opened cannot be opened by an earlier build, as with 10. The
 `.pre-v11` copy is the way back. This belongs in the release notes.
+## The voice tools and machine translation on the registry; the card files brought into the database
+
+Branch `agent/registry-migration-3`.
+
+- **Moved (12):** the eleven `voice_*` tools and `mt_translate`. 83 actions
+  are in the registry and 4 tools are written by hand (`project_open`,
+  `file_export_preserved`, `project_backup`, `project_restore`): 87 in all,
+  one more than before because of `card_migrate_files`.
+- **A rollback view for services that have no transaction.** The voice and
+  narrative-character services are several statements on several pooled
+  connections. `Database::rollback_view` is a database whose pool is one
+  connection held inside a transaction: the real code runs on it, reads what
+  it wrote, and nothing stays. The six voice writes get exact dry runs from
+  it without their services being rewritten. Code that opens its own
+  transaction on a view fails loudly; none of these paths does.
+- **Voice writes are safe to repeat now.** Creating a character whose key
+  and name exist, importing the same card text for the same character, and
+  adding an alias that is already there used to be database errors or (the
+  import) a second phase each time. They return what is there, with
+  `changed: false`.
+- **Who decided a phase boundary** is what the front end is: `agent` over
+  MCP and the command line, `human` from the desktop window. It is not an
+  argument, and passing one is refused.
+- **`mt_translate` and keys.** Actions are synchronous; this one waits on a
+  provider, so the engine has a `block_on` for a blocking thread (the MCP
+  server and `do` both run actions with `spawn_blocking`). A small `Host`
+  trait lets the hosting process answer "what key do you hold for this
+  provider": the headless binary answers with the same order as `keys.rs`
+  (the call's own `api_key` first, then the provider's environment variable,
+  then the OS credential store). A dry run calls no provider and reports
+  provider, model, endpoint, characters, bytes, hints and where the key
+  would come from, never the key.
+- **The card files in the project folder are no longer a store.**
+  `character_list`, `character_get` and the headless `character`
+  subcommands read and wrote `.housecat/characters/**/*.json` while the app
+  used the database cards, so an agent and the translator saw different
+  characters. They go through `services::cards` now.
+  `cards::migrate_file_cards` brings a project's files into the database
+  the first time its cards are read (and on request, as
+  `card_migrate_files`, with a dry run): files are never changed, a file is
+  skipped when a card records its short id or has its name, and what was
+  done is recorded with the project. `CharacterCardManager` and its tests
+  are deleted; the file format's types and the lenient reader stay because
+  the migration and the older narrative ingest read with them.
+- **Still reading the files:** `services::character::ingest_legacy_cards`,
+  which copies them into the *narrative* characters. It was not touched;
+  whether cards and narrative characters become one thing is the open design
+  question.
+- **The bilingual import's IMMEDIATE transaction** has its concurrency test.
+- **Names kept that are not `noun_verb`:** `voice_list_characters`
+  (`voice_character_list`), `voice_create_character`
+  (`voice_character_create`), `voice_list_phases` (`voice_phase_list`),
+  `voice_import_card` (`voice_card_import`), `voice_mark_phase_boundary`
+  (`voice_boundary_mark`), `voice_list_boundaries` (`voice_boundary_list`),
+  `voice_clear_phase_boundary` (`voice_boundary_clear`),
+  `voice_unattributed_speakers` (`voice_speaker_list_unattributed`),
+  `voice_set_speaker` (`voice_speaker_set`), `voice_add_alias`
+  (`voice_alias_add`), `voice_few_shot` (`voice_example_list`),
+  `mt_translate` (`text_translate`), `card_migrate_files`
+  (`card_file_migrate`).
+
+Gates, Windows 11, at this branch with `slint/tm-mt` (PR #61) merged in
+(targets `D:uild\housecat	arget-registry`, `target-registry-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1636 passed, 0 failed |
+| `cargo clippy --workspace --locked` | exit 0 (warnings only, none an error) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | 9 of 9 journeys |
 
 ## Open items
 
@@ -1233,7 +1304,40 @@ with it has opened cannot be opened by an earlier build, as with 10. The
 - H-29: `ProjectRepository::delete_file` does not end the file's asset
   chain; nothing calls it yet, and whatever does must go through
   `assets::delete_owner_in_tx`. `relocate-kit` has no registry action.
-- The 16 MCP tools still written by hand (no dry runs, no `next`).
+- The 4 MCP tools still written by hand: `project_open` (stays),
+  `file_export_preserved` (exempt), `project_backup` and `project_restore`
+  (the archive work, PR #58, has merged; moving them is next).
 - The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.
+
+## H-11 and H-12 in the Slint window (2026-11-25, Opus lane)
+
+Branch `slint/tm-mt`, merged with master `6ef597a`.
+
+- Fuzzy matching on Japanese: per-character tokens for kana, kanji and CJK
+  punctuation in word order, and a char-based Sørensen-Dice
+  (`strsim::sorensen_dice` 0.11 divides by byte length). English scores are
+  unchanged; a test compares them with strsim.
+- Every TM match carries its origin from its memory's type
+  (`tm_match::label_origins`).
+- `ConfirmRequest.target`: insert-and-confirm is one journalled operation.
+- Each confirmed line is one project TM unit, a repeat included. The self-test
+  step that expected a repeat not to be learned contradicted the H-12
+  storyboard and the H-40 MCP test; the step was changed, not the rule. A
+  re-confirm that changes nothing says so in the pane.
+
+Gates, Windows 11 (targets `D:\build\housecat\target-tm`, `target-tm-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1630 passed, 0 failed |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| `cargo build --release --manifest-path crates/housecat-slint/Cargo.toml` | finished |
+| `housecat-slint --selftest` (debug, `checks/selftest.sh`) | 9 of 9 journeys, 74 steps |
+
+Self-test history on this branch today: runs failed in H-12 three times
+(origin label; then a repeat expected not to be learned; then the pane not
+updated on an unchanged re-confirm) before the final pass. One run had every
+journey after H-31 fail because it ran against a binary that did not
+compile (the build step's failure was not checked); not counted.

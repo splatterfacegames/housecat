@@ -284,6 +284,29 @@ pub fn add_alias(
     Ok(record)
 }
 
+/// The alias already registered for this tag in this scope (`None` is the
+/// global scope), whichever character it resolves to. Matching is on the
+/// normalized form, as lookup is.
+pub fn find_alias(db: &Database, project_id: Option<Uuid>, alias: &str) -> Result<Option<CharacterAlias>> {
+    let normalized = crate::models::normalize_alias(alias);
+    let conn = db.get()?;
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, character_id FROM character_aliases
+             WHERE alias_normalized = ?1 AND project_id IS ?2",
+            rusqlite::params![normalized, project_id.map(|id| id.to_string())],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(DbError::from)?;
+    drop(conn);
+    let Some((id, character_id)) = found else { return Ok(None) };
+    let (Ok(id), Ok(character_id)) = (Uuid::parse_str(&id), Uuid::parse_str(&character_id)) else {
+        return Ok(None);
+    };
+    Ok(list_aliases(db, &character_id)?.into_iter().find(|alias| alias.id == id))
+}
+
 /// Remove an alias by id.
 pub fn remove_alias(db: &Database, id: &Uuid) -> Result<()> {
     CharacterRepository::new(db).delete_alias(id)?;
@@ -488,6 +511,60 @@ pub fn import_sillytavern_card(db: &Database, raw_json: &str, opts: &CardImport)
         phase,
         created_character,
     })
+}
+
+/// The existing character an import with these options would attach to only
+/// because its key is derived from a name (no `character_id` and no
+/// `character_key` given). A name alone does not identify a character, so a
+/// caller that must not guess refuses when this is `Some`.
+pub fn character_matched_by_name_only(db: &Database, raw_json: &str, opts: &CardImport) -> Result<Option<Character>> {
+    if opts.character_id.is_some() || opts.character_key.is_some() {
+        return Ok(None);
+    }
+    let card = CharacterCardV2::from_json_str(raw_json).map_err(CharacterServiceError::InvalidJson)?;
+    let card_name = card.data.name.trim();
+    let Some(name) = opts
+        .character_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(if card_name.is_empty() { None } else { Some(card_name) })
+    else {
+        return Ok(None);
+    };
+    Ok(CharacterRepository::new(db).get_character_by_key(&slugify_or(name, "character"))?)
+}
+
+/// The phase an earlier import of exactly this card text made on the
+/// character these options name, if there is one. Importing a card always
+/// adds a phase, so an import that means to be safe to repeat asks this
+/// first: the same bytes on the same character are the same card.
+pub fn find_imported_card(db: &Database, raw_json: &str, opts: &CardImport) -> Result<Option<ImportedCard>> {
+    let card = CharacterCardV2::from_json_str(raw_json).map_err(CharacterServiceError::InvalidJson)?;
+    let repo = CharacterRepository::new(db);
+    let character = match opts.character_id {
+        Some(id) => repo.get_character(&id)?,
+        None => {
+            let card_name = card.data.name.trim();
+            let name = opts
+                .character_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(if card_name.is_empty() { None } else { Some(card_name) });
+            let key = opts.character_key.clone().or_else(|| name.map(|name| slugify_or(name, "character")));
+            match key {
+                Some(key) => repo.get_character_by_key(&key)?,
+                None => None,
+            }
+        }
+    };
+    let Some(character) = character else { return Ok(None) };
+    let phase = repo
+        .list_phases(&character.id)?
+        .into_iter()
+        .find(|phase| phase.card_json.as_deref() == Some(raw_json));
+    Ok(phase.map(|phase| ImportedCard { character, phase, created_character: false }))
 }
 
 /// Import a SillyTavern card from a `.json` file on disk.
@@ -768,6 +845,78 @@ fn read_group_metadata(dir: &Path) -> Option<FoundGroup> {
         name: name.to_string(),
         dir: dir.file_name()?.to_str()?.to_string(),
     })
+}
+
+/// One card file of the old `.housecat/characters` store, as it is on disk.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LegacyFileCard {
+    /// The file it was read from.
+    pub path: PathBuf,
+    /// The card's short id (the first eight hex characters of a UUID).
+    pub id: String,
+    pub name: String,
+    /// The group it was filed under: the card's own `group`, or the name of
+    /// the directory it sits in.
+    pub group: Option<String>,
+    pub formality: String,
+    pub speech_patterns: String,
+    pub pronouns: String,
+    pub sentence_endings: String,
+    pub notes: String,
+    pub vocabulary_notes: String,
+    pub example_segment_ids: Vec<String>,
+}
+
+/// Every card file under `project_path/.housecat/characters`, read with the
+/// lenient reader (it accepts what older builds actually wrote), and every
+/// file that could not be read with the reason. Reads only; an absent
+/// directory is no cards.
+pub fn read_legacy_file_cards(project_path: &Path) -> Result<(Vec<LegacyFileCard>, Vec<(PathBuf, String)>)> {
+    let base = project_path.join(".housecat").join("characters");
+    let (mut cards, mut unreadable) = (Vec::new(), Vec::new());
+    if !base.is_dir() {
+        return Ok((cards, unreadable));
+    }
+    let mut files = Vec::new();
+    collect_card_files(&base, None, &mut files)?;
+    for found in files {
+        let card: LegacyCardFile = match fs::read_to_string(&found.path)
+            .map_err(|error| error.to_string())
+            .and_then(|raw| serde_json::from_str(&raw).map_err(|error| error.to_string()))
+        {
+            Ok(card) => card,
+            Err(reason) => {
+                unreadable.push((found.path.clone(), reason));
+                continue;
+            }
+        };
+        let id = card.id.trim().to_string();
+        if id.is_empty() {
+            unreadable.push((found.path.clone(), "card has no id".to_string()));
+            continue;
+        }
+        let group = card
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+            .map(str::to_string)
+            .or(found.group_name.clone());
+        cards.push(LegacyFileCard {
+            path: found.path,
+            name: if card.name.trim().is_empty() { format!("card-{id}") } else { card.name.trim().to_string() },
+            id,
+            group,
+            formality: card.voice_profile.formality,
+            speech_patterns: card.voice_profile.speech_patterns,
+            pronouns: card.voice_profile.pronouns,
+            sentence_endings: card.voice_profile.sentence_endings,
+            notes: card.voice_profile.notes,
+            vocabulary_notes: card.vocabulary_notes,
+            example_segment_ids: card.example_segment_ids.into_vec(),
+        });
+    }
+    Ok((cards, unreadable))
 }
 
 // ------------------------------------------------------------

@@ -55,6 +55,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "project_glossary_unlink",
     "project_glossary_reprioritise",
     "qa_check",
+    "qa_findings",
+    "qa_finding_ignore",
+    "qa_finding_restore",
     "character_list",
     "character_get",
     "prompt_list",
@@ -114,6 +117,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_grid_v2",
     "segment_undo_v2",
     "segment_resume_v2",
+    "card_migrate_files",
 ];
 
 /// One untranslated unit, so the V2 edit below starts from an absent target.

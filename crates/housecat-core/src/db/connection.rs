@@ -28,6 +28,38 @@ pub enum DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
+/// Put the database file at `path` in WAL mode, once, before any pooled
+/// connection opens it.
+///
+/// WAL is a property of the file. Asking for it in each pooled connection's
+/// set-up alone races on a new file: the switch needs the file to itself, so
+/// one that is asked for while the pool opens a second connection can quietly
+/// stay in rollback mode (the pragma reports the mode it is left in rather
+/// than failing). In rollback mode one connection's write blocks every other
+/// connection, and an open that needs a second connection waited until the
+/// pool timed out ("timed out waiting for connection"). Here the switch is
+/// made on a lone connection and checked, retried briefly if the file is
+/// busy.
+fn enable_wal(path: &std::path::Path) -> DbResult<()> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut mode = String::new();
+    for _ in 0..20 {
+        mode = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(DbError::Validation(format!(
+        "could not put {} in WAL mode; it stayed in {mode} mode",
+        path.display()
+    )))
+}
+
 /// Database connection pool
 pub struct Database {
     pool: Pool<SqliteConnectionManager>,
@@ -84,6 +116,9 @@ impl Database {
                     .map_err(|e| DbError::Migration(e.to_string()))?;
             }
         }
+        if path.as_os_str() != ":memory:" {
+            enable_wal(&path)?;
+        }
         let manager = SqliteConnectionManager::file(&path)
             .with_flags(
                 OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -92,11 +127,14 @@ impl Database {
             )
             .with_init(|conn| {
                 // Enable WAL mode for better concurrency
+                // The busy timeout first: a connection opened while another
+                // writes must wait for it, not fail at once (and the pool
+                // would retry a failing connection until it times out).
                 conn.execute_batch(
-                    "PRAGMA journal_mode = WAL;
+                    "PRAGMA busy_timeout = 5000;
+                     PRAGMA journal_mode = WAL;
                      PRAGMA synchronous = NORMAL;
                      PRAGMA foreign_keys = ON;
-                     PRAGMA busy_timeout = 5000;
                      PRAGMA cache_size = -64000;", // 64MB cache
                 )?;
                 Ok(())
@@ -255,6 +293,30 @@ pub fn create_shared_database(path: PathBuf) -> DbResult<SharedDatabase> {
 mod tests {
     use super::*;
 
+    /// A new database file is in WAL mode before any pooled connection uses
+    /// it, so a write on one connection does not block opening another.
+    #[test]
+    fn a_new_database_file_is_in_wal_mode_and_a_second_connection_opens_during_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fresh.db");
+        let db = Database::new(path.clone()).unwrap();
+        let plain = rusqlite::Connection::open(&path).unwrap();
+        let mode: String = plain.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+
+        let mut writer = db.get().unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute("CREATE TABLE IF NOT EXISTS wal_probe (x INTEGER)", []).unwrap();
+        // Two more connections while the write is open: in rollback mode
+        // their set-up would wait on the writer.
+        let first = db.get().unwrap();
+        let second = db.get().unwrap();
+        let count: i64 = first.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        drop((first, second));
+        tx.commit().unwrap();
+    }
+
     #[test]
     fn test_in_memory_database() {
         let db = Database::in_memory().unwrap();
@@ -376,6 +438,84 @@ mod tests {
         drop(conn);
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A database on which nothing that is written stays.
+///
+/// Some operations are several statements on several pooled connections with
+/// no transaction around them (the voice and narrative-character services).
+/// They cannot be previewed by rolling back "their" transaction, because they
+/// have none. A rollback view gives them one from outside: it is a
+/// [`Database`] whose pool holds exactly one connection, and that connection
+/// is inside a transaction for as long as the view lives. Every `get()`
+/// returns that connection, so every read sees what the operation has written
+/// so far, and dropping the view rolls all of it back. The code that runs is
+/// the real code, unchanged.
+///
+/// Two limits, both loud rather than silent: code that opens a transaction of
+/// its own on a view fails ("cannot start a transaction within a
+/// transaction"), and code that holds one connection while asking for another
+/// would wait forever on a pool of one (the in-memory test database is
+/// already a pool of one, so the services are free of that).
+pub struct RollbackView<'a> {
+    database: ViewDatabase<'a>,
+}
+
+enum ViewDatabase<'a> {
+    /// A file: a second pool of one connection on the same file.
+    Own(Database),
+    /// In memory there is only the one connection; the view is the database
+    /// itself with its connection inside a transaction.
+    Shared(&'a Database),
+}
+
+impl std::ops::Deref for RollbackView<'_> {
+    type Target = Database;
+
+    fn deref(&self) -> &Database {
+        match &self.database {
+            ViewDatabase::Own(database) => database,
+            ViewDatabase::Shared(database) => database,
+        }
+    }
+}
+
+impl Drop for RollbackView<'_> {
+    fn drop(&mut self) {
+        // If this fails the connection is dropped with the pool (a file) and
+        // SQLite rolls back anyway; nothing here can commit.
+        if let Ok(conn) = self.get() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+impl Database {
+    /// Open a [`RollbackView`] of this database. It holds SQLite's write lock
+    /// until it is dropped, so keep it for one operation and no longer.
+    pub fn rollback_view(&self) -> DbResult<RollbackView<'_>> {
+        let database = if self.path.as_os_str() == ":memory:" {
+            ViewDatabase::Shared(self)
+        } else {
+            let manager = SqliteConnectionManager::file(&self.path)
+                .with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_FULL_MUTEX)
+                .with_init(|conn| {
+                    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+                    Ok(())
+                });
+            // One connection, never retired: the transaction lives on it.
+            let pool = Pool::builder()
+                .max_size(1)
+                .min_idle(Some(1))
+                .max_lifetime(None)
+                .idle_timeout(None)
+                .build(manager)?;
+            ViewDatabase::Own(Database { pool, path: self.path.clone() })
+        };
+        let view = RollbackView { database };
+        view.get()?.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(view)
     }
 }
 

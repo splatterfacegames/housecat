@@ -8,7 +8,10 @@ import { ListView } from "std-widgets.slint";
 import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark } from "@jethaforge";
 import { ListEntry, PaneTitle, EntryList } from "parts.slint";
 import { CharactersView, CardFields, DifferenceView } from "characters.slint";
-export { ListEntry, CardFields, DifferenceView }
+import { KitsView } from "kits.slint";
+import { ReviewPanel } from "review.slint";
+import { TmPane, TmMatchView } from "tm.slint";
+export { ListEntry, CardFields, DifferenceView, TmMatchView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
@@ -107,6 +110,13 @@ export component AppWindow inherits WorkspaceShell {
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
 
+    // The translation memory pane (ui/tm.slint, journeys H-11 and H-12).
+    in property <[TmMatchView]> tm-matches;
+    in property <string> tm-empty-text: "Open a segment to see what the memory holds for it.";
+    in property <string> tm-announcement;
+    in property <string> tm-learned;
+    callback tm-match-chosen(index: int);
+
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
     in property <bool> characters-open;
@@ -145,6 +155,70 @@ export component AppWindow inherits WorkspaceShell {
     public function focus-card-revisions() { characters.focus-revisions(); }
     public function focus-card-export() { characters.focus-export-path(); }
 
+    // The Kits view (ui/kits.slint, journeys H-35, H-36, H-37). Everything
+    // in it is filled from the registry's kit actions.
+    in property <bool> kits-open;
+    in property <[ListEntry]> kit-entries;
+    in property <int> current-kit: -1;
+    in-out property <string> kit-path;
+    in property <string> kit-import-result;
+    in property <bool> kit-import-failed;
+    in property <[ListEntry]> kit-segments;
+    in property <int> current-kit-segment: -1;
+    in property <[ListEntry]> kit-records;
+    in property <int> current-kit-record: -1;
+    in property <int> kit-note-about;
+    in property <string> kit-note-target;
+    in-out property <string> kit-note-text;
+    in property <string> kit-note-result;
+    in property <bool> kit-note-failed;
+    in property <[ListEntry]> kit-notes;
+    in property <int> current-kit-note: -1;
+    in-out property <string> kit-returns-path;
+    in property <string> kit-returns-result;
+    in property <bool> kit-returns-failed;
+    in-out property <string> kit-newer-path;
+    in property <string> kit-diff-summary;
+    in property <bool> kit-diff-failed;
+    in property <[ListEntry]> kit-changes;
+    in property <int> current-kit-change: -1;
+    /// Which control of the Kits view has the keyboard (see
+    /// `KitsView.focus-name`).
+    out property <string> kits-focus: kits.focus-name;
+    callback kit-chosen(index: int);
+    callback kit-import();
+    callback kit-segment-chosen(index: int);
+    callback kit-segment-activated(index: int);
+    callback kit-record-chosen(index: int);
+    callback kit-about-chosen(about: int);
+    callback kit-note-add();
+    callback kit-note-chosen(index: int);
+    callback kit-note-delete(index: int);
+    callback kit-returns-export();
+    callback kit-compare();
+    callback kit-change-chosen(index: int);
+    callback kits-close();
+    public function focus-kits() { kits.focus-kits(); }
+    public function focus-kit-note() { kits.focus-note(); }
+    // The review column (ui/review.slint): the glossary terms of the current
+    // segment (H-15) and the open file's QA findings (H-16).
+    in property <[ListEntry]> glossary-terms;
+    in property <string> glossary-note;
+    in property <bool> glossary-complete;
+    in property <[ListEntry]> qa-findings;
+    in-out property <int> current-finding <=> review.current-finding;
+    in property <string> qa-summary;
+    in property <bool> qa-reason-open;
+    in-out property <string> qa-reason <=> review.reason;
+    out property <bool> qa-findings-focused: review.findings-focused;
+    out property <bool> qa-reason-focused: review.reason-focused;
+    callback qa-finding-chosen(index: int);
+    callback qa-finding-toggled(index: int);
+    callback qa-reason-accepted(text: string);
+    callback qa-reason-cancelled();
+    public function focus-qa-findings() { review.focus-findings(); }
+    public function focus-qa-reason() { review.focus-reason(); }
+
     callback project-chosen(index: int);
     callback file-chosen(index: int);
     callback target-edited(text: string);
@@ -181,7 +255,7 @@ export component AppWindow inherits WorkspaceShell {
     // is shown over it (hidden, so it takes neither the pointer nor Tab); its
     // contents keep their indentation so this wrapper is the only change.
     Rectangle {
-    visible: !root.characters-open;
+    visible: !root.characters-open && !root.kits-open;
     HorizontalLayout {
         // Projects and files.
         VerticalLayout {
@@ -323,6 +397,33 @@ export component AppWindow inherits WorkspaceShell {
                 }
             }
         }
+        Rectangle { width: 1px; background: Theme.color.border; }
+        VerticalLayout {
+            width: 320px;
+            TmPane {
+                vertical-stretch: 1;
+                matches: root.tm-matches;
+                empty-text: root.tm-empty-text;
+                announcement: root.tm-announcement;
+                learned: root.tm-learned;
+                chosen(index) => { root.tm-match-chosen(index); }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            review := ReviewPanel {
+                vertical-stretch: 1;
+                terms: root.glossary-terms;
+                terms-note: root.glossary-note;
+                terms-complete: root.glossary-complete;
+                findings: root.qa-findings;
+                qa-summary: root.qa-summary;
+                reason-open: root.qa-reason-open;
+                finding-chosen(index) => { root.qa-finding-chosen(index); }
+                finding-toggled(index) => { root.qa-finding-toggled(index); }
+                reason-accepted(text) => { root.qa-reason-accepted(text); }
+                reason-cancelled => { root.qa-reason-cancelled(); }
+                leave => { grid-keys.focus(); }
+            }
+        }
     }
 
     }
@@ -356,6 +457,48 @@ export component AppWindow inherits WorkspaceShell {
         compare-requested => { root.card-compare(); }
         export-requested(format) => { root.card-export(format); }
         close-requested => { root.characters-close(); }
+    }
+
+    kits := KitsView {
+        visible: root.kits-open;
+        project-open: root.current-project >= 0;
+        kits: root.kit-entries;
+        current-kit: root.current-kit;
+        kit-path <=> root.kit-path;
+        import-result: root.kit-import-result;
+        import-failed: root.kit-import-failed;
+        segments: root.kit-segments;
+        current-segment: root.current-kit-segment;
+        records: root.kit-records;
+        current-record: root.current-kit-record;
+        note-about: root.kit-note-about;
+        note-target: root.kit-note-target;
+        note-text <=> root.kit-note-text;
+        note-result: root.kit-note-result;
+        note-failed: root.kit-note-failed;
+        notes: root.kit-notes;
+        current-note: root.current-kit-note;
+        returns-path <=> root.kit-returns-path;
+        returns-result: root.kit-returns-result;
+        returns-failed: root.kit-returns-failed;
+        newer-path <=> root.kit-newer-path;
+        diff-summary: root.kit-diff-summary;
+        diff-failed: root.kit-diff-failed;
+        changes: root.kit-changes;
+        current-change: root.current-kit-change;
+        kit-chosen(index) => { root.kit-chosen(index); }
+        import-requested => { root.kit-import(); }
+        segment-chosen(index) => { root.kit-segment-chosen(index); }
+        segment-activated(index) => { root.kit-segment-activated(index); }
+        record-chosen(index) => { root.kit-record-chosen(index); }
+        about-chosen(about) => { root.kit-about-chosen(about); }
+        note-requested => { root.kit-note-add(); }
+        note-chosen(index) => { root.kit-note-chosen(index); }
+        note-delete-requested(index) => { root.kit-note-delete(index); }
+        returns-requested => { root.kit-returns-export(); }
+        compare-requested => { root.kit-compare(); }
+        change-chosen(index) => { root.kit-change-chosen(index); }
+        close-requested => { root.kits-close(); }
     }
 
     Modal {

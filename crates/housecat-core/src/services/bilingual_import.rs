@@ -288,6 +288,50 @@ mod tests {
         tm.id
     }
 
+    /// The import reads what the memory holds and then writes. Another
+    /// connection committing in between must make it wait, not fail: the
+    /// transaction is IMMEDIATE.
+    #[test]
+    fn an_import_waits_for_a_concurrent_writer_instead_of_failing() {
+        let dir = TempDir::new("concurrent");
+        let path = csv(&dir);
+        let db = std::sync::Arc::new(Database::new(dir.0.join("tm.db")).unwrap());
+        let tm_id = memory(&db);
+        // Seed the memory so the import has stored units to read first.
+        assert_eq!(import_bilingual_to_tm(&db, tm_id, &path, None).unwrap(), 3);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "five,fuenf").unwrap();
+        drop(file);
+
+        let (locked, wait) = std::sync::mpsc::channel();
+        let writer = {
+            let db = std::sync::Arc::clone(&db);
+            std::thread::spawn(move || {
+                let mut conn = db.get().unwrap();
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                tx.execute(
+                    "UPDATE translation_memories SET description = 'touched' WHERE id = ?",
+                    [tm_id.to_string()],
+                )
+                .unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                tx.commit().unwrap();
+            })
+        };
+        wait.recv().unwrap();
+        let report = import_bilingual_to_tm_with(&db, tm_id, &path, None, Commit::Write)
+            .expect("the import waits for the other writer");
+        writer.join().unwrap();
+        // "four" gained a neighbour, so it is a different unit from the one
+        // stored (context is part of what a unit is); "five" is new.
+        assert_eq!(report.read, 4);
+        assert_eq!(report.imported + report.skipped, 4);
+        assert!(report.imported >= 1 && report.skipped >= 2, "{report:?}");
+    }
+
     fn stored(db: &Database, tm_id: &Uuid) -> Vec<TranslationUnit> {
         TmRepository::new(db)
             .export_snapshot(tm_id)
