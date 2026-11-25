@@ -9,7 +9,9 @@ import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, Mar
 import { ListEntry, PaneTitle, EntryList } from "parts.slint";
 import { CharactersView, CardFields, DifferenceView } from "characters.slint";
 import { KitsView } from "kits.slint";
-export { ListEntry, CardFields, DifferenceView }
+import { ReviewPanel } from "review.slint";
+import { TmPane, TmMatchView } from "tm.slint";
+export { ListEntry, CardFields, DifferenceView, TmMatchView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
@@ -106,6 +108,13 @@ export component AppWindow inherits WorkspaceShell {
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
 
+    // The translation memory pane (ui/tm.slint, journeys H-11 and H-12).
+    in property <[TmMatchView]> tm-matches;
+    in property <string> tm-empty-text: "Open a segment to see what the memory holds for it.";
+    in property <string> tm-announcement;
+    in property <string> tm-learned;
+    callback tm-match-chosen(index: int);
+
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
     in property <bool> characters-open;
@@ -189,6 +198,24 @@ export component AppWindow inherits WorkspaceShell {
     callback kits-close();
     public function focus-kits() { kits.focus-kits(); }
     public function focus-kit-note() { kits.focus-note(); }
+    // The review column (ui/review.slint): the glossary terms of the current
+    // segment (H-15) and the open file's QA findings (H-16).
+    in property <[ListEntry]> glossary-terms;
+    in property <string> glossary-note;
+    in property <bool> glossary-complete;
+    in property <[ListEntry]> qa-findings;
+    in-out property <int> current-finding <=> review.current-finding;
+    in property <string> qa-summary;
+    in property <bool> qa-reason-open;
+    in-out property <string> qa-reason <=> review.reason;
+    out property <bool> qa-findings-focused: review.findings-focused;
+    out property <bool> qa-reason-focused: review.reason-focused;
+    callback qa-finding-chosen(index: int);
+    callback qa-finding-toggled(index: int);
+    callback qa-reason-accepted(text: string);
+    callback qa-reason-cancelled();
+    public function focus-qa-findings() { review.focus-findings(); }
+    public function focus-qa-reason() { review.focus-reason(); }
 
     callback project-chosen(index: int);
     callback file-chosen(index: int);
@@ -366,6 +393,33 @@ export component AppWindow inherits WorkspaceShell {
                     if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
                     reject
                 }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.color.border; }
+        VerticalLayout {
+            width: 320px;
+            TmPane {
+                vertical-stretch: 1;
+                matches: root.tm-matches;
+                empty-text: root.tm-empty-text;
+                announcement: root.tm-announcement;
+                learned: root.tm-learned;
+                chosen(index) => { root.tm-match-chosen(index); }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            review := ReviewPanel {
+                vertical-stretch: 1;
+                terms: root.glossary-terms;
+                terms-note: root.glossary-note;
+                terms-complete: root.glossary-complete;
+                findings: root.qa-findings;
+                qa-summary: root.qa-summary;
+                reason-open: root.qa-reason-open;
+                finding-chosen(index) => { root.qa-finding-chosen(index); }
+                finding-toggled(index) => { root.qa-finding-toggled(index); }
+                reason-accepted(text) => { root.qa-reason-accepted(text); }
+                reason-cancelled => { root.qa-reason-cancelled(); }
+                leave => { grid-keys.focus(); }
             }
         }
     }

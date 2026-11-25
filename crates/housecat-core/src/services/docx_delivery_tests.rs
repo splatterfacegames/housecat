@@ -333,8 +333,18 @@ fn import_registers_current_epoch_and_absent_bound_segments_in_manifest_order() 
     )
     .unwrap();
     assert_eq!(preserved[0]["source_binding_manifest"], format!("t:{manifest}"));
-    // The original is catalogued once with the same digest.
-    let versions = dump(&conn, "asset_versions");
+    // The package is the file's ordinary source generation (what a project
+    // backup requires of every file) and, under its own identity, the
+    // preserved original: catalogued once each, with the same digest.
+    let all_versions = dump(&conn, "asset_versions");
+    assert_eq!(all_versions.len(), 2);
+    let source: Vec<_> = all_versions.iter().filter(|v| v["owner_table"] == "t:project_files").collect();
+    assert_eq!(source.len(), 1);
+    assert_eq!(source[0]["owner_row_id"], format!("t:{}", receipt.file_id));
+    assert_eq!(source[0]["kind"], "t:project_file_source");
+    assert_eq!(source[0]["sha256"], format!("t:{package_sha256}"));
+    assert_eq!(source[0]["role"], "t:current");
+    let versions: Vec<_> = all_versions.iter().filter(|v| v["owner_table"] != "t:project_files").collect();
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0]["owner_table"], "t:preserved_documents");
     assert_eq!(versions[0]["owner_row_id"], format!("t:{}", receipt.record_id));

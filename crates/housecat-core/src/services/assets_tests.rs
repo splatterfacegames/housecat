@@ -1009,3 +1009,52 @@ fn producers_require_a_workspace_with_a_lease_directory() {
     let _lease = AssetCatalogLease::acquire(&tx, &workspace.store, project).unwrap();
     assert!(workspace.dir.path().join("assets").join(project.to_string()).is_dir());
 }
+
+/// A card row edited outside the producers leaves its chains behind the live
+/// row, and the next producer reconciles them. It does so under the lease it
+/// already holds: taking the project's lease a second time is refused by the
+/// first hold, which used to fail the producer with `LeaseHeld`. Covered here
+/// for the three callers: an ordinary producer, `revoke_share` and
+/// `transfer_card`.
+#[test]
+fn a_row_edited_outside_the_producers_is_reconciled_under_the_lease_already_held() {
+    let workspace = workspace();
+    let conn = workspace.db.get().unwrap();
+    let q = insert_project(&conn);
+    let p = insert_project(&conn);
+    let card = insert_card(&conn, q);
+    drop(conn);
+    let producers = AssetProducers::new(&workspace.db, &workspace.store);
+    producers.adopt(card_owner(card), Some(AVATAR_A)).unwrap();
+    producers.grant_share(p, card).unwrap();
+    let drift = |name: &str| {
+        workspace
+            .db
+            .get()
+            .unwrap()
+            .execute("UPDATE character_cards SET name = ?1 WHERE id = ?2", rusqlite::params![name, card.to_string()])
+            .unwrap();
+    };
+
+    // An ordinary producer: the owner's chain and the linked project's.
+    drift("edited elsewhere once");
+    producers.update(card_owner(card), |_| Ok(())).unwrap();
+
+    // Unsharing: the linked project's chain, under that project's lease.
+    drift("edited elsewhere twice");
+    producers.revoke_share(p, card).unwrap();
+
+    // Transfer: the new owner's chain, under the new owner's lease.
+    producers.grant_share(p, card).unwrap();
+    drift("edited elsewhere a third time");
+    producers.transfer_card(card, p).unwrap();
+
+    let conn = workspace.db.get().unwrap();
+    for project in [q, p] {
+        assert_well_formed_chain(&chain(&conn, project, card_owner(card)));
+    }
+    let owner: String = conn
+        .query_row("SELECT project_id FROM character_cards WHERE id = ?", [card.to_string()], |r| r.get(0))
+        .unwrap();
+    assert_eq!(owner, p.to_string());
+}

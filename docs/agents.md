@@ -34,7 +34,7 @@ end.
 The engine (argument checking, the schema, the palette, `Failure`) is
 `services/actions/mod.rs`. The actions are one module per area beside it
 (`kit.rs`, `project.rs`, `file.rs`, `segment.rs`, `batch.rs`, `tm.rs`,
-`glossary.rs`, `links.rs`, `qa.rs`, `prompt.rs`, `character.rs`,
+`glossary.rs`, `links.rs`, `qa.rs`, `prompt.rs`, `voice.rs`, `mt.rs`,
 `workspace.rs`, `cards.rs`), each exporting an `ACTIONS` list. To add an action, add
 an entry and its function to the area's module; a new area is a new module
 named in `AREAS` in `mod.rs`.
@@ -118,6 +118,9 @@ Actions in the registry follow these rules, and tests hold them to it
 | `project_glossary_unlink` | H-15 | yes | `project_id`, `glossary_id` | `links`; not linked gives `changed: false` |
 | `project_glossary_reprioritise` | H-15 | yes | `project_id`, `glossary_id`, `priority` | `links` |
 | `qa_check` | H-40 | no | `segment_id` or `project_id` | the issues found |
+| `qa_findings` | H-16 | no | `segment_id` (with an optional `target` to check instead of the stored one) or `file_id` | `count`, `blocking`, `findings`, each with its `key`, rule, severity, message, spans, `blocking` and `ignored` (reason, actor, time, or null) |
+| `qa_finding_ignore` | H-16 | yes | `segment_id`, `finding_key`, `reason` | `ignored`; the same finding and reason again gives `changed: false`; a key that is not a current finding of the segment is refused |
+| `qa_finding_restore` | H-16 | yes | `segment_id`, `finding_key` | `restored`; a finding that was not ignored gives `changed: false` |
 | `segment_batch_v2` | H-40 | yes | `operation_id`, `project_id`, `intent`, `changes` | `operation_id`, `outcome` |
 | `segment_grid_v2` | H-40 | yes | `operation_id`, `project_id`, `scope_file_id`, `groups` | `operation_id`, `outcome` |
 | `segment_undo_v2` | H-40 | yes | `operation_id`, `project_id`, `original_operation_id` | `operation_id`, `outcome` |
@@ -131,8 +134,21 @@ Actions in the registry follow these rules, and tests hold them to it
 | `pretranslate` | H-40 | yes | `project_id`, `tm_ids`, `threshold`, `only_untranslated`, `apply_exact_matches`, `apply_fuzzy_matches`, `lock`, `status` | `total_segments`, `processed_segments`, `exact_matches`, `fuzzy_matches`, `skipped_segments`, `errors` |
 | `prompt_list` | H-40 | no | none | a JSON array of prompts, latest version of each |
 | `prompt_render` | H-40 | no | `id`, `source`, `target`, `character`, `context_before`, `context_after` | `system_prompt`, `rendered_prompt` |
-| `character_list` | H-40 | no | `project_path` (or `path`) or `project_id` | a JSON array of cards |
-| `character_get` | H-40 | no | `id`, and `project_path` (or `path`) or `project_id` | the card |
+| `character_list` | H-19 | no | `project_id` or `project_path` (or `path`) | the older name for `card_list`: `count`, `cards` |
+| `character_get` | H-19 | no | `id` (UUID, old short id, or first eight characters of the UUID), and `project_id` or `project_path` | the older name for `card_get` |
+| `card_migrate_files` | H-19 | yes | `project_id` | `folder`, `found`, `imported`, `already_present`, `unreadable` |
+| `voice_list_characters` | H-22 | no | `project_id`, `all` | a JSON array of narrative characters |
+| `voice_create_character` | H-22 | yes | `key`, `name`, `series`, `description`, `notes`, `is_placeholder`, `project_id`, `link_project` | `character`, `linked_to_project`; the same key and name again returns the existing one |
+| `voice_list_phases` | H-22 | no | `character_id` | a JSON array of phases |
+| `voice_import_card` | H-22 | yes | `path` or `json`, `character_id`, `character_key`, `character_name`, `phase_key`, `phase_name`, `phase_index`, `project_id`, `set_as_default_phase` | `character`, `phase`, `created_character`; the same card text for the same character again returns the phase it made |
+| `voice_mark_phase_boundary` | H-22 | yes | `project_id`, `character_id`, `phase_id`, `file_id`, `from_segment_id`, `note` | the range restamped, `decided_by`, `reverse_with` |
+| `voice_list_boundaries` | H-22 | no | `file_id` or `project_id` | a JSON array of boundaries |
+| `voice_clear_phase_boundary` | H-22 | yes | `boundary_id` | `boundary_id`, `existed`, `segments_restamped` |
+| `voice_unattributed_speakers` | H-22 | no | `file_id` or `project_id` | `total_tags`, `total_segments`, `tags` |
+| `voice_set_speaker` | H-22 | yes | `segment_id`, `character_id` | `speaker_id`, `cleared`, `phases_restamped`, `boundaries_needing_reanchor` |
+| `voice_add_alias` | H-22 | yes | `character_id`, `alias`, `project_id`, `global`, `resolve` | `alias`, `scope`, `resolved` |
+| `voice_few_shot` | H-22 | no | `project_id`, and `segment_id` or `character_key` with `text`; `phase_key`, `n` | `scope`, `count`, `examples` |
+| `mt_translate` | H-10 | yes (it sends text out; it changes nothing here) | `provider`, `text`, `source_lang`, `target_lang`, `api_key`, `model`, `endpoint`, `formality`, `project_id`, `glossary` | the provider's reply: `translation`, `flags`, ...; `changed` is always false |
 | `workspace_snapshot` | H-29 | yes | `destination` | `destination`; an existing destination is refused |
 | `workspace_restore` | H-29 | yes | `archive`, `workspace_dir` | `archive`, `workspace_dir`, `activated: false`; an existing directory is refused |
 | `git_checkpoint_create` | H-40 | yes | `message`, and `path` (or `project_path`) or `project_id` | `commit`, `path`; nothing to commit gives `changed: false` |
@@ -180,6 +196,12 @@ is not predicted:
   run does the whole thing into the system's temporary folder and deletes it.
   It is exact about everything but the real destination's own disk.
 
+- `mt_translate` sends nothing in a dry run, so what only the provider can
+  refuse (a wrong key, an unknown model, a language pair it does not have, a
+  rate limit) is not predicted. Everything HouseCat itself refuses is.
+- The `voice_*` writes run on a rollback view of the database: the real code
+  with nothing kept, so their dry runs are exact.
+
 Rule 3 (safe to repeat):
 
 - `file_import` of a Word document a second time is refused with its
@@ -216,13 +238,48 @@ the target already holds.
   empty list and a missing one are the same). Status, examples, the
   case-sensitive and exact-match flags and dates are not compared.
 
+### Characters: two stores, and one that is gone
+
+HouseCat has two things called a character, and an agent has to know which
+it is talking about:
+
+| Store | What it is | Tools |
+|---|---|---|
+| **Character cards** (database: `character_cards`) | A SillyTavern card per character, with a revision per save. What the app's Characters view shows and what a translator edits. | `card_*`, and the older names `character_list` and `character_get` |
+| **Narrative characters** (database: `characters`, `character_phases`, `character_aliases`, `character_phase_boundaries`) | Who speaks each line and which phase of that character is speaking; what translation-memory matching in voice goes by. | `voice_*` |
+
+They are not merged, and a card is not a narrative character:
+`voice_import_card` turns a card file into a *phase* of a narrative
+character; `card_import` adds a card to the Characters view.
+
+There used to be a third: card files in the project folder
+(`.housecat/characters/**/*.json`), which only the headless `character`
+subcommands and `character_list` / `character_get` read, so an agent and the
+translator saw different characters. That store is gone as a store. The first
+time a project's cards are read (by any tool, the command line or the app),
+the files in its folder are brought into the database cards;
+`card_migrate_files` does the same on request and has a dry run.
+
+- **The files are never changed or deleted.**
+- **No duplicates.** A file is skipped when a card of the project already
+  records that file's short id (it was migrated before), or, failing that,
+  when a card of the project has the same name, compared without case or
+  surrounding space. So it can be run any number of times.
+- **What it did is recorded** with the project (`app_settings`,
+  `card_file_migration:<project id>`): each file and the card it became or
+  matched.
+- A file card's voice profile becomes text in the card's `personality`
+  (formality, speech patterns, pronouns, sentence endings) and
+  `creator_notes` (notes, vocabulary notes); its group becomes the card's
+  first tag. Every original value is also kept on the card, where no export
+  writes it.
+- A project with no card files in its folder is not touched: reading its
+  cards writes nothing.
+
 About the card actions:
 
 - They are the SillyTavern card model in the database (a card, a revision
-  per save). `character_list` and `character_get` read something else: the
-  older cards kept as files in a project's folder. The narrative characters
-  with voice phases (`voice_*`) are a third thing. None of the three is
-  merged with another.
+  per save): the cards of the app's Characters view.
 - `card_export` says how the bytes relate to what was imported, in
   `fidelity`: `as_imported` (the imported file byte for byte: the card has
   not been edited since), `edited_in_place` (the imported JSON with only the
@@ -362,14 +419,43 @@ these too. Per tool:
 | `workspace_snapshot`, `workspace_restore` | paths in the result are absolute |
 | `git_checkpoint_create` | when nothing changed no commit is made (it used to make an empty one): `commit` is the existing one and `changed` is false; `path` in the result is absolute |
 
+### Moved onto the registry in the third move, and the card files
+
+The 12 tools: the eleven `voice_*` tools and `mt_translate`. The changes
+listed above for all moved tools apply to these too (unknown arguments
+refused, `{ error, next }` tool results, `dry_run` and `changed` on writes).
+Per tool:
+
+| Tool | What changed |
+|---|---|
+| `voice_create_character` | the same `key` and `name` again returns the existing character with `changed: false` (it was a database error); a `key` that belongs to a character with another name is refused with its `character_id`; a field that is not given is no longer cleared on an existing character |
+| `voice_import_card` | the same card text for the same character again returns the phase it already made, with `changed: false` (it used to add a second phase each time); `json` may be a string or the object itself, as before; a negative `phase_index` is refused |
+| `voice_mark_phase_boundary` | `decided_by` in the result is `agent` over MCP and from the command line, as before; passing `decided_by` is refused (it was ignored) |
+| `voice_clear_phase_boundary` | gains `changed` (`existed`) |
+| `voice_set_speaker` | an unknown `character_id` is refused before anything is written (it failed in the database) |
+| `voice_add_alias` | a tag already mapped to the same character in the same scope is returned with `changed: false` (it was a database error); a tag mapped to another character is refused with that `character_id` |
+| `voice_list_phases`, `voice_list_boundaries`, `voice_unattributed_speakers`, `voice_list_characters` | an unknown character, file or project is a refusal (they returned an empty list); with neither `file_id` nor a project the two that take either are a refusal |
+| `voice_few_shot` | `n` must be 0 to 1000 |
+| `mt_translate` | gains `dry_run`, which calls no provider and returns `would_call`, `provider`, `model`, `endpoint`, `characters`, `bytes`, `glossary_hints`, `glossary_hints_from` and `api_key` (`argument`, `stored` or `none`; never the key); a real reply gains `changed: false` and `dry_run: false`; a `formality` other than formal, informal or default is refused (it was read as default); a provider error is `{ error, next }`; an unknown `project_id` is a refusal |
+| `character_list` | reads the database cards, not the card files in the project folder. Returns `{ count, cards }` as `card_list` does (it returned a bare array of file cards with `id`, `name`, `group`, `voiceProfile`, `vocabularyNotes`); a `project_path` must be the folder of a project |
+| `character_get` | reads the database cards. Returns what `card_get` returns (`id`, `revision`, `origin`, `kept`, `avatar_path`, `fields`), not the file card; `id` may be the card's UUID, the old short id, or the first eight characters of the UUID |
+
+New: `card_migrate_files`.
+
+The command line: `housecat-headless character ...` works on the database
+cards too. `list-cards` and `get` print `id`, `short_id`, `name`, `group`,
+`revision`, `modified_at` and `fields`; `create-card`'s voice flags become
+text in `personality` and `creator_notes`; `list-groups` lists the first tags
+in use; `create-group` is refused (a group is a card's first tag);
+`export-card` prints the card's SillyTavern JSON; `migrate-files` is new.
+`<project_path>` must be the folder of a project in the database.
+
 ## Tools that are not in the registry yet
 
-16 tools are still written by hand in
+4 tools are still written by hand in
 `crates/housecat-headless/src/mcp/server.rs`:
 
 - `project_open`, which stays: it is the MCP session's state, not an action.
-- `voice_*` (eleven tools) and `mt_translate`, the third move. `mt_translate`
-  is asynchronous and needs API keys.
 - `file_export_preserved`, which stays and is exempt from the registry's
   rules. Its receipt has a field of its own named `changed` that means "the
   exported document differs from the original", which is not what the
@@ -378,6 +464,6 @@ these too. Per tool:
 - `project_backup` and `project_restore`, whose internals are being changed
   on another branch; they move once that has landed.
 
-Most have no `dry_run`, and they report a failure as an MCP error with a
+They have no `dry_run`, and they report a failure as an MCP error with a
 message rather than `{ error, next }`. The catalogue test in that file names
 every tool, so a move is visible.

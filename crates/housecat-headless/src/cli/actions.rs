@@ -53,6 +53,8 @@ fn subcommand(spec: &Spec) -> Command {
             // Text is whatever the person means, a leading hyphen included
             // (`--find -1`, `--message "- fix"`).
             ParamKind::Text => arg.action(ArgAction::Set).value_name("TEXT").allow_hyphen_values(true),
+            // JSON written as text; the action parses it.
+            ParamKind::JsonText => arg.action(ArgAction::Set).value_name("JSON"),
             // May be empty: `--target ""` is an intentionally empty value.
             ParamKind::AnyText => arg.action(ArgAction::Set).value_name("TEXT").allow_hyphen_values(true),
             ParamKind::Integer => arg
@@ -166,7 +168,14 @@ impl DoArgs {
             // Help and usage errors: clap prints them and picks the exit code.
             Err(error) => error.exit(),
         };
-        match actions::run(&rt.db, &id, &arguments, "cli:local") {
+        // An action is synchronous and may wait (a machine-translation
+        // provider, the credential store), so it runs on a blocking thread.
+        let db = std::sync::Arc::clone(&rt.db);
+        let outcome = tokio::task::spawn_blocking(move || {
+            actions::run_with_host(&db, &id, &arguments, "cli:local", &crate::keys::StoredKeys)
+        })
+        .await?;
+        match outcome {
             Ok(value) => {
                 println!("{}", serde_json::to_string_pretty(&value)?);
                 Ok(())

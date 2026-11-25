@@ -218,6 +218,14 @@ impl<'a> ProjectRepository<'a> {
     /// Add file to project
     pub fn add_file(&self, file: &ProjectFile) -> DbResult<()> {
         let conn = self.db.get()?;
+        Self::insert_file(&conn, file)?;
+        Ok(())
+    }
+
+    /// The `project_files` insert on a caller's connection, so a service can
+    /// put the row and the record of its source bytes in one transaction
+    /// (`services::assets::AssetProducers::add_file_with_source`).
+    pub fn insert_file(conn: &rusqlite::Connection, file: &ProjectFile) -> rusqlite::Result<()> {
         let stats_json = serde_json::to_string(&file.stats).unwrap_or_default();
         let metadata_json = serde_json::to_string(&file.metadata).unwrap_or_default();
         

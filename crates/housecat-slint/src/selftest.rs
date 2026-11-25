@@ -79,6 +79,10 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-03", "Bring the game's text files in"),
     ("H-05", "Update the source without losing my work"),
     ("H-19", "Keep a card for each character"),
+    ("H-11", "Show me what I translated before"),
+    ("H-12", "Teach the TM when I confirm"),
+    ("H-15", "Use the client's glossary"),
+    ("H-16", "Catch my mistakes before delivery"),
     // The Kits view (kits.rs).
     ("H-35", "Open the author's Byron kit without touching it"),
     ("H-36", "A newer kit arrived: what changed in delivered lines"),
@@ -153,6 +157,41 @@ const STEPS: &[Step] = &[
     step("H-19", "exported before any edit, the PNG card is the imported file byte for byte", export_untouched_png),
     step("H-19", "an edited PNG card keeps every image chunk and carries the edit", export_edited_png),
     step("H-19", "Escape is refused while a card has unsaved edits, then returns to the translation", escape_returns_to_translation),
+    step("H-11", "seeded: a master memory and a project memory, linked; a file the memory has seen", seed_memories),
+    step("H-11", "a line seen in the same context is offered first, as a 102% context match from the master TM", context_match_comes_first),
+    step("H-11", "a close line is offered as a fuzzy match, labelled with its score and origin", close_line_is_a_labelled_fuzzy_match),
+    step("H-11", "Ctrl+1 puts the first match in the target and confirms nothing", ctrl_digit_inserts_a_match),
+    step("H-12", "Ctrl+Enter confirms and teaches the project memory exactly one unit", confirm_teaches_one_unit),
+    step("H-12", "a confirmed line comes back for its repeat, from the project memory", repeat_is_offered_from_the_project_memory),
+    step("H-12", "the repeat is its own unit, and confirming a line again adds nothing", confirming_a_known_line_teaches_nothing_new),
+    // H-15 and H-16 (the review column). Appended so the journeys before
+    // them see the project they always saw.
+    step("H-15", "a file with the client's term and the client's TBX file are seeded", seed_harbour),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the glossary create command", find_glossary_create),
+    step("H-15", "Enter opens the create form, asking for a name and two languages", open_glossary_create_form),
+    step("H-15", "the form takes a name and two languages by keys, and the glossary is stored", create_glossary_by_form),
+    step("H-15", "Escape closes the form", close_export_form),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the TBX import command", find_tbx_import),
+    step("H-15", "Enter opens the import form, asking for the glossary and the file", open_tbx_import_form),
+    step("H-15", "the TBX file comes in by its typed path, forbidden form and all", import_tbx_by_form),
+    step("H-15", "Escape closes the form", close_export_form),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the glossary link command", find_glossary_link),
+    step("H-15", "Enter opens the link form, asking for the glossary", open_glossary_link_form),
+    step("H-15", "the glossary is linked to the project by its typed id", link_glossary_by_form),
+    step("H-15", "the term is marked in the source and listed with its target, as core recognises it", term_is_marked),
+    step("H-15", "a target without the term is flagged by QA", missing_term_is_found),
+    step("H-15", "F8 inserts the term at the caret as one undo step", insert_term_by_key),
+    step("H-15", "with the term inserted, the confirmed line has no glossary finding", inserted_term_clears_the_finding),
+    step("H-16", "a confirm with a forbidden term is refused and the finding is listed as blocking", blocking_finding_stops_the_confirm),
+    step("H-16", "the line fixed by keys confirms", fixed_line_confirms),
+    step("H-16", "a warning does not block, and QA runs on the confirm", warning_does_not_block),
+    step("H-16", "F7 checks the file; arrows and Enter move to a finding's line", move_to_a_finding),
+    step("H-16", "I and a typed reason ignore a finding, stored with its reason", ignore_a_finding),
+    step("H-16", "after Ctrl+Shift+O reopens the project, the finding is still ignored", ignored_after_reopen),
+    step("H-16", "the target editor marks a misspelling when the system has a spell checker", misspelling_is_marked),
     // The Kits view (kits.rs). H-35's last step comes after H-37's: the kit
     // must be unchanged after the whole session.
     step("H-35", "Byron's exporter writes the author's kit, its revision and an Author archive; every file is hashed", export_kits),
@@ -355,6 +394,187 @@ mod foreground {
             )
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// H-11: show me what I translated before; H-12: teach the TM when I confirm
+// ---------------------------------------------------------------------------
+
+/// A file whose second line the master memory has seen in the same context,
+/// whose fourth is close to a line it has seen, and whose fifth repeats the
+/// third.
+const MEMORY_SCENE: &str = "扉が開いた。\nありがとう。\nまた明日。\nありがとうございます。\nまた明日。\n";
+const PROJECT_MEMORY: &str = "Self-test project memory";
+
+/// A unit as the test reads it back from the database.
+struct StoredUnit {
+    source: String,
+    target: String,
+    origin: Option<String>,
+    created_by: Option<String>,
+    context_prev: Option<String>,
+}
+
+fn memory_units(app: &App, name: &str) -> Result<Vec<StoredUnit>, String> {
+    let db = database(app);
+    let conn = db.get().map_err(|error| error.to_string())?;
+    let mut statement = conn
+        .prepare(
+            "SELECT u.source, u.target, u.origin, u.created_by, u.context_prev
+             FROM translation_units u JOIN translation_memories m ON m.id = u.tm_id
+             WHERE m.name = ?1 ORDER BY u.created_at",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([name], |row| {
+            Ok(StoredUnit {
+                source: row.get(0)?,
+                target: row.get(1)?,
+                origin: row.get(2)?,
+                created_by: row.get(3)?,
+                context_prev: row.get(4)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+fn match_titles(app: &App) -> Vec<String> {
+    app.window.get_tm_matches().iter().map(|found| found.title.to_string()).collect()
+}
+
+fn seed_memories(app: &App, _dir: &Path) -> Result<String, String> {
+    use housecat_core::db::TmRepository;
+    use housecat_core::models::{TmType, TranslationMemory, TranslationUnit};
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let lang = |code: &str| LanguageCode::new(code).map_err(|error| error.to_string());
+    let repo = TmRepository::new(&db);
+
+    let master = TranslationMemory::new_master("Career".into(), lang("ja")?, lang("en")?);
+    repo.create_tm(&master).map_err(|error| error.to_string())?;
+    let mut seen = TranslationUnit::new(master.id, lang("ja")?, lang("en")?, "ありがとう。".into(), "Thank you.".into());
+    seen.set_context(Some("扉が開いた。".into()), Some("また明日。".into()));
+    repo.add_tu(&seen).map_err(|error| error.to_string())?;
+    let close = TranslationUnit::new(master.id, lang("ja")?, lang("en")?, "ありがとうございました。".into(), "Thank you very much.".into());
+    repo.add_tu(&close).map_err(|error| error.to_string())?;
+
+    let mut working = TranslationMemory::new_master(PROJECT_MEMORY.into(), lang("ja")?, lang("en")?);
+    working.tm_type = TmType::Project;
+    repo.create_tm(&working).map_err(|error| error.to_string())?;
+    let projects = ProjectRepository::new(&db);
+    // The career corpus is read-only in a project; the project memory is
+    // the one a confirm may teach.
+    projects.link_tm(&project.id, &master.id, 1, true).map_err(|error| error.to_string())?;
+    projects.link_tm(&project.id, &working.id, 0, false).map_err(|error| error.to_string())?;
+
+    let file = project.path.join("memory.txt");
+    std::fs::write(&file, MEMORY_SCENE).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    open_named_file(app, "memory.txt")?;
+    Ok("seeded: a master memory (read-only here) with two lines, an empty project memory, both linked; memory.txt imported".into())
+}
+
+fn context_match_comes_first(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_grid();
+    press(app, Key::DownArrow);
+    check(app.window.get_current_row() == 1, format!("row {} is selected", app.window.get_current_row()))?;
+    let titles = match_titles(app);
+    let first = app.window.get_tm_matches().row_data(0).ok_or_else(|| format!("no matches shown: {titles:?}"))?;
+    check(first.title == "1. 102% context match · master TM", format!("the first match is {:?}", first.title))?;
+    check(first.target == "Thank you.", format!("it offers {:?}", first.target))?;
+    let said = app.window.get_tm_announcement().to_string();
+    check(said.contains("best 102% context match from the master TM"), format!("a screen reader is told {said:?}"))?;
+    Ok(format!("{} match(es); first {:?}; announced {said:?}", titles.len(), first.title))
+}
+
+fn close_line_is_a_labelled_fuzzy_match(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::DownArrow);
+    press(app, Key::DownArrow);
+    check(app.window.get_current_row() == 3, format!("row {} is selected", app.window.get_current_row()))?;
+    let titles = match_titles(app);
+    let fuzzy = app
+        .window
+        .get_tm_matches()
+        .iter()
+        .find(|found| found.target == "Thank you very much.")
+        .ok_or_else(|| format!("the close line is not offered: {titles:?}"))?;
+    check(
+        fuzzy.title.ends_with("fuzzy match · master TM") && fuzzy.title.starts_with("1. "),
+        format!("it is labelled {:?}", fuzzy.title),
+    )?;
+    check(!titles.iter().any(|title| title.contains("100%") || title.contains("context")), format!("an exact match was claimed: {titles:?}"))?;
+    Ok(format!("offered as {:?}", fuzzy.title))
+}
+
+fn ctrl_digit_inserts_a_match(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::UpArrow);
+    press(app, Key::UpArrow);
+    check(app.window.get_current_row() == 1, format!("row {} is selected", app.window.get_current_row()))?;
+    chord(app, Key::Control, "1");
+    check(app.window.get_target_text() == "Thank you.", format!("the target is {:?}", app.window.get_target_text()))?;
+    check(app.window.get_target_focused(), "the keyboard is not in the target editor")?;
+    let row = &stored(app)?[1];
+    check(row.status != SegmentStatus::Reviewed, "inserting a match confirmed the line")?;
+    Ok("Ctrl+1 put the 102% match in the target; nothing confirmed".into())
+}
+
+fn confirm_teaches_one_unit(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, Key::Return);
+    let stored = stored(app)?;
+    check(stored[1].status == SegmentStatus::Reviewed && stored[1].target == "Thank you.", format!("line 2 is {:?}", stored[1].target))?;
+    let units = memory_units(app, PROJECT_MEMORY)?;
+    check(units.len() == 1, format!("the project memory holds {} units", units.len()))?;
+    let unit = &units[0];
+    check(
+        unit.source == "ありがとう。" && unit.target == "Thank you." && unit.origin.as_deref() == Some("confirm")
+            && unit.created_by.as_deref() == Some(crate::workspace::ACTOR),
+        format!("the unit is {:?} -> {:?}, origin {:?}, by {:?}", unit.source, unit.target, unit.origin, unit.created_by),
+    )?;
+    check(unit.context_prev.as_deref() == Some("扉が開いた。"), "the unit lost its context")?;
+    check(memory_units(app, "Career")?.len() == 2, "the read-only master memory was written to")?;
+    let said = app.window.get_tm_learned().to_string();
+    check(said.contains("learned this line"), format!("the pane says {said:?}"))?;
+    check(app.window.get_current_row() == 2, format!("confirming moved to row {}", app.window.get_current_row()))?;
+    let ops = ledger(app, &stored[1])?;
+    check(ops.len() == 1, format!("{} ledger operations for the line; insert and confirm are one", ops.len()))?;
+    Ok(format!("one unit in the project memory, one operation for the line; {said:?}"))
+}
+
+fn repeat_is_offered_from_the_project_memory(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "See you tomorrow.");
+    chord(app, Key::Control, Key::Return);
+    check(memory_units(app, PROJECT_MEMORY)?.len() == 2, "the second confirm did not teach its line")?;
+    app.window.invoke_focus_grid();
+    press(app, Key::End);
+    check(app.window.get_current_row() == 4, format!("row {} is selected", app.window.get_current_row()))?;
+    let first = app.window.get_tm_matches().row_data(0).ok_or("no match for the repeated line")?;
+    check(first.title == "1. 100% match · project TM", format!("the repeat is offered as {:?}", first.title))?;
+    check(first.target == "See you tomorrow.", format!("it offers {:?}", first.target))?;
+    Ok(format!("the fifth line is offered {:?} -> {:?}", first.title, first.target))
+}
+
+fn confirming_a_known_line_teaches_nothing_new(app: &App, _dir: &Path) -> Result<String, String> {
+    // The repeat is a line of its own: inserting the match and confirming it
+    // teaches one unit for it, as every confirmed line does.
+    chord(app, Key::Control, "1");
+    chord(app, Key::Control, Key::Return);
+    let stored = stored(app)?;
+    check(stored[4].status == SegmentStatus::Reviewed && stored[4].target == "See you tomorrow.", format!("line 5 is {:?}", stored[4].target))?;
+    check(memory_units(app, PROJECT_MEMORY)?.len() == 3, "confirming the repeat did not teach its line")?;
+    // Confirming the same line again adds nothing, and the pane says so.
+    app.window.invoke_focus_grid();
+    press(app, Key::End);
+    check(app.window.get_current_row() == 4, format!("row {} is selected", app.window.get_current_row()))?;
+    chord(app, Key::Control, Key::Return);
+    let units = memory_units(app, PROJECT_MEMORY)?;
+    check(units.len() == 3, format!("the project memory holds {} units: the confirmed line was added again", units.len()))?;
+    let said = app.window.get_tm_learned().to_string();
+    check(said.contains("nothing new was learned"), format!("the pane says {said:?}"))?;
+    Ok(format!("one unit per confirmed line (3); confirming line 5 again added none; {said:?}"))
 }
 
 fn database(app: &App) -> std::sync::Arc<Database> {
@@ -1686,6 +1906,399 @@ fn escape_returns_to_translation(app: &App, _dir: &Path) -> Result<String, Strin
 }
 
 // ---------------------------------------------------------------------------
+// H-15: use the client's glossary
+// H-16: catch my mistakes before delivery
+// ---------------------------------------------------------------------------
+
+/// Three lines about a harbour at night. 提灯 is the client's term.
+const HARBOUR: &str = "提灯を灯した。\n提灯は消えた。\n港は静かだった。\n";
+const HARBOUR_LINES: usize = 3;
+/// The client's termbase: 提灯 is "lantern", and "lamp" is forbidden for it.
+const CLIENT_TBX: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tbx type=\"TBX-Basic\">\n  <body>\n    <termEntry>\n      <langSet xml:lang=\"ja\"><tig><term>提灯</term></tig></langSet>\n      <langSet xml:lang=\"en\">\n        <tig><term>lantern</term><termNote type=\"administrativeStatus\">preferredTerm-admn-sts</termNote></tig>\n        <tig><term>lamp</term><termNote type=\"administrativeStatus\">forbiddenTerm-admn-sts</termNote></tig>\n      </langSet>\n    </termEntry>\n  </body>\n</tbx>\n";
+const IGNORE_REASON: &str = "House style: captions take no full stop";
+
+fn tbx_path(dir: &Path) -> PathBuf {
+    dir.join("glossary").join("client.tbx")
+}
+
+/// The one glossary the self-test made, from the database.
+fn client_glossary(app: &App) -> Result<housecat_core::models::Glossary, String> {
+    let glossaries = housecat_core::db::GlossaryRepository::new(&database(app))
+        .list_glossaries()
+        .map_err(|error| error.to_string())?;
+    glossaries.into_iter().find(|glossary| glossary.name == "Client").ok_or_else(|| "no glossary named Client in the database".to_string())
+}
+
+/// What core finds on the stored line at `row` of the open file.
+fn stored_findings(app: &App, row: usize) -> Result<Vec<housecat_core::services::qa_review::Finding>, String> {
+    let segment = stored(app)?.into_iter().nth(row).ok_or("no such row")?;
+    housecat_core::services::qa_review::segment_findings(&database(app), &segment.id, None).map_err(|error| error.to_string())
+}
+
+fn seed_harbour(app: &App, dir: &Path) -> Result<String, String> {
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let path = dir.join("project").join("harbour.txt");
+    std::fs::write(&path, HARBOUR).map_err(|error| error.to_string())?;
+    file_io::import_file(&database(app), project, &path, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(dir.join("glossary")).map_err(|error| error.to_string())?;
+    std::fs::write(tbx_path(dir), CLIENT_TBX).map_err(|error| error.to_string())?;
+    // Choosing the open project again reads its files, the new one included.
+    app.window.invoke_project_chosen(app.window.get_current_project());
+    open_named_file(app, "harbour.txt")?;
+    let rows = app.window.get_segments().row_count();
+    check(rows == HARBOUR_LINES, format!("{rows} rows in harbour.txt, expected {HARBOUR_LINES}"))?;
+    check(app.window.get_glossary_terms().row_count() == 0, "terms are listed before any glossary is linked")?;
+    app.window.invoke_focus_grid();
+    Ok("harbour.txt and the client's TBX file (seeded: the window cannot import a file by itself yet)".into())
+}
+
+fn find_glossary_create(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Create a glossary");
+    Ok("typed the command's name".into())
+}
+
+/// Wait for the form titled `title` and check what it asks for. The typing
+/// is the next step: the first field takes the keyboard a tick after the
+/// form is on screen.
+fn form_asks(app: &App, title: &str, wanted: &[&str]) -> Result<String, String> {
+    form_opens(app, title)?;
+    let fields: Vec<String> = app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    check(fields == wanted, format!("the form asks for {fields:?}"))?;
+    Ok(format!("Enter: the form asks for {}", wanted.join(", ")))
+}
+
+fn open_glossary_create_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Create a glossary", &["name", "source_lang", "target_lang"])
+}
+
+fn open_tbx_import_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Import a TBX file into a glossary", &["glossary_id", "file_path"])
+}
+
+fn open_glossary_link_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Link a glossary to a project", &["glossary_id", "priority"])
+}
+
+fn create_glossary_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Client");
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let glossary = client_glossary(app)?;
+    check(
+        glossary.source_lang.as_str() == "ja" && glossary.target_lang.as_str() == "en",
+        format!("the glossary is {} → {}", glossary.source_lang.as_str(), glossary.target_lang.as_str()),
+    )?;
+    Ok(format!("name, Tab, ja, Tab, en, Enter: glossary {} in the database", glossary.id))
+}
+
+fn find_tbx_import(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a TBX file into a glossary");
+    Ok("typed the command's name".into())
+}
+
+fn import_tbx_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    let glossary = client_glossary(app)?;
+    // The id is the one the create form showed; a name alone never
+    // identifies a glossary.
+    type_text(app, &glossary.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &tbx_path(dir).to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let entries = housecat_core::db::GlossaryRepository::new(&database(app))
+        .list_entries(&glossary.id)
+        .map_err(|error| error.to_string())?;
+    check(
+        entries.len() == 1
+            && entries[0].source_term == "提灯"
+            && entries[0].target_term == "lantern"
+            && entries[0].forbidden_terms == ["lamp"],
+        format!("the glossary holds {:?}", entries.iter().map(|e| (&e.source_term, &e.target_term, &e.forbidden_terms)).collect::<Vec<_>>()),
+    )?;
+    Ok("1 entry: 提灯 → lantern, lamp forbidden".into())
+}
+
+fn find_glossary_link(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Link a glossary to a project");
+    Ok("typed the command's name".into())
+}
+
+fn link_glossary_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    let glossary = client_glossary(app)?;
+    type_text(app, &glossary.id.to_string());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let db = database(app);
+    let conn = db.get().map_err(|error| error.to_string())?;
+    let linked = housecat_core::services::project_resources::project_glossary_ids(&conn, &project)
+        .map_err(|error| error.to_string())?;
+    drop(conn);
+    check(linked == [glossary.id], format!("the project's glossaries are {linked:?}"))?;
+    Ok("the glossary is linked to the project".into())
+}
+
+fn term_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    check(app.window.get_current_row() == 0, "Home did not go to the first line")?;
+    let source = app.window.get_source_text().to_string();
+    check(source == "提灯を灯した。", format!("the source pane shows {source:?}"))?;
+    let marks = app.review.source_marks.borrow().clone();
+    let marked: Vec<&str> = marks.iter().map(|mark| &source[mark.range.clone()]).collect();
+    check(marked == ["提灯"], format!("the source pane marks {marked:?}"))?;
+    let terms: Vec<String> = app.window.get_glossary_terms().iter().map(|entry| entry.title.to_string()).collect();
+    check(terms == ["提灯 → lantern"], format!("the glossary panel lists {terms:?}"))?;
+    check(app.window.get_glossary_note() == "Terms 0 of 1", format!("the panel says {:?}", app.window.get_glossary_note()))?;
+    // The same recogniser QA uses: the stored line, untranslated, has the
+    // term and no target for it yet.
+    let db = database(app);
+    let segment = stored(app)?.into_iter().next().ok_or("no first line")?;
+    let recognised = housecat_core::services::terminology::recognize_project_text(&db, &segment.project_id, &segment.source, None)
+        .map_err(|error| error.to_string())?;
+    let spans: Vec<(usize, usize)> = recognised.source_hits.iter().map(|hit| (hit.span.start, hit.span.end)).collect();
+    let shown: Vec<(usize, usize)> = marks.iter().map(|mark| (mark.range.start, mark.range.end)).collect();
+    check(spans == shown, format!("core recognises {spans:?}, the window marks {shown:?}"))?;
+    Ok("Ctrl+G, Home: 提灯 marked in the source; the panel lists 提灯 → lantern, Terms 0 of 1".into())
+}
+
+fn missing_term_is_found(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    check(app.window.get_target_focused(), "Enter did not reach the editor")?;
+    type_text(app, "I lit the ");
+    chord(app, Key::Control, "s");
+    let findings = stored_findings(app, 0)?;
+    check(
+        findings.iter().any(|finding| finding.rule_id == "missing_terminology"),
+        format!("QA finds {:?} on a line without the term", findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()),
+    )?;
+    Ok("typed \"I lit the \", Ctrl+S; QA: missing_terminology".into())
+}
+
+fn insert_term_by_key(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::F8);
+    check(app.window.get_target_text() == "I lit the lantern", format!("after F8 the target is {:?}", app.window.get_target_text()))?;
+    check(app.window.get_glossary_note() == "Terms 1 of 1" && app.window.get_glossary_complete(), "the panel does not count the term")?;
+    // One undo step: Ctrl+Z takes the whole term back out.
+    chord(app, Key::Control, "z");
+    check(app.window.get_target_text() == "I lit the ", format!("Ctrl+Z left {:?}", app.window.get_target_text()))?;
+    press(app, Key::F8);
+    type_text(app, ".");
+    check(app.window.get_target_text() == "I lit the lantern.", format!("the target is {:?}", app.window.get_target_text()))?;
+    Ok("F8 inserted \"lantern\" at the caret; Ctrl+Z removed it in one step; F8 again, then \".\"".into())
+}
+
+fn inserted_term_clears_the_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?.into_iter().next().ok_or("no first line")?;
+    check(
+        line.target == "I lit the lantern." && line.status == SegmentStatus::Reviewed,
+        format!("line 1 is {:?} / {:?}", line.target, line.status),
+    )?;
+    let findings = stored_findings(app, 0)?;
+    check(
+        !findings.iter().any(|finding| finding.category == housecat_core::models::QaCategory::Terminology),
+        format!("QA still finds {:?}", findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()),
+    )?;
+    check(app.window.get_current_row() == 1, format!("the confirm left row {}", app.window.get_current_row()))?;
+    Ok("Ctrl+Enter: reviewed, no terminology finding".into())
+}
+
+fn blocking_finding_stops_the_confirm(app: &App, _dir: &Path) -> Result<String, String> {
+    check(app.window.get_target_focused(), "the editor does not have the keyboard")?;
+    type_text(app, "The lamp went out.");
+    let before = stored(app)?[1].clone();
+    chord(app, Key::Control, Key::Return);
+    let after = stored(app)?[1].clone();
+    check(after.status != SegmentStatus::Reviewed, format!("the line was confirmed with a forbidden term: {:?}", after.status))?;
+    check(app.window.get_current_row() == 1, format!("the refused confirm moved to row {}", app.window.get_current_row()))?;
+    check(app.window.get_target_text() == "The lamp went out.", format!("the editor holds {:?}", app.window.get_target_text()))?;
+    check(after.revision <= before.revision + 1 && after.target == "The lamp went out.", format!("stored {:?} at revision {}", after.target, after.revision))?;
+    let blocking: Vec<String> = app
+        .workspace
+        .borrow()
+        .findings
+        .iter()
+        .filter(|finding| finding.blocking)
+        .map(|finding| finding.rule_id.clone())
+        .collect();
+    check(blocking == ["forbidden_terminology"], format!("the QA list's blocking findings are {blocking:?}"))?;
+    check(app.window.get_qa_summary().contains("1 block a confirm"), format!("the QA panel says {:?}", app.window.get_qa_summary()))?;
+    Ok(format!("Ctrl+Enter refused; stored as a draft ({:?}), not reviewed; the QA list shows the forbidden term as blocking", after.status))
+}
+
+fn fixed_line_confirms(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "a");
+    type_text(app, "The lantern went out.");
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?[1].clone();
+    check(
+        line.target == "The lantern went out." && line.status == SegmentStatus::Reviewed,
+        format!("line 2 is {:?} / {:?}", line.target, line.status),
+    )?;
+    check(!app.workspace.borrow().findings.iter().any(|finding| finding.blocking), "a blocking finding is still listed")?;
+    Ok("Ctrl+A, the preferred term typed, Ctrl+Enter: reviewed".into())
+}
+
+fn warning_does_not_block(app: &App, _dir: &Path) -> Result<String, String> {
+    check(app.window.get_current_row() == 2, format!("row {} is current, expected the third line", app.window.get_current_row()))?;
+    type_text(app, "The harbour was quiet");
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?[2].clone();
+    check(line.status == SegmentStatus::Reviewed, format!("a warning stopped the confirm: {:?}", line.status))?;
+    let listed: Vec<String> = app
+        .workspace
+        .borrow()
+        .findings
+        .iter()
+        .filter(|finding| finding.segment_index == 2)
+        .map(|finding| finding.rule_id.clone())
+        .collect();
+    check(listed.contains(&"ending_punctuation".to_string()), format!("line 3's findings after the confirm: {listed:?}"))?;
+    Ok("confirmed with a warning (no full stop); QA ran on the confirm and lists it".into())
+}
+
+/// Index of line 3's missing-full-stop finding in the QA list.
+fn punctuation_finding(app: &App) -> Result<usize, String> {
+    app.workspace
+        .borrow()
+        .findings
+        .iter()
+        .position(|finding| finding.segment_index == 2 && finding.rule_id == "ending_punctuation")
+        .ok_or_else(|| "line 3's ending punctuation finding is not in the QA list".to_string())
+}
+
+fn move_to_a_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    press(app, Key::F7);
+    check(app.window.get_qa_findings_focused(), "F7 did not put the keyboard on the QA list")?;
+    check(app.workspace.borrow().findings_checked, "F7 did not check the file")?;
+    let wanted = punctuation_finding(app)?;
+    press(app, Key::Home);
+    for _ in 0..wanted {
+        press(app, Key::DownArrow);
+    }
+    check(app.window.get_current_finding() == wanted as i32, format!("the list is on finding {}", app.window.get_current_finding()))?;
+    press(app, Key::Return);
+    check(app.window.get_current_row() == 2, format!("Enter on the finding went to row {}", app.window.get_current_row()))?;
+    check(app.window.get_target_focused(), "Enter on the finding did not put the keyboard in the editor")?;
+    Ok(format!("F7, Home, Down ×{wanted}, Enter: line 3, in the editor"))
+}
+
+fn ignore_a_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    if !app.window.get_qa_reason_focused() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::F7);
+            let wanted = punctuation_finding(app)?;
+            press(app, Key::Home);
+            for _ in 0..wanted {
+                press(app, Key::DownArrow);
+            }
+            type_text(app, "i");
+        }
+        if !app.window.get_qa_reason_focused() {
+            return Err(format!("{WAIT}the reason field does not have the keyboard"));
+        }
+    }
+    app.selftest_flag.set(false);
+    type_text(app, IGNORE_REASON);
+    press(app, Key::Return);
+    check(!app.window.get_qa_reason_open(), "the reason field is still open")?;
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let overrides = housecat_core::services::qa_review::project_overrides(&db, &project).map_err(|error| error.to_string())?;
+    check(
+        overrides.len() == 1
+            && overrides[0].rule_id == "ending_punctuation"
+            && overrides[0].reason == IGNORE_REASON
+            && overrides[0].actor_id == crate::workspace::ACTOR,
+        format!("the database holds {overrides:?}"),
+    )?;
+    let index = punctuation_finding(app)?;
+    let listed = app.window.get_qa_findings().row_data(index).ok_or("the finding is not listed")?;
+    check(listed.detail.starts_with("Ignored: "), format!("the list says {:?}", listed.detail))?;
+    Ok("F7, Down to the finding, I, the reason typed, Enter: stored with its reason by desktop:local".into())
+}
+
+fn ignored_after_reopen(app: &App, _dir: &Path) -> Result<String, String> {
+    if !app.selftest_flag.replace(true) {
+        press(app, Key::Escape);
+        control_shift(app, "O");
+        check(!app.workspace.borrow().findings_checked, "the project was not reopened (the QA list is still the old one)")?;
+        press(app, Key::F7);
+    }
+    if !app.workspace.borrow().findings_checked {
+        return Err(format!("{WAIT}the reopened file has not been checked"));
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_files().iter().any(|file| file.title == "harbour.txt"), "the reopened project lost harbour.txt")?;
+    let index = punctuation_finding(app)?;
+    let workspace = app.workspace.borrow();
+    let finding = &workspace.findings[index];
+    check(
+        finding.ignored.as_ref().is_some_and(|ignored| ignored.reason == IGNORE_REASON) && !finding.blocking,
+        format!("after reopening, the finding is {:?}", finding.ignored),
+    )?;
+    drop(workspace);
+    let listed = app.window.get_qa_findings().row_data(index).ok_or("the finding is not listed")?;
+    check(listed.detail.starts_with(&format!("Ignored: {IGNORE_REASON}")), format!("the list says {:?}", listed.detail))?;
+    Ok("Ctrl+Shift+O reopened the project from the database; F7: the finding is still ignored, with its reason".into())
+}
+
+/// The shell's spell checker, where the system has one for English: a
+/// misspelled word typed into the target is a squiggle, and taking it out
+/// takes the squiggle with it. Where there is none (a bare Linux runner) the
+/// step says so and checks that nothing is marked.
+fn misspelling_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    press(app, Key::Return);
+    check(app.window.get_target_text() == "I lit the lantern.", format!("line 1 holds {:?}", app.window.get_target_text()))?;
+    chord(app, Key::Control, Key::End);
+    type_text(app, " Teh lantrn");
+    let squiggles: Vec<(i32, i32)> = app
+        .window
+        .get_target_decorations()
+        .iter()
+        .filter(|mark| mark.style == crate::MarkStyle::Squiggle)
+        .map(|mark| (mark.start, mark.end))
+        .collect();
+    let language = app.spell_language();
+    for _ in 0..11 {
+        press(app, Key::Backspace);
+    }
+    check(app.window.get_target_text() == "I lit the lantern.", format!("Backspace left {:?}", app.window.get_target_text()))?;
+    let left = app.window.get_target_decorations().iter().filter(|mark| mark.style == crate::MarkStyle::Squiggle).count();
+    check(left == 0, format!("{left} squiggles remain on a correctly spelled line"))?;
+    match language {
+        Some(language) => {
+            check(!squiggles.is_empty(), format!("the {language} checker marked nothing in \"Teh lantrn\""))?;
+            check(squiggles.iter().all(|(start, _)| *start >= "I lit the lantern.".len() as i32), format!("a correct word was marked: {squiggles:?}"))?;
+            Ok(format!("{language}: {} squiggle(s) on \"Teh lantrn\"; none after Backspace", squiggles.len()))
+        }
+        None => {
+            check(squiggles.is_empty(), "squiggles without a spell checker")?;
+            Ok("this system has no spell checker for en; nothing is marked".into())
+        }
+    }
 // H-35, H-36, H-37: the Kits view
 // ---------------------------------------------------------------------------
 
