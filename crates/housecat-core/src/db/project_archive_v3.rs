@@ -11,10 +11,14 @@
 //! `project_backup.rs` is untouched by this module; the two only meet at
 //! [`peek_format`].
 //!
-//! A format-3 archive has one of two table inventories: the 35 tables of
-//! [`TABLE_ORDER`], or those followed by the four Byron kit tables
-//! ([`TABLE_ORDER_KITS`]). [`table_inventory`] says why the kit tables are an
-//! extension of the inventory and not a new format number.
+//! A format-3 archive written from schema 11 has one of two table
+//! inventories: the 34 tables of [`TABLE_ORDER`], or those followed by the
+//! four Byron kit tables ([`TABLE_ORDER_KITS`]). [`table_inventory`] says why
+//! the kit tables are an extension of the inventory and not a new format
+//! number. An archive written from schema 10 has the inventory it always had
+//! (35 or 39 tables, with the retired speaker-link table) and the older card
+//! codec; both live in the old-archive reader, `db::legacy_archive`, which
+//! also converts such an archive's links into aliases on restore.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
@@ -48,7 +52,9 @@ pub const ARCHIVE_FORMAT: u32 = 3;
 pub const MANIFEST_MEMBER: &str = "manifest.json";
 pub const ARCHIVE_KIND_PROJECT: &str = "project";
 /// The source schemas whose row codec this build registers.
-pub const SUPPORTED_SOURCE_SCHEMAS: [i64; 1] = [10];
+pub const SUPPORTED_SOURCE_SCHEMAS: [i64; 2] = [crate::db::legacy_archive::V10_SOURCE_SCHEMA, CURRENT_SOURCE_SCHEMA];
+/// The source schema this build writes.
+pub const CURRENT_SOURCE_SCHEMA: i64 = 11;
 /// The installation lineage a destination must still carry (contract:
 /// `operation_dispatch_meta` singleton with `installed_schema 9`).
 pub const REQUIRED_INSTALLED_SCHEMA: i64 = 9;
@@ -100,7 +106,7 @@ pub enum ArchiveV3Error {
 
 pub type ArchiveV3Result<T> = Result<T, ArchiveV3Error>;
 
-fn invalid(message: impl Into<String>) -> ArchiveV3Error {
+pub(crate) fn invalid(message: impl Into<String>) -> ArchiveV3Error {
     ArchiveV3Error::Invalid(message.into())
 }
 
@@ -226,16 +232,16 @@ pub struct TableCodec {
     pub key: &'static [&'static str],
 }
 
-const fn col(name: &'static str, kind: ColumnKind, nullable: bool) -> ColumnSpec {
+pub(crate) const fn col(name: &'static str, kind: ColumnKind, nullable: bool) -> ColumnSpec {
     ColumnSpec { name, kind, nullable }
 }
-const fn text(name: &'static str) -> ColumnSpec {
+pub(crate) const fn text(name: &'static str) -> ColumnSpec {
     col(name, ColumnKind::Text, false)
 }
-const fn text_n(name: &'static str) -> ColumnSpec {
+pub(crate) const fn text_n(name: &'static str) -> ColumnSpec {
     col(name, ColumnKind::Text, true)
 }
-const fn int(name: &'static str) -> ColumnSpec {
+pub(crate) const fn int(name: &'static str) -> ColumnSpec {
     col(name, ColumnKind::Integer, false)
 }
 const fn int_n(name: &'static str) -> ColumnSpec {
@@ -248,8 +254,8 @@ const fn structured_n(name: &'static str) -> ColumnSpec {
     col(name, ColumnKind::Structured, true)
 }
 
-/// The 29 project-content tables in the contract's fixed inventory order.
-pub const CONTENT_TABLES: [&str; 29] = [
+/// The 28 project-content tables in the contract's fixed inventory order.
+pub const CONTENT_TABLES: [&str; 28] = [
     "translation_memories",
     "translation_units",
     "glossaries",
@@ -262,7 +268,6 @@ pub const CONTENT_TABLES: [&str; 29] = [
     "character_cards",
     "project_character_cards",
     "character_card_revisions",
-    "speaker_card_links",
     "rework_requests",
     "style_references",
     "project_tm_links",
@@ -292,7 +297,7 @@ pub const LOGICAL_TABLES: [&str; 6] = [
 ];
 
 /// Every table member, in the fixed inventory order the manifest uses.
-pub const TABLE_ORDER: [&str; 35] = [
+pub const TABLE_ORDER: [&str; 34] = [
     "translation_memories",
     "translation_units",
     "glossaries",
@@ -305,7 +310,6 @@ pub const TABLE_ORDER: [&str; 35] = [
     "character_cards",
     "project_character_cards",
     "character_card_revisions",
-    "speaker_card_links",
     "rework_requests",
     "style_references",
     "project_tm_links",
@@ -337,7 +341,7 @@ pub const KIT_TABLES: [&str; 4] = ["byron_kits", "byron_segment_chunks", "byron_
 
 /// The inventory of an archive that carries kits: [`TABLE_ORDER`] unchanged,
 /// then [`KIT_TABLES`].
-pub const TABLE_ORDER_KITS: [&str; 39] = [
+pub const TABLE_ORDER_KITS: [&str; 38] = [
     "translation_memories",
     "translation_units",
     "glossaries",
@@ -350,7 +354,6 @@ pub const TABLE_ORDER_KITS: [&str; 39] = [
     "character_cards",
     "project_character_cards",
     "character_card_revisions",
-    "speaker_card_links",
     "rework_requests",
     "style_references",
     "project_tm_links",
@@ -381,7 +384,9 @@ pub const TABLE_ORDER_KITS: [&str; 39] = [
 
 /// The fixed table inventory a manifest with `tables` entries must list, or
 /// `None` when no inventory has that many. The arity stays pinned: exactly
-/// 35 tables, or exactly 39 with the kit tables, in exactly this order.
+/// 34 tables, or exactly 38 with the kit tables, in exactly this order, for
+/// an archive of schema 11; schema 10's inventories are the old-archive
+/// reader's ([`crate::db::legacy_archive::v10_table_inventory`]).
 ///
 /// The kit tables extend the format-3 inventory instead of taking a new
 /// format number because of what the builds that predate them do with each.
@@ -392,7 +397,10 @@ pub const TABLE_ORDER_KITS: [&str; 39] = [
 /// codec has 35") and restores nothing. A project without kit rows is still
 /// written with the 35 tables, exactly as before, so those builds go on
 /// reading it.
-pub fn table_inventory(tables: usize) -> Option<&'static [&'static str]> {
+pub fn table_inventory(schema: i64, tables: usize) -> Option<&'static [&'static str]> {
+    if schema == crate::db::legacy_archive::V10_SOURCE_SCHEMA {
+        return crate::db::legacy_archive::v10_table_inventory(tables);
+    }
     if tables == TABLE_ORDER.len() {
         Some(&TABLE_ORDER)
     } else if tables == TABLE_ORDER_KITS.len() {
@@ -408,7 +416,7 @@ macro_rules! codec {
     };
 }
 
-const CODECS: [TableCodec; 39] = [
+const CODECS: [TableCodec; 38] = [
     codec!("translation_memories", ["id"], [
         text("id"), text("name"), text_n("description"), text("tm_type"), text("source_lang"), text("target_lang"),
         text("created_at"), text("modified_at"), int("entry_count"), text_n("client_id"),
@@ -455,16 +463,13 @@ const CODECS: [TableCodec; 39] = [
     ]),
     codec!("character_cards", ["id"], [
         text("id"), text("project_id"), text("name"), text("data"), text_n("avatar_path"), int("revision"),
-        text("created_at"), text("modified_at"),
+        text("created_at"), text("modified_at"), text_n("character_id"), text_n("phase_id"),
     ]),
     codec!("project_character_cards", ["project_id", "character_card_id"], [
         text("project_id"), text("character_card_id"),
     ]),
     codec!("character_card_revisions", ["card_id", "revision"], [
         text("card_id"), int("revision"), text("data"), text_n("note"), text("created_at"),
-    ]),
-    codec!("speaker_card_links", ["project_id", "speaker"], [
-        text("project_id"), text("speaker"), text("card_id"),
     ]),
     codec!("rework_requests", ["id"], [
         text("id"), text("project_id"), text("segment_id"), text("card_id"), int("card_revision"), text("status"),
@@ -577,8 +582,20 @@ const CODECS: [TableCodec; 39] = [
     ]),
 ];
 
+/// The codec of a table as this build writes it (schema 11).
 pub fn table_codec(name: &str) -> Option<&'static TableCodec> {
     CODECS.iter().find(|codec| codec.name == name)
+}
+
+/// The codec of a table in an archive written from `schema`: schema 10's
+/// differ in the card table and the retired speaker-link table.
+pub fn table_codec_for(schema: i64, name: &str) -> Option<&'static TableCodec> {
+    if schema == crate::db::legacy_archive::V10_SOURCE_SCHEMA {
+        if let Some(codec) = crate::db::legacy_archive::v10_codec(name) {
+            return Some(codec);
+        }
+    }
+    table_codec(name)
 }
 
 pub fn is_logical_table(name: &str) -> bool {
@@ -1064,7 +1081,12 @@ fn value_from_json(column: &ColumnSpec, value: serde_json::Value, table: &str) -
 /// Decode one table member strictly: exact envelope, the named table only,
 /// row limit checked while streaming, every row validated.
 pub fn decode_table_member(table: &str, bytes: &[u8], limits: &ArchiveLimits) -> ArchiveV3Result<Vec<Row>> {
-    let codec = table_codec(table).ok_or_else(|| invalid(format!("unknown archive table {table:?}")))?;
+    decode_table_member_for(CURRENT_SOURCE_SCHEMA, table, bytes, limits)
+}
+
+/// [`decode_table_member`] with the codec of an archive written from `schema`.
+pub fn decode_table_member_for(schema: i64, table: &str, bytes: &[u8], limits: &ArchiveLimits) -> ArchiveV3Result<Vec<Row>> {
+    let codec = table_codec_for(schema, table).ok_or_else(|| invalid(format!("unknown archive table {table:?}")))?;
     if bytes.len() as u64 > limits.max_table_bytes {
         return Err(limit("table bytes", format!("{table} member is {} bytes", bytes.len())));
     }
@@ -1479,14 +1501,17 @@ pub fn validate_manifest(manifest: &Manifest) -> ArchiveV3Result<()> {
             manifest.dispatch_lineage.installed_schema
         )));
     }
-    // Two inventories and no other: the 35 tables, or the 35 followed by
-    // the four kit tables.
-    let Some(order) = table_inventory(manifest.tables.len()) else {
+    // Two inventories per source schema and no other: the base tables, or
+    // the base followed by the four kit tables.
+    let Some(order) = table_inventory(manifest.source_database_schema, manifest.tables.len()) else {
+        let (base, kits) = if manifest.source_database_schema == crate::db::legacy_archive::V10_SOURCE_SCHEMA {
+            (crate::db::legacy_archive::V10_TABLE_ORDER.len(), crate::db::legacy_archive::V10_TABLE_ORDER_KITS.len())
+        } else {
+            (TABLE_ORDER.len(), TABLE_ORDER_KITS.len())
+        };
         return Err(invalid(format!(
-            "manifest lists {} tables, the codec has {} (or {} with the Byron kit tables)",
+            "manifest lists {} tables, the codec has {base} (or {kits} with the Byron kit tables)",
             manifest.tables.len(),
-            TABLE_ORDER.len(),
-            TABLE_ORDER_KITS.len()
         )));
     };
     for (inventory, expected) in manifest.tables.iter().zip(order.iter().copied()) {
@@ -1918,7 +1943,7 @@ pub fn read_archive(path: &Path, limits: &ArchiveLimits) -> ArchiveV3Result<Read
         if digest != inventory.sha256 {
             return Err(invalid(format!("table {} digest {digest} does not match inventory sha256 {}", inventory.name, inventory.sha256)));
         }
-        let rows = decode_table_member(&inventory.name, &bytes, limits)?;
+        let rows = decode_table_member_for(manifest.source_database_schema, &inventory.name, &bytes, limits)?;
         if rows.len() as u64 != inventory.rows {
             return Err(invalid(format!("table {} has {} rows, inventory says {}", inventory.name, rows.len(), inventory.rows)));
         }

@@ -11,6 +11,12 @@ use thiserror::Error;
 
 use super::schema::{declared_schema, DeclaredObject, DeclaredSchema, SCHEMA_VERSION};
 
+#[path = "migration_v11.rs"]
+pub mod v11;
+pub use v11::{
+    pre_v11_path, snapshot_pre_v11, stored_v11_report, v11_report_path, write_v11_report_file, StoredReport, V11Report,
+};
+
 #[derive(Error, Debug)]
 pub enum MigrationError {
     #[error("Database error: {0}")]
@@ -124,6 +130,11 @@ pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> Migra
     if current < SCHEMA_VERSION || (current == SCHEMA_VERSION && requires_compatibility_repair) {
         create_migration_backup(conn, database_path, current)?;
     }
+    // The v11 step is one-way; `<db>.pre-v11` is the way back, taken before
+    // anything changes and never overwritten.
+    if current < v11::V11 && database_path != Path::new(":memory:") {
+        snapshot_pre_v11(conn, database_path)?;
+    }
     migrate_transaction(conn)
 }
 
@@ -134,7 +145,9 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
     let version = get_version(conn)?;
     let requires_dispatch_ledger_repair = match version {
         9 => classify_dispatch_ledger_compatibility(conn)?.requires_mutation(),
-        10 => {
+        // 10 and every later version: the ledger and presence objects must
+        // already be whole; only a missing one is convergence's to add.
+        v if v >= 10 => {
             require_complete_dispatch_ledger(conn)?;
             validate_target_presence_shapes(conn)?;
             false
@@ -151,6 +164,28 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
 
 fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     let current = get_version(conn)?;
+    if current > SCHEMA_VERSION {
+        return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
+    }
+    // The v11 step rebuilds `translation_memories` to widen its CHECK, and
+    // dropping the old table with foreign keys on would cascade into every
+    // translation unit. Foreign keys can only be switched outside a
+    // transaction, so they are off for the whole open transaction and on
+    // again afterwards, whatever happened; the step counts violations before
+    // and after and refuses to commit any it caused.
+    let foreign_keys_off = current < v11::V11 && v11::tm_type_check_needs_widening(conn)?;
+    if !foreign_keys_off {
+        return migrate_transaction_inner(conn, current, false);
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let result = migrate_transaction_inner(conn, current, true);
+    let restored = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    result?;
+    restored?;
+    Ok(())
+}
+
+fn migrate_transaction_inner(conn: &mut Connection, current: i32, foreign_keys_off: bool) -> MigrationResult<()> {
 
     // Diagnostics go to stderr, never stdout: the headless binary prints JSON
     // on stdout and speaks JSON-RPC there, so a stray line is a protocol error.
@@ -167,7 +202,7 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     // convergence's job; only a wrong-shaped one is refused here.
     let dispatch_ledger_plan = match current {
         9 => Some(classify_dispatch_ledger_compatibility(conn)?),
-        10 => {
+        v if v >= 10 => {
             require_complete_dispatch_ledger(conn)?;
             validate_target_presence_shapes(conn)?;
             None
@@ -180,6 +215,7 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     // prevents operation writes from racing migration 9's legacy snapshot and
     // installation/version publication.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let violations_before = if foreign_keys_off { Some(v11::fk_violations(&tx)?) } else { None };
     // SCHEMA_SQL's tables, then every declared column a live table lacks,
     // then indexes and triggers. This runs on every open, whatever the
     // recorded version says: a version stamp is not proof of shape.
@@ -215,9 +251,13 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         // found missing; the data must still agree with the ledger.
         validate_dispatch_ledger_data(&tx, true, true)?;
     }
-    if current == SCHEMA_VERSION {
+    if current >= 10 {
+        // Migration 10 has run; its objects must be whole whatever later
+        // step is pending (convergence has put back any that were missing).
         require_complete_dispatch_ledger(&tx)?;
         validate_target_presence_objects(&tx)?;
+    }
+    if current == SCHEMA_VERSION {
         tx.commit()?;
         eprintln!("Database is up to date, no migrations needed");
         return Ok(());
@@ -228,9 +268,18 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         SCHEMA_VERSION
     );
     for version in (current + 1)..=SCHEMA_VERSION {
-        run_migration_step(&tx, version, &converged)?;
+        run_migration_step(&tx, version, &converged, current)?;
         if version >= 9 {
             require_complete_dispatch_ledger(&tx)?;
+        }
+    }
+    if let Some(before) = violations_before {
+        let after = v11::fk_violations(&tx)?;
+        if after > before {
+            return Err(MigrationError::MigrationFailed(
+                v11::V11,
+                format!("the upgrade would leave {} foreign-key violations it did not find", after - before),
+            ));
         }
     }
     tx.commit()?;
@@ -828,12 +877,10 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     )?;
     // The current card tables, straight from SCHEMA_SQL. The relation table is
     // created below once the cards it references exist.
-    for table in [
-        "character_cards",
-        "character_card_revisions",
-        "speaker_card_links",
-        "rework_requests",
-    ] {
+    // Schema 11's card table references the narrative characters and their
+    // phases; with foreign keys on, SQLite refuses a write to a child table
+    // whose parent table is missing, so those come first.
+    for table in ["characters", "character_phases", "character_cards", "character_card_revisions", "rework_requests"] {
         tx.execute_batch(declared_sql("table", table)?)?;
     }
     for index in ["idx_cards_project", "idx_rework_project", "idx_rework_open"] {
@@ -1591,7 +1638,7 @@ fn install_target_presence(conn: &Connection, converged: &ConvergenceReport) -> 
 /// open path goes through `run_migration_step` with the convergence report.
 #[cfg(test)]
 fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
-    run_migration_step(conn, version, &ConvergenceReport::default())
+    run_migration_step(conn, version, &ConvergenceReport::default(), version - 1)
 }
 
 /// Run one ordered data step. Every rung's DDL now lives in `SCHEMA_SQL` and
@@ -1602,6 +1649,7 @@ fn run_migration_step(
     conn: &Connection,
     version: i32,
     converged: &ConvergenceReport,
+    from_version: i32,
 ) -> MigrationResult<()> {
     match version {
         // Version 1: the initial schema. Version 2: segments.staged. Version
@@ -1631,6 +1679,13 @@ fn run_migration_step(
         // Version 10: exact target-presence state for current rows, revision
         // history and durable drafts. Operation JSON remains version-owned.
         10 => install_target_presence(conn, converged)?,
+
+        // Version 11: a card is the sheet of a narrative character's phase,
+        // speaker links become aliases (and their table goes), and a memory
+        // may be a client TM. One-way; `<db>.pre-v11` is the way back.
+        11 => {
+            v11::install_v11(conn, from_version)?;
+        }
 
         _ => {
             return Err(MigrationError::MigrationFailed(
@@ -3199,7 +3254,7 @@ mod tests {
         .unwrap();
         let error = migrate(&mut conn).unwrap_err();
         assert!(error.to_string().contains("missing or has an incompatible"));
-        assert_eq!(get_version(&conn).unwrap(), 10);
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
     }
 
     #[test]
@@ -3320,7 +3375,7 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let mut conn = db.get().unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(get_version(&conn).unwrap(), 10);
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
 
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let operation_id = "77777777-7777-4777-8777-777777777777";
@@ -3357,7 +3412,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("terminal operation"), "{error}");
-        assert_eq!(get_version(&conn).unwrap(), 10);
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
     }
 
     #[test]
@@ -4085,7 +4140,6 @@ mod tests {
         let mut conn = db.get().unwrap();
         conn.execute_batch(
             "DROP TABLE rework_requests;
-             DROP TABLE speaker_card_links;
              DROP TABLE character_card_revisions;
              DROP TABLE character_cards;
              ALTER TABLE segments DROP COLUMN staged;
@@ -4115,7 +4169,6 @@ mod tests {
         let mut conn = db.get().unwrap();
         conn.execute_batch(
             "DROP TABLE rework_requests;
-             DROP TABLE speaker_card_links;
              DROP TABLE character_card_revisions;
              DROP TABLE character_cards;
              DELETE FROM schema_version WHERE version >= 3;",
@@ -4127,7 +4180,6 @@ mod tests {
 
         assert!(table_exists(&conn, "character_cards").unwrap());
         assert!(table_exists(&conn, "character_card_revisions").unwrap());
-        assert!(table_exists(&conn, "speaker_card_links").unwrap());
         assert!(table_exists(&conn, "rework_requests").unwrap());
     }
 

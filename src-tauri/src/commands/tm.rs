@@ -88,6 +88,12 @@ pub async fn create_tm(
             tm.tm_type = TmType::Project;
             tm
         }
+        "client" => {
+            // Quarantined: never confirmed into, merged or exported with the master.
+            let mut tm = TranslationMemory::new_master(name, source, target);
+            tm.tm_type = TmType::Client;
+            tm
+        }
         _ => TranslationMemory::new_master(name, source, target),
     };
     

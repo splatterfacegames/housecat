@@ -72,6 +72,13 @@ impl Database {
                         } else {
                             false
                         };
+                    // Schema 11 is one-way: before anything changes, the
+                    // database is copied to `<db>.pre-v11` (the first copy is
+                    // kept, never overwritten). That copy is the way back.
+                    if version < super::migrations::v11::V11 {
+                        super::migrations::snapshot_pre_v11(&conn, &path)
+                            .map_err(|e| DbError::Migration(e.to_string()))?;
+                    }
                     // Preserve snapshots for every historical v1/v2/v4/v5
                     // lineage; the shape predicate additionally catches a
                     // legacy repair whose database records the current v3.
@@ -110,6 +117,13 @@ impl Database {
         let db = Self { pool, path };
         db.initialize()?;
         if db.path.as_os_str() != ":memory:" {
+            // The v11 report, readable beside the database as text. Written
+            // once: a later open finds the file and leaves it alone.
+            if let Ok(conn) = db.get() {
+                if let Err(error) = super::migrations::write_v11_report_file(&conn, &db.path) {
+                    eprintln!("Schema 11: the migration report could not be written beside the database: {error}");
+                }
+            }
             super::project_backup::recover_pending_restores(&db)
                 .map_err(|e| DbError::Migration(e.to_string()))?;
         }

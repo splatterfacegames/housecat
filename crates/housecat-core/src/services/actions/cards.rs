@@ -2,9 +2,16 @@
 //! save, and an export other card tools read back.
 //!
 //! These sit on the SillyTavern card model in the database
-//! (`services::cards`), the cards of the Characters view. They are not the
-//! narrative characters with voice phases (`voice_*`, `services::character`),
-//! which are a separate store and are not merged with these.
+//! (`services::cards`), the cards of the Characters view. Since schema 11 a
+//! card is the editable sheet of a narrative character's phase (`voice_*`,
+//! `services::character`): every card carries `character_id` and
+//! `phase_id`, and a new card gets a character of its own, keyed from its id.
+//!
+//! Speaker mapping (journey H-20): `speaker_list`, `speaker_map` and
+//! `speaker_unmap`. A tag reaches a card only through the voice model
+//! (tag -> alias -> character -> phase -> that phase's card,
+//! `db::card_sheet::card_for_speaker_on`); mapping a tag writes a project
+//! alias of the card's character, and nothing edits a line.
 //!
 //! `character_list` and `character_get` are older names for `card_list` and
 //! `card_get`. They used to read card files kept in the project folder, a
@@ -201,6 +208,55 @@ pub(super) const ACTIONS: &[Action] = &[
     },
     Action {
         spec: read(
+            "speaker_list",
+            "List speakers and their cards",
+            "List the speaker tags found in a project's lines, most lines first. Each has \
+             `speaker`, `segment_count`, `character_id` (the narrative character the tag \
+             resolves to through an alias, or null) and `card_id` (that character's card for \
+             the phase the project reads it in, or null). Returns `count` and `speakers`.",
+            "H-20",
+            &[from_context("project_id", Context::Project, PROJECT)],
+        ),
+        run: speaker_list,
+    },
+    Action {
+        spec: write(
+            "speaker_map",
+            "Map a speaker to a card",
+            "Map a speaker tag to a character card in a project: the tag becomes a project \
+             alias of the card's narrative character, so its lines resolve to that \
+             character's phase card. The mapping persists; no line or translation is edited. \
+             A tag already mapped to the card's character reports `changed: false`; one \
+             mapped to another character in this project is re-pointed. Returns `speaker`, \
+             `card_id`, `character_id`, `resolved_card_id` (what the tag now resolves to) \
+             and `changed`.",
+            "H-20",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                required("speaker", ParamKind::Text, "The speaker tag, as speaker_list shows it"),
+                required("card_id", ParamKind::Uuid, CARD),
+            ],
+        ),
+        run: speaker_map,
+    },
+    Action {
+        spec: write(
+            "speaker_unmap",
+            "Unmap a speaker",
+            "Remove a speaker tag's mapping in a project (its project alias). A global alias of \
+             the tag, which applies in every project, is not removed; \
+             `still_resolves_to_character_id` says so. Returns `speaker`, `changed` (false when \
+             the tag had no project mapping) and `still_resolves_to_character_id`.",
+            "H-20",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                required("speaker", ParamKind::Text, "The speaker tag, as speaker_list shows it"),
+            ],
+        ),
+        run: speaker_unmap,
+    },
+    Action {
+        spec: read(
             "character_list",
             "List character cards (older name)",
             "The older name for card_list: list the character cards of a project, the same \
@@ -284,6 +340,8 @@ fn summary(card: &CharacterCard) -> Map<String, Value> {
     out.insert("id".into(), json!(card.id));
     out.insert("card_id".into(), json!(card.id));
     out.insert("project_id".into(), json!(card.project_id));
+    out.insert("character_id".into(), json!(card.character_id));
+    out.insert("phase_id".into(), json!(card.phase_id));
     out.insert("name".into(), json!(card.data.name));
     out.insert("revision".into(), json!(card.revision));
     out.insert("created_at".into(), json!(card.created_at));
@@ -503,4 +561,94 @@ fn card_migrate_files(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     }
     value.insert("changed".into(), json!(changed));
     Ok(Value::Object(value))
+}
+
+fn speaker_failure(error: crate::db::DbError) -> Failure {
+    match error {
+        crate::db::DbError::Validation(message) if message.contains("not available") => Failure::new(
+            format!("{message}."),
+            "List the project's cards with card_list and pass one of those ids as `card_id`.",
+        ),
+        crate::db::DbError::Validation(message) => {
+            Failure::new(format!("{message}."), "Pass `speaker` as a tag speaker_list shows.")
+        }
+        other => Failure::new(format!("The database refused the request: {other}."), NEXT_RETRY),
+    }
+}
+
+fn speaker_list(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    super::require_project(db, project_id)?;
+    let speakers = crate::db::CharacterCardRepository::new(db).list_speakers(&project_id).map_err(speaker_failure)?;
+    Ok(json!({ "project_id": project_id, "count": speakers.len(), "speakers": to_value(&speakers)? }))
+}
+
+/// Run `work` on one IMMEDIATE transaction, kept or rolled back as the dry
+/// run says.
+fn on_transaction<T>(
+    db: &Db,
+    dry_run: bool,
+    work: impl FnOnce(&rusqlite::Connection) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let mut conn = db.get().map_err(super::storage_failure)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(super::storage_failure)?;
+    let out = work(&tx)?;
+    crate::db::Commit::for_dry_run(dry_run).finish(tx).map_err(super::storage_failure)?;
+    Ok(out)
+}
+
+fn speaker_map(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    super::require_project(db, project_id)?;
+    let speaker = args.text("speaker").unwrap_or_default().to_string();
+    let card_id = args.uuid("card_id");
+    on_transaction(db, args.dry_run, |tx| {
+        let changed = crate::db::CharacterCardRepository::set_speaker_link_on(tx, &project_id, &speaker, Some(&card_id))
+            .map_err(speaker_failure)?;
+        let character: Option<String> = tx
+            .query_row("SELECT character_id FROM character_cards WHERE id = ?1", [card_id.to_string()], |r| r.get(0))
+            .map_err(super::storage_failure)?;
+        let resolved = crate::db::card_sheet::card_for_speaker_on(tx, &project_id.to_string(), &speaker, None)
+            .map_err(super::storage_failure)?;
+        let mut out = json!({
+            "project_id": project_id,
+            "speaker": speaker,
+            "card_id": card_id,
+            "character_id": character,
+            "resolved_card_id": resolved,
+            "changed": changed,
+        });
+        if args.dry_run {
+            out["would_change"] = json!(changed);
+        }
+        Ok(out)
+    })
+}
+
+fn speaker_unmap(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    super::require_project(db, project_id)?;
+    let speaker = args.text("speaker").unwrap_or_default().to_string();
+    on_transaction(db, args.dry_run, |tx| {
+        let changed = crate::db::CharacterCardRepository::set_speaker_link_on(tx, &project_id, &speaker, None)
+            .map_err(speaker_failure)?;
+        let still = crate::db::card_sheet::alias_character_on(
+            tx,
+            &project_id.to_string(),
+            &crate::models::normalize_alias(&speaker),
+        )
+        .map_err(super::storage_failure)?;
+        let mut out = json!({
+            "project_id": project_id,
+            "speaker": speaker,
+            "still_resolves_to_character_id": still,
+            "changed": changed,
+        });
+        if args.dry_run {
+            out["would_change"] = json!(changed);
+        }
+        Ok(out)
+    })
 }

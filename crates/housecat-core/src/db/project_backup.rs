@@ -95,7 +95,10 @@ const TABLES: &[(&str, &str)] = &[
         "character_card_revisions",
         "card_id IN (SELECT id FROM character_cards WHERE project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1))",
     ),
-    ("speaker_card_links", "project_id = ?1"),
+    // Retired at schema 11 (speaker tags resolve through character aliases).
+    // Format 2's member set is fixed, so the member is still written, empty,
+    // and an old archive's rows are converted by the old-archive reader.
+    crate::db::legacy_archive::FORMAT2_RETIRED_TABLE,
     ("rework_requests", "project_id = ?1"),
 ];
 
@@ -382,7 +385,11 @@ pub fn backup_project(
     let mut tables = Vec::new();
     let mut total_rows = 0usize;
     for (name, predicate) in TABLES {
-        let rows = dump_rows(&read_tx, name, predicate, &id)?;
+        let rows = if crate::db::legacy_archive::is_format2_retired_table(name) {
+            Vec::new()
+        } else {
+            dump_rows(&read_tx, name, predicate, &id)?
+        };
         total_rows = total_rows
             .checked_add(rows.len())
             .ok_or_else(|| ProjectBackupError::Invalid("archive row count overflow".into()))?;
@@ -1100,6 +1107,36 @@ pub fn restore_project_to(
             lift_format2_segment_presence(&mut table.rows)?;
         }
     }
+    // Schema 11: every card gains its character columns and the retired
+    // speaker-link member becomes project aliases, with the v11 migration's
+    // own conversion (`legacy_archive::upgrade_format2`). The rows it makes
+    // are inserted and journaled like every archived row.
+    {
+        let retired = decoded
+            .iter()
+            .position(|(name, _)| crate::db::legacy_archive::is_format2_retired_table(name));
+        let links = retired.map(|index| decoded.remove(index).1.rows).unwrap_or_default();
+        let cards_at = decoded
+            .iter()
+            .position(|(name, _)| name == "character_cards")
+            .ok_or_else(|| ProjectBackupError::Invalid("missing table character_cards".into()))?;
+        let additions = crate::db::legacy_archive::upgrade_format2(
+            &project_id.to_string(),
+            &mut decoded[cards_at].1.rows,
+            &links,
+            &Format2Live(&conn),
+        )
+        .map_err(ProjectBackupError::Invalid)?;
+        let [characters, phases] = crate::db::legacy_archive::FORMAT2_SHEET_TABLES;
+        decoded.insert(cards_at, (phases.into(), ArchiveTable { name: phases.into(), rows: additions.phases }));
+        decoded.insert(cards_at, (characters.into(), ArchiveTable { name: characters.into(), rows: additions.characters }));
+        let [project_characters, aliases] = crate::db::legacy_archive::FORMAT2_ALIAS_TABLES;
+        decoded.push((
+            project_characters.into(),
+            ArchiveTable { name: project_characters.into(), rows: additions.project_characters },
+        ));
+        decoded.push((aliases.into(), ArchiveTable { name: aliases.into(), rows: additions.aliases }));
+    }
     let read_conn = &conn;
     let mut reconciled = HashSet::<(String, String)>::new();
     for (name, table) in &decoded {
@@ -1165,7 +1202,11 @@ pub fn restore_project_to(
     }
     // Parents first, then children; foreign keys remain enabled throughout.
     for (name, mut table) in decoded {
-        if table.name != name || !TABLES.iter().any(|(allowed, _)| *allowed == name) {
+        let converted = crate::db::legacy_archive::FORMAT2_SHEET_TABLES
+            .iter()
+            .chain(&crate::db::legacy_archive::FORMAT2_ALIAS_TABLES)
+            .any(|allowed| *allowed == name);
+        if table.name != name || !(converted || TABLES.iter().any(|(allowed, _)| *allowed == name)) {
             return Err(ProjectBackupError::Invalid(format!(
                 "unsupported archive table: {}",
                 table.name
@@ -1256,7 +1297,10 @@ pub fn restore_project_to(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             tx.execute(&sql, params_from_iter(values))?;
-            if let Some(key) = key {
+            // Sheet characters and phases made by the old-archive conversion
+            // are not journaled (see `legacy_archive::Format2Additions`).
+            let unjournaled = crate::db::legacy_archive::FORMAT2_SHEET_TABLES.contains(&name.as_str());
+            if let Some(key) = key.filter(|_| !unjournaled) {
                 row_ids.push(JournalRow {
                     table: name.clone(),
                     key,
@@ -3108,7 +3152,6 @@ fn validate_archive_ownership(
         "project_tm_links",
         "project_glossary_links",
         "project_character_cards",
-        "speaker_card_links",
         "rework_requests",
     ] {
         for row in table(name)? {
@@ -3224,13 +3267,8 @@ fn validate_archive_ownership(
             ));
         }
     }
-    for row in table("speaker_card_links")? {
-        if !card_ids.contains(row.get("card_id").and_then(|v| v.as_str()).unwrap_or("")) {
-            return Err(ProjectBackupError::Invalid(
-                "speaker link references foreign card".into(),
-            ));
-        }
-    }
+    // The retired speaker-link member is checked by the old-archive reader
+    // when it converts it (`legacy_archive::upgrade_format2`).
     let segment_ids = owned_ids("segments", "id")?;
     for row in table("rework_requests")? {
         if !segment_ids.contains(row.get("segment_id").and_then(|v| v.as_str()).unwrap_or(""))
@@ -3382,6 +3420,39 @@ fn owned_ids_from_rows(rows: &[BTreeMap<String, serde_json::Value>]) -> HashSet<
                 .map(str::to_owned)
         })
         .collect()
+}
+
+/// The destination as the old-archive reader's format-2 conversion asks it.
+struct Format2Live<'c>(&'c Connection);
+
+impl crate::db::legacy_archive::Format2Destination for Format2Live<'_> {
+    fn live_card(&self, card_id: &str) -> rusqlite::Result<Option<(Option<String>, Option<String>)>> {
+        self.0
+            .query_row(
+                "SELECT character_id, phase_id FROM character_cards WHERE id = ?1",
+                [card_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    fn character_exists(&self, character_id: &str) -> rusqlite::Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM characters WHERE id = ?1)", [character_id], |r| r.get(0))
+    }
+
+    fn phase_exists(&self, phase_id: &str) -> rusqlite::Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM character_phases WHERE id = ?1)", [phase_id], |r| r.get(0))
+    }
+
+    fn global_alias(&self, alias_normalized: &str) -> rusqlite::Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT character_id FROM character_aliases WHERE alias_normalized = ?1 AND project_id IS NULL",
+                [alias_normalized],
+                |r| r.get(0),
+            )
+            .optional()
+    }
 }
 
 fn is_reconcilable_table(table: &str) -> bool {
@@ -3760,7 +3831,7 @@ fn row_has_external_reference(
             "SELECT EXISTS(SELECT 1 FROM project_files WHERE project_id=?1)
              OR EXISTS(SELECT 1 FROM segments WHERE project_id=?1)
              OR EXISTS(SELECT 1 FROM character_cards WHERE project_id=?1)
-             OR EXISTS(SELECT 1 FROM speaker_card_links WHERE project_id=?1)
+             OR EXISTS(SELECT 1 FROM character_aliases WHERE project_id=?1)
              OR EXISTS(SELECT 1 FROM rework_requests WHERE project_id=?1)",
             [project_id],
             |r| r.get(0),
@@ -4873,7 +4944,6 @@ mod tests {
         conn.execute("INSERT INTO project_character_cards VALUES (?1,?2)", params![project.to_string(), card.to_string()]).unwrap();
         conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'b.txt','txt','b.txt')", params![file.to_string(), project.to_string()]).unwrap();
         conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present) VALUES (?1,?2,?3,0,'S','T',1)", params![segment.to_string(), file.to_string(), project.to_string()]).unwrap();
-        conn.execute("INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)", params![project.to_string(), card.to_string()]).unwrap();
         conn.execute("INSERT INTO rework_requests (id,project_id,segment_id,card_id,card_revision) VALUES (?1,?2,?3,?4,1)", params![request.to_string(), project.to_string(), segment.to_string(), card.to_string()]).unwrap();
         drop(conn);
         let archive = dir.path().join("shared.housecat");
@@ -4899,7 +4969,10 @@ mod tests {
         let check = restored.get().unwrap();
         assert_eq!(check.query_row("SELECT project_id FROM character_cards WHERE id=?1", [card.to_string()], |r| r.get::<_, String>(0)).unwrap(), project.to_string());
         assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards WHERE project_id=?1 AND character_card_id=?2", params![project.to_string(), card.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
-        assert_eq!(check.query_row("SELECT COUNT(*) FROM speaker_card_links WHERE project_id=?1 AND card_id=?2", params![project.to_string(), card.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        // Schema 11: the restored card is the sheet of a narrative character.
+        let sheet = crate::db::card_sheet::sheet_character_id(&card.to_string()).to_string();
+        assert_eq!(check.query_row("SELECT character_id FROM character_cards WHERE id=?1", [card.to_string()], |r| r.get::<_, String>(0)).unwrap(), sheet);
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM characters WHERE id=?1", [&sheet], |r| r.get::<_, i32>(0)).unwrap(), 1);
         assert_eq!(check.query_row("SELECT COUNT(*) FROM rework_requests WHERE id=?1", [request.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
         assert_eq!(source.get().unwrap().query_row("SELECT project_id FROM character_cards WHERE id=?1", [card.to_string()], |r| r.get::<_, String>(0)).unwrap(), owner.to_string());
     }
@@ -6255,7 +6328,7 @@ mod tests {
         "project_tm_links",
         "character_cards",
         "character_card_revisions",
-        "speaker_card_links",
+        "character_aliases",
     ];
 
     type RowDump = BTreeMap<String, Vec<String>>;
@@ -6425,11 +6498,6 @@ mod tests {
                 [&card_id],
             )
             .unwrap();
-            conn.execute(
-                "INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)",
-                params![project_id, card_id],
-            )
-            .unwrap();
         }
         let archive = dir.join("cascade.housecat");
         backup_project(&source, Uuid::parse_str(&project_id).unwrap(), &archive).unwrap();
@@ -6517,7 +6585,7 @@ mod tests {
             "project_tm_links",
             "character_cards",
             "character_card_revisions",
-            "speaker_card_links",
+            "character_aliases",
         ] {
             assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
         }
@@ -6679,7 +6747,7 @@ mod tests {
             "project_tm_links",
             "character_cards",
             "character_card_revisions",
-            "speaker_card_links",
+            "character_aliases",
         ] {
             assert_eq!(rows_of(&after, table), Vec::<String>::new(), "{table}");
         }
@@ -6715,8 +6783,8 @@ mod tests {
         );
         assert_eq!(rows_of(&after, "character_cards"), rows_of(&before, "character_cards"));
         assert_eq!(rows_of(&after, "projects").len(), 1);
-        // The speaker link references the surviving card and project.
-        assert_eq!(rows_of(&after, "speaker_card_links"), rows_of(&before, "speaker_card_links"));
+        // The speaker aliases of the surviving project are untouched.
+        assert_eq!(rows_of(&after, "character_aliases"), rows_of(&before, "character_aliases"));
         for table in [
             "project_files",
             "segments",

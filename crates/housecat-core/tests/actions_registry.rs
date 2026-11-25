@@ -340,7 +340,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
         [
             "project_list", "tm_list", "glossary_list", "qa_check", "prompt_list",
             "voice_list_characters", "voice_import_card", "voice_list_boundaries",
-            "voice_unattributed_speakers",
+            "voice_unattributed_speakers", "schema_report",
         ]
     );
 
@@ -354,7 +354,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "project_tm_links", "project_glossary_links", "qa_check", "prompt_list",
             "voice_list_characters", "voice_import_card",
             "voice_list_boundaries", "voice_unattributed_speakers", "voice_few_shot",
-            "card_migrate_files",
+            "schema_report", "card_migrate_files", "speaker_list",
         ]
     );
 
@@ -370,7 +370,8 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "segment_list", "tm_list", "pretranslate", "glossary_list", "project_tm_links",
             "project_glossary_links", "qa_check", "prompt_list",
             "voice_list_characters", "voice_import_card", "voice_list_boundaries",
-            "voice_unattributed_speakers", "voice_few_shot", "card_migrate_files",
+            "voice_unattributed_speakers", "voice_few_shot", "schema_report",
+            "card_migrate_files", "speaker_list",
         ]
     );
     // An edit that carries an operation id and an expected revision is a
@@ -431,7 +432,12 @@ fn tm_and_glossary_create_have_dry_runs_and_are_safe_to_repeat() {
         json!({ "name": "t", "source_lang": "ja", "target_lang": "en", "tm_type": "reference" }),
     )
     .unwrap_err();
-    assert!(refused.next.contains("`project` or `master`"), "{refused}");
+    assert!(refused.next.contains("`project`, `master` or `client`"), "{refused}");
+    // A client TM: quarantined, but a memory this action makes.
+    let client = run(&w, "tm_create", json!({ "name": "c", "source_lang": "ja", "target_lang": "en", "tm_type": "client" })).unwrap();
+    assert_eq!(client["tm"]["tm_type"], "client", "{client}");
+    let again = run(&w, "tm_create", json!({ "name": "c", "source_lang": "ja", "target_lang": "en", "tm_type": "client" })).unwrap();
+    assert_eq!(again["changed"], false);
 }
 
 /// The kit's segments and records, so a note can be aimed without the CLI.

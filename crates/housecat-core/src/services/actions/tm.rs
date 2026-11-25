@@ -18,6 +18,10 @@ use crate::services::tmx_io::{self, TmxImportOptions, TmxIoError};
 
 const TM: &str = "Translation memory UUID (from tm_list or tm_create)";
 
+fn tm_type_schema() -> Value {
+    json!({ "type": "string", "enum": ["project", "master", "client"] })
+}
+
 pub(super) const ACTIONS: &[Action] = &[
     Action {
         spec: Spec {
@@ -25,8 +29,11 @@ pub(super) const ACTIONS: &[Action] = &[
             title: "Create a translation memory",
             about: "Create a translation memory and return it with its `id`. `tm_type` is \
                     `project` (the default: a working memory a project can confirm into, once \
-                    linked with project_tm_link) or `master` (the translator's own corpus, never \
-                    exported). A memory with the same name, languages and type already there is \
+                    linked with project_tm_link), `master` (the translator's own corpus, never \
+                    exported) or `client` (a memory the client supplied, filled with \
+                    tm_import_tmx: quarantined, so a confirm never writes to it, it is never \
+                    merged into or exported with the master, and its matches carry \
+                    `tm_source: client`). A memory with the same name, languages and type already there is \
                     returned with `changed: false` instead of creating a second one.",
             journey: Some("H-12"),
             writes: true,
@@ -35,7 +42,7 @@ pub(super) const ACTIONS: &[Action] = &[
                 required("name", ParamKind::Text, "The memory's name"),
                 required("source_lang", ParamKind::Text, "Source language code, for example `ja`"),
                 required("target_lang", ParamKind::Text, "Target language code, for example `en`"),
-                optional("tm_type", ParamKind::Text, "`project` (default) or `master`"),
+                optional("tm_type", ParamKind::Text, "`project` (default), `master` or `client`").schema(tm_type_schema),
             ],
         },
         run: tm_create,
@@ -178,10 +185,11 @@ fn tm_create(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let tm_type = match args.text("tm_type").unwrap_or("project") {
         "project" => TmType::Project,
         "master" => TmType::Master,
+        "client" => TmType::Client,
         other => {
             return Err(Failure::new(
                 format!("`{other}` is not a kind of translation memory this action creates."),
-                "Pass `tm_type` as `project` or `master`, or leave it out for `project`.",
+                "Pass `tm_type` as `project`, `master` or `client`, or leave it out for `project`.",
             ))
         }
     };

@@ -30,7 +30,7 @@ fn manifest_for(project_id: Uuid, tables: &[(&str, &[u8])], assets: &[AssetInven
         project_id,
         snapshot_id: uuid(0x99),
         created_at: "2026-09-09T00:00:00.000Z".into(),
-        source_database_schema: 10,
+        source_database_schema: 11,
         dispatch_lineage: DispatchLineage { installed_schema: 9 },
         tables: tables
             .iter()
@@ -235,15 +235,15 @@ fn the_registered_column_sets_are_exactly_the_declared_schema_columns() {
             assert_eq!(!column.nullable, not_null, "{name}.{}: nullability", column.name);
         }
     }
-    assert_eq!(CONTENT_TABLES.len(), 29);
-    assert_eq!(TABLE_ORDER.len(), 35);
+    assert_eq!(CONTENT_TABLES.len(), 28);
+    assert_eq!(TABLE_ORDER.len(), 34);
     for name in LOGICAL_TABLES {
         assert!(table_codec(name).is_some(), "{name} has no codec");
     }
 }
 
 /// The kit tables are held to `SCHEMA_SQL` the same way, and they only ever
-/// follow the 35 tables: the inventory without kits is unchanged.
+/// follow the 34 tables: the inventory without kits is unchanged.
 #[test]
 fn the_kit_tables_are_registered_against_the_schema_and_only_extend_the_inventory() {
     let schema = declared_schema().unwrap();
@@ -266,21 +266,29 @@ fn the_kit_tables_are_registered_against_the_schema_and_only_extend_the_inventor
             assert_eq!(!column.nullable, not_null, "{name}.{}: nullability", column.name);
             assert_eq!(column.kind, ColumnKind::Text, "{name}.{}", column.name);
         }
-        assert!(!CONTENT_TABLES.contains(&name) && !TABLE_ORDER.contains(&name), "{name} is not one of the 35");
+        assert!(!CONTENT_TABLES.contains(&name) && !TABLE_ORDER.contains(&name), "{name} is not one of the 34");
     }
-    assert_eq!(table_inventory(35), Some(&TABLE_ORDER[..]));
-    assert_eq!(table_inventory(39), Some(&TABLE_ORDER_KITS[..]));
-    assert_eq!(TABLE_ORDER_KITS[..35], TABLE_ORDER);
-    assert_eq!(TABLE_ORDER_KITS[35..], KIT_TABLES);
-    for tables in [0, 34, 36, 37, 38, 40] {
-        assert_eq!(table_inventory(tables), None, "{tables} tables");
+    assert_eq!(table_inventory(11, 34), Some(&TABLE_ORDER[..]));
+    assert_eq!(table_inventory(11, 38), Some(&TABLE_ORDER_KITS[..]));
+    assert_eq!(TABLE_ORDER_KITS[..34], TABLE_ORDER);
+    assert_eq!(TABLE_ORDER_KITS[34..], KIT_TABLES);
+    for tables in [0, 33, 35, 36, 37, 39] {
+        assert_eq!(table_inventory(11, tables), None, "{tables} tables");
     }
+    // Schema 10's inventories are the old-archive reader's: 35 and 39.
+    use crate::db::legacy_archive::{V10_TABLE_ORDER, V10_TABLE_ORDER_KITS};
+    assert_eq!(table_inventory(10, 35), Some(&V10_TABLE_ORDER[..]));
+    assert_eq!(table_inventory(10, 39), Some(&V10_TABLE_ORDER_KITS[..]));
+    assert_eq!(table_inventory(10, 34), None);
+    assert_eq!(V10_TABLE_ORDER_KITS[35..], KIT_TABLES);
+    let current: Vec<&str> = V10_TABLE_ORDER.iter().copied().filter(|t| table_codec(t).is_some()).collect();
+    assert_eq!(current, TABLE_ORDER, "schema 10's inventory is schema 11's plus the retired table");
 }
 
 /// Exactly two inventories read. Anything between or beyond is refused, and
 /// a format this build has no reader for is refused by its number.
 #[test]
-fn the_table_count_is_35_or_39_and_an_unknown_format_is_named() {
+fn the_table_count_is_34_or_38_and_an_unknown_format_is_named() {
     let dir = tempdir().unwrap();
     let (valid, _) = valid_archive(dir.path());
     fn extend(members: &mut Vec<(String, Vec<u8>)>, tables: &[&str], format: u32) {
@@ -297,13 +305,13 @@ fn the_table_count_is_35_or_39_and_an_unknown_format_is_named() {
         set_member(members, MANIFEST_MEMBER, serde_json::to_vec(&manifest).unwrap());
     }
 
-    // 35 tables: no kit table is read. 39: all four are, here empty.
+    // 34 tables: no kit table is read. 38: all four are, here empty.
     let plain = read_archive(&valid, &ARCHIVE_LIMITS).unwrap();
     assert!(KIT_TABLES.iter().all(|table| !plain.tables.contains_key(*table)));
     let with_kits = dir.path().join("kits.housecat");
     tamper(&valid, &with_kits, false, |members| extend(members, &KIT_TABLES, 3));
     let read = read_archive(&with_kits, &ARCHIVE_LIMITS).unwrap();
-    assert_eq!((read.manifest.format, read.manifest.tables.len()), (3, 39));
+    assert_eq!((read.manifest.format, read.manifest.tables.len()), (3, 38));
     for table in KIT_TABLES {
         assert!(read.tables[table].is_empty());
     }
@@ -313,7 +321,7 @@ fn the_table_count_is_35_or_39_and_an_unknown_format_is_named() {
     tamper(&valid, &partial, false, |members| extend(members, &KIT_TABLES[..2], 3));
     assert_eq!(
         read_error(&partial),
-        "invalid format-3 archive: manifest lists 37 tables, the codec has 35 (or 39 with the Byron kit tables)"
+        "invalid format-3 archive: manifest lists 36 tables, the codec has 34 (or 38 with the Byron kit tables)"
     );
     let reordered = dir.path().join("reordered.housecat");
     tamper(&valid, &reordered, false, |members| {
@@ -543,7 +551,7 @@ fn manifest_envelope_is_strict() {
         ("created_at with offset", Box::new(|m| m["created_at"] = serde_json::json!("2026-09-09T00:00:00+09:00"))),
         ("schema zero", Box::new(|m| m["source_database_schema"] = serde_json::json!(0))),
         ("schema float", Box::new(|m| m["source_database_schema"] = serde_json::json!(10.0))),
-        ("unsupported source schema", Box::new(|m| m["source_database_schema"] = serde_json::json!(11))),
+        ("unsupported source schema", Box::new(|m| m["source_database_schema"] = serde_json::json!(12))),
         ("lineage", Box::new(|m| m["dispatch_lineage"]["installed_schema"] = serde_json::json!(10))),
         ("lineage extra", Box::new(|m| m["dispatch_lineage"]["x"] = serde_json::json!(1))),
         ("unknown field", Box::new(|m| m["unknown"] = serde_json::json!(1))),
