@@ -24,6 +24,12 @@ export interface AppSettings {
   go_to_next_untranslated_after_confirm: boolean;
   insert_source_on_empty: boolean;
   allow_translation_equal_source: boolean;
+
+  // Machine translation endpoints (keys are never settings: they live in the
+  // OS credential store)
+  ollama_endpoint: string;
+  openai_compatible_endpoint: string;
+  openai_compatible_model: string;
 }
 
 export type Theme = 'dark' | 'light' | 'system';
