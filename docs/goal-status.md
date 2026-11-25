@@ -1609,9 +1609,24 @@ checked it and uninstalled it. The installed app was only ever started with
 | headless on the scratch database | pass |
 | uninstall: binaries, folder, shortcut and registration gone; data and backups kept | pass |
 
+| upgrade (0.1.0, then 0.1.1 with no folder given, then 0.1.2 with `INSTALLFOLDER`) | stays in the remembered folder, then moves to the given one; registered once |
+
 The first run found two bugs, both fixed: uninstall did not find a custom
 install folder (it is remembered in HKCU now), and an empty `HOUSECAT_DB` was
-taken as a database path.
+taken as a database path. The PR review found five more, all fixed and
+rechecked:
+- a self-test given `HOUSECAT_DATA_DIR` could rotate out a real backup (a
+  self-test now keeps its backups in its own folder);
+- the CLI ignored `HOUSECAT_DATA_DIR` (it resolves data as the desktop app
+  does now);
+- a test credential service differing from the real one only in case was
+  accepted (Credential Manager ignores case);
+- a remembered install folder overrode an explicit `INSTALLFOLDER` on upgrade;
+- the proxy answered any local process (it needs a per-run token now).
+
+The MSI is published for stable tags only, since a prerelease and its release
+would share a Windows Installer version, and its checksum line names the
+file alone.
 
 **#8 (real-world files through the real app).** `checks/format-corpus/` holds
 15 public files, one per format, pinned by commit and SHA-256. With

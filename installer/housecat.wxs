@@ -32,7 +32,11 @@
     <Property Id="REMEMBEREDFOLDER">
       <RegistrySearch Id="RememberedFolder" Root="HKCU" Key="Software\Splatterface Games\HouseCat" Name="InstallFolder" Type="raw" />
     </Property>
-    <SetDirectory Id="INSTALLFOLDER" Value="[REMEMBEREDFOLDER]" Condition="REMEMBEREDFOLDER" Sequence="both" />
+    <!-- Before AppSearch, INSTALLFOLDER is set only when it was given on the
+         command line; GIVENFOLDER records that, so a folder given there wins
+         over the remembered one (the directory is resolved by then). -->
+    <SetProperty Id="GIVENFOLDER" Value="[INSTALLFOLDER]" Before="AppSearch" Sequence="both" Condition="INSTALLFOLDER" />
+    <SetDirectory Id="INSTALLFOLDER" Value="[REMEMBEREDFOLDER]" Condition="REMEMBEREDFOLDER AND NOT GIVENFOLDER" Sequence="both" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">

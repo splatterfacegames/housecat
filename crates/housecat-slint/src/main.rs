@@ -1364,12 +1364,22 @@ fn write_snapshot(window: &AppWindow, path: &std::path::Path) -> Result<(), Box<
 fn data_location(options: &Options) -> Result<housecat_core::init::DataLocation, String> {
     use housecat_core::init;
     if let Some(service) = std::env::var("HOUSECAT_CREDENTIAL_SERVICE").ok().filter(|name| !name.trim().is_empty()) {
-        if service.trim() == housecat_core::secrets::SERVICE {
+        // Credential Manager compares names without case.
+        if service.trim().eq_ignore_ascii_case(housecat_core::secrets::SERVICE) {
             return Err(format!("HOUSECAT_CREDENTIAL_SERVICE must not be the real service name {}", housecat_core::secrets::SERVICE));
         }
         housecat_core::secrets::use_isolated_service(service.trim());
     }
-    let location = init::resolve_data_location(options.db.clone()).map_err(|error| error.to_string())?;
+    let location = match (&options.selftest, &options.db) {
+        // A self-test keeps everything in its own folder: its backups must
+        // never land in (and rotate out) a folder HOUSECAT_DATA_DIR names.
+        (Some(_), Some(db)) => init::DataLocation {
+            data_dir: db.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")),
+            db_path: db.clone(),
+            isolated: true,
+        },
+        _ => init::resolve_data_location(options.db.clone()).map_err(|error| error.to_string())?,
+    };
     let isolated_run = options.selftest.is_some() || std::env::var_os(init::SELFTEST_ENV).is_some();
     if isolated_run {
         init::ensure_selftest_is_isolated(&location, &init::real_data_roots())

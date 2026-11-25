@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install-check.sh <HouseCat.msi> <work dir>
+# install-check.sh <HouseCat.msi> <work dir> [<newer.msi> <newest.msi>]
 #
 # Installs HouseCat's MSI into a scratch folder, checks the installed app,
 # and uninstalls it. Windows only (msiexec, cmdkey, reg).
@@ -21,11 +21,16 @@
 #   backups    a second start backs the database up into <data>/backups
 #   selftest   every journey on the installed binary
 #   headless   the installed command line opens the scratch database
+#   upgrade    (with two newer MSIs) one with no folder given stays in the
+#              remembered folder; one given INSTALLFOLDER moves there and
+#              the old folder goes
 #   uninstall  the files, shortcut and entry are gone; the data is not
 set -u
 export MSYS_NO_PATHCONV=1
 msi=$(cygpath -w "$1")
 work=$2
+newer=${3:+$(cygpath -w "$3")}
+newest=${4:+$(cygpath -w "$4")}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 prefix="$work/prefix"
@@ -117,12 +122,26 @@ listed=$("${scratch_env[@]}" "$cli" --db "$(cygpath -w "$data/housecat.db")" pro
 echo "$listed" | python -c "import json,sys; json.load(sys.stdin)" 2>/dev/null \
   && ok "headless: project list on the scratch database" || bad "headless: $listed"
 
+# upgrade
+if [ -n "$newer" ] && [ -n "$newest" ]; then
+  msiexec /i "$newer" /qn /l*v "$(cygpath -w "$work/upgrade1.msi.log")"
+  rc=$?
+  [ $rc -eq 0 ] && [ -f "$app" ] && [ "$(registered)" = "1" ]     && ok "upgrade: with no folder given it stays in $prefix/HouseCat, registered once" || bad "upgrade: exit $rc, app there: $([ -f "$app" ] && echo yes || echo no), registered $(registered)"
+  moved="$prefix/moved/HouseCat"
+  msiexec /i "$newest" "INSTALLFOLDER=$(cygpath -w "$moved")\\" /qn /l*v "$(cygpath -w "$work/upgrade2.msi.log")"
+  rc=$?
+  [ $rc -eq 0 ] && [ -f "$moved/housecat-slint.exe" ] && [ ! -e "$app" ] && [ "$(registered)" = "1" ]     && ok "upgrade: given INSTALLFOLDER it moves there and the old folder's files go" || bad "upgrade: exit $rc, new there: $([ -f "$moved/housecat-slint.exe" ] && echo yes || echo no), old there: $([ -e "$app" ] && echo yes || echo no)"
+  app="$moved/housecat-slint.exe"; cli="$moved/housecat-headless.exe"; installed="$moved"; msi="$newest"
+else
+  installed="$prefix/HouseCat"
+fi
+
 # uninstall
 msiexec /x "$msi" /qn /l*v "$(cygpath -w "$work/uninstall.msi.log")"
 rc=$?
 [ $rc -eq 0 ] && ok "uninstall: msiexec exit 0" || bad "uninstall: msiexec exit $rc"
 [ ! -e "$app" ] && [ ! -e "$cli" ] && ok "uninstall: the binaries are gone" || bad "uninstall: binaries remain"
-[ ! -e "$prefix/HouseCat" ] && ok "uninstall: the install folder is gone" || bad "uninstall: $prefix/HouseCat remains"
+[ ! -e "$installed" ] && ok "uninstall: the install folder is gone" || bad "uninstall: $installed remains"
 [ ! -e "$shortcut" ] && ok "uninstall: the shortcut is gone" || bad "uninstall: the shortcut remains"
 [ "$(registered)" = "0" ] && ok "uninstall: HouseCat is no longer registered" || bad "uninstall: HouseCat is still registered"
 [ -f "$data/housecat.db" ] && [ "$(ls "$data/backups" | wc -l)" -ge 1 ] \

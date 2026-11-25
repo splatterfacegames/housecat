@@ -15,12 +15,13 @@ export PYTHONIOENCODING=utf-8
 log="$(dirname "$dir")/$(basename "$dir")-proxy.jsonl"
 rm -f "$log"
 port=$((20000 + RANDOM % 20000))
+token=$(python -c "import secrets; print(secrets.token_hex(16))")
 OPENROUTER_API_KEY=$(bws secret list | python -c "import json,sys; print(next(s['value'] for s in json.load(sys.stdin) if s['key']=='OPENROUTER_API_KEY'))") \
-  python "$here/proxy.py" "$port" "$log" "$model" &
+  python "$here/proxy.py" "$port" "$log" "$model" "$token" &
 proxy=$!
 trap 'kill $proxy 2>/dev/null' EXIT
 for _ in $(seq 50); do (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null && break; sleep 0.1; done
-env HOUSECAT_LIVE_MT_ENDPOINT="http://127.0.0.1:$port" HOUSECAT_MT_MODEL="$model" \
+env HOUSECAT_LIVE_MT_ENDPOINT="http://127.0.0.1:$port/$token" HOUSECAT_MT_MODEL="$model" \
   ${corpus:+HOUSECAT_FORMAT_CORPUS="$(cygpath -w "$corpus" 2>/dev/null || echo "$corpus")"} \
   "$app" --selftest "$dir" > "$dir.out" 2>&1
 status=$?

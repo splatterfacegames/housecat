@@ -4,7 +4,7 @@ A tagged release builds `housecat-slint` (the desktop app) and
 `housecat-headless` (the CLI and MCP server) on Linux, Windows and macOS. It
 attaches them as archives with SHA-256 checksums to a draft release
 (`.github/workflows/release.yml`). The Windows leg also attaches a per-user
-installer, `housecat-<tag>-Windows-x64.msi`. The React + Tauri app and its
+installer, `housecat-<tag>-Windows-x64.msi`, for stable tags (Windows Installer versions are numbers only, so a prerelease and its release would share one). The React + Tauri app and its
 bundler were removed on 2026-11-25.
 
 ## Tagged release

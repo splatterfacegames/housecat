@@ -1,6 +1,10 @@
 """A logging proxy between the desktop app and a live model (issues #10, #12).
 
-    OPENROUTER_API_KEY=... python proxy.py <port> <log.jsonl> <model>
+    OPENROUTER_API_KEY=... python proxy.py <port> <log.jsonl> <model> <token>
+
+It listens on 127.0.0.1 only, and answers only paths under /<token>, a
+random value the run passes to the app in its endpoint, so another local
+process cannot spend the key.
 
 - POST /chat/completions (the OpenAI-compatible provider) is forwarded to
   OpenRouter as it is, with the model set to <model> when the app sent the
@@ -20,7 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = "https://openrouter.ai/api/v1/chat/completions"
-PORT, LOG, MODEL = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+PORT, LOG, MODEL, TOKEN = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 KEY = os.environ["OPENROUTER_API_KEY"]
 
 
@@ -39,6 +43,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if not self.path.startswith(f"/{TOKEN}/"):
+            self.send_error(403)
+            return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8"))
         entry = {"path": self.path, "sent": body}
         try:
