@@ -129,6 +129,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "project_start",
     "segment_search",
     "segment_resume_v2",
+    "card_migrate_files",
 ];
 
 /// One untranslated unit, so the V2 edit below starts from an absent target.

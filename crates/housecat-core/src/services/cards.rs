@@ -180,9 +180,303 @@ fn require_project(db: &Database, project_id: &Uuid) -> Result<()> {
 }
 
 /// The cards a project owns or was given, by name.
+///
+/// The first time a project's cards are read, card files left in its folder
+/// by older builds are brought into the database ([`migrate_file_cards`]), so
+/// that every front end shows the same characters.
 pub fn list_cards(db: &Database, project_id: &Uuid) -> Result<Vec<CharacterCard>> {
     require_project(db, project_id)?;
+    ensure_file_cards_migrated(db, project_id)?;
     Ok(CharacterCardRepository::new(db).list_cards(project_id)?)
+}
+
+// ============================================================
+// Cards that were files
+// ============================================================
+//
+// Older builds kept character cards as JSON files under the project folder
+// (`.housecat/characters/{group}/{name}-{shortid}.json`); the headless
+// `character` subcommands and the `character_list` / `character_get` tools
+// read and wrote those files while the app used the database, so an agent and
+// the translator saw different characters. The database is the one store
+// now. These functions bring the files in, once, and never touch them.
+
+/// Where on a card HouseCat records the file it was migrated from.
+const LEGACY_FILE_KEY: &str = "legacy_file";
+
+/// `app_settings` key prefix of a project's migration record.
+const FILE_MIGRATION_RECORD: &str = "card_file_migration";
+
+/// One file card and what the migration did, or would do, with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct MigratedFileCard {
+    /// The file, as an absolute path.
+    pub file: PathBuf,
+    /// The card's short id in the file store.
+    pub legacy_id: String,
+    pub name: String,
+    /// The database card: the one created for it, or the one it matched.
+    pub card_id: Option<Uuid>,
+    /// A card of this project that already had this name when the file was
+    /// brought in. A name alone does not say they are the same character, so
+    /// the file still becomes its own card; this is here so a person can
+    /// compare the two and delete one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_name_as: Option<Uuid>,
+}
+
+/// What a migration of a project's card files did, or with a preview would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct FileCardMigration {
+    /// The folder that was read: `<project>/.housecat/characters`.
+    pub folder: PathBuf,
+    /// Card files found.
+    pub found: usize,
+    /// Files that became a new database card.
+    pub imported: Vec<MigratedFileCard>,
+    /// Files whose card the database already holds: one that records this
+    /// file's short id (it was migrated before). A card with the same name
+    /// does not count: see [`MigratedFileCard::same_name_as`].
+    pub already_present: Vec<MigratedFileCard>,
+    /// Files that could not be read, with the reason. They are reported, not
+    /// fatal, and are tried again by the next explicit migration.
+    pub unreadable: Vec<(PathBuf, String)>,
+}
+
+/// The short id of the file a card was migrated from, if it was.
+pub fn legacy_file_id(data: &CharacterCardData) -> Option<&str> {
+    data.extensions.get(HOUSECAT_EXTENSION)?.get(LEGACY_FILE_KEY)?.get("id")?.as_str()
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// The file store's voice profile as the two card fields that hold it:
+/// `personality` (formality, speech patterns, pronouns, sentence endings, one
+/// labelled line each) and `creator_notes` (the notes, then the vocabulary
+/// notes). Used by the migration and by `character create-card`, so a card
+/// made either way reads the same.
+pub fn voice_profile_fields(
+    formality: &str,
+    speech_patterns: &str,
+    pronouns: &str,
+    sentence_endings: &str,
+    notes: &str,
+    vocabulary_notes: &str,
+) -> (String, String) {
+    let mut voice = Vec::new();
+    for (label, value) in [
+        ("Formality", formality),
+        ("Speech patterns", speech_patterns),
+        ("Pronouns", pronouns),
+        ("Sentence endings", sentence_endings),
+    ] {
+        // "default" is the file store's word for "not set".
+        if !value.trim().is_empty() && !(label == "Formality" && value.trim() == "default") {
+            voice.push(format!("{label}: {}", value.trim()));
+        }
+    }
+    let mut kept = Vec::new();
+    if !notes.trim().is_empty() {
+        kept.push(notes.trim().to_string());
+    }
+    if !vocabulary_notes.trim().is_empty() {
+        kept.push(format!("Vocabulary: {}", vocabulary_notes.trim()));
+    }
+    (voice.join("\n"), kept.join("\n\n"))
+}
+
+/// Delete a card this project owns, with its revisions and links.
+pub fn delete_card(db: &Database, project_id: &Uuid, card_id: &Uuid) -> Result<()> {
+    Ok(CharacterCardRepository::new(db).delete_card_globally(project_id, card_id)?)
+}
+
+/// Copy a card into `project_id` as a new card of that project, optionally
+/// filed under `group` (its first tag). The source card is not changed.
+pub fn copy_card(db: &Database, project_id: &Uuid, source: &CharacterCard, group: Option<&str>) -> Result<CharacterCard> {
+    require_project(db, project_id)?;
+    let mut card = CharacterCard::new(*project_id, source.data.name.clone());
+    card.data = source.data.clone();
+    // A copy is not the card that was migrated from a file.
+    if let Some(Value::Object(own)) = card.data.extensions.get_mut(HOUSECAT_EXTENSION) {
+        own.remove(LEGACY_FILE_KEY);
+    }
+    if let Some(group) = group.map(str::trim).filter(|group| !group.is_empty()) {
+        card.data.tags.retain(|tag| tag != group);
+        card.data.tags.insert(0, group.to_string());
+    }
+    card.avatar_path.clone_from(&source.avatar_path);
+    CharacterCardRepository::new(db).create_card(&card)?;
+    Ok(card)
+}
+
+/// A file card as a database card. Every value of the file is kept verbatim
+/// under `extensions.housecat.legacy_file` (which no export writes); the
+/// fields a person reads are filled from it so the card is useful as it is.
+fn card_data_from_file(card: &crate::services::character::LegacyFileCard) -> CharacterCardData {
+    let (personality, creator_notes) = voice_profile_fields(
+        &card.formality,
+        &card.speech_patterns,
+        &card.pronouns,
+        &card.sentence_endings,
+        &card.notes,
+        &card.vocabulary_notes,
+    );
+    let mut data = CharacterCardData {
+        name: card.name.clone(),
+        personality,
+        creator_notes,
+        tags: card.group.iter().cloned().collect(),
+        ..CharacterCardData::default()
+    };
+    data.extensions.insert(
+        HOUSECAT_EXTENSION.into(),
+        json!({ LEGACY_FILE_KEY: {
+            "id": card.id,
+            "group": card.group,
+            "voice_profile": {
+                "formality": card.formality,
+                "speech_patterns": card.speech_patterns,
+                "pronouns": card.pronouns,
+                "sentence_endings": card.sentence_endings,
+                "notes": card.notes,
+            },
+            "vocabulary_notes": card.vocabulary_notes,
+            "example_segment_ids": card.example_segment_ids,
+        }}),
+    );
+    data
+}
+
+fn migration_record_key(project_id: &Uuid) -> String {
+    format!("{FILE_MIGRATION_RECORD}:{project_id}")
+}
+
+/// What the last migration of this project's card files recorded, if one has
+/// run.
+pub fn file_card_migration_record(db: &Database, project_id: &Uuid) -> Result<Option<FileCardMigration>> {
+    use rusqlite::OptionalExtension;
+    let conn = db.get()?;
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM app_settings WHERE key = ?", [migration_record_key(project_id)], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(crate::db::DbError::from)?;
+    Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+}
+
+/// Bring the card files in a project's folder into the database.
+///
+/// * **Nothing on disk is deleted or changed.** The files are read.
+/// * **Safe to repeat.** A file is already in the database when a card of
+///   this project records the file's short id (it was migrated before); such
+///   a file is listed under `already_present` and nothing is written for it.
+///   A card that merely has the same name (compared without case or
+///   surrounding space) is not taken to be the same character: the file still
+///   becomes a card, and the entry names the other one in `same_name_as`.
+/// * **What it did is recorded** under `card_file_migration:<project id>` in
+///   `app_settings`: every file, and the card it became or matched.
+///
+/// With [`Store::Preview`] the files are read and matched and nothing is
+/// written, not even the record.
+pub fn migrate_file_cards(db: &Database, project_id: &Uuid, store: Store) -> Result<FileCardMigration> {
+    let project = ProjectRepository::new(db)
+        .get_project(project_id)?
+        .ok_or(CardServiceError::ProjectNotFound(*project_id))?;
+    let folder = project.path.join(".housecat").join("characters");
+    let (files, unreadable) = crate::services::character::read_legacy_file_cards(&project.path)
+        .map_err(|error| CardServiceError::Read {
+            path: folder.clone(),
+            source: std::io::Error::other(error.to_string()),
+        })?;
+    let repo = CharacterCardRepository::new(db);
+    let mut existing: Vec<CharacterCard> =
+        repo.list_cards(project_id)?.into_iter().filter(|card| card.project_id == *project_id).collect();
+
+    let mut report = FileCardMigration { folder, found: files.len() + unreadable.len(), unreadable, ..Default::default() };
+    for file in files {
+        // Only the file's own id identifies its card; a name never does.
+        let matched = existing.iter().find(|card| legacy_file_id(&card.data) == Some(file.id.as_str()));
+        let mut entry = MigratedFileCard {
+            file: file.path.clone(),
+            legacy_id: file.id.clone(),
+            name: file.name.clone(),
+            card_id: matched.map(|card| card.id),
+            same_name_as: None,
+        };
+        if matched.is_some() {
+            report.already_present.push(entry);
+            continue;
+        }
+        entry.same_name_as =
+            existing.iter().find(|card| same_name(&card.data.name, &file.name)).map(|card| card.id);
+        let mut card = CharacterCard::new(*project_id, file.name.clone());
+        card.data = card_data_from_file(&file);
+        if store == Store::Write {
+            repo.create_card(&card)?;
+            entry.card_id = Some(card.id);
+        }
+        // A second file with the same short id in this run is the same card.
+        existing.push(card);
+        report.imported.push(entry);
+    }
+
+    if store == Store::Write {
+        let conn = db.get()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![
+                migration_record_key(project_id),
+                serde_json::to_string(&report).unwrap_or_default()
+            ],
+        )
+        .map_err(crate::db::DbError::from)?;
+    }
+    Ok(report)
+}
+
+/// Run [`migrate_file_cards`] the first time a project's cards are read. A
+/// project with no card files in its folder is left entirely alone (nothing
+/// is written, so a read stays a read); one that has been migrated is not
+/// read again.
+fn ensure_file_cards_migrated(db: &Database, project_id: &Uuid) -> Result<()> {
+    let Some(project) = ProjectRepository::new(db).get_project(project_id)? else {
+        return Ok(());
+    };
+    if !project.path.join(".housecat").join("characters").is_dir() {
+        return Ok(());
+    }
+    if file_card_migration_record(db, project_id)?.is_some() {
+        return Ok(());
+    }
+    migrate_file_cards(db, project_id, Store::Write)?;
+    Ok(())
+}
+
+/// The card a caller of the old tools means by `id`: a card's UUID, the short
+/// id of the file it was migrated from, or the first eight characters of its
+/// UUID (what the file store called a card's id). `None` when nothing, or
+/// more than one card, answers to it.
+pub fn find_card(db: &Database, project_id: &Uuid, id: &str) -> Result<Option<CharacterCard>> {
+    let id = id.trim();
+    let cards = list_cards(db, project_id)?;
+    if let Ok(uuid) = Uuid::parse_str(id) {
+        return Ok(cards.into_iter().find(|card| card.id == uuid));
+    }
+    if let Some(index) = cards.iter().position(|card| legacy_file_id(&card.data) == Some(id)) {
+        return Ok(cards.into_iter().nth(index));
+    }
+    let lowered = id.to_lowercase();
+    let mut by_prefix = cards.into_iter().filter(|card| {
+        lowered.len() >= 8 && card.id.to_string().starts_with(&lowered)
+    });
+    match (by_prefix.next(), by_prefix.next()) {
+        (Some(card), None) => Ok(Some(card)),
+        _ => Ok(None),
+    }
 }
 
 pub fn get_card(db: &Database, card_id: &Uuid) -> Result<CharacterCard> {

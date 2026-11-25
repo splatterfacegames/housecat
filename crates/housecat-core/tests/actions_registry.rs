@@ -337,7 +337,11 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
     let nothing: Vec<&str> = actions::palette(&[]).iter().map(|spec| spec.id).collect();
     assert_eq!(
         nothing,
-        ["project_list", "tm_list", "glossary_list", "qa_check", "prompt_list", "character_list"]
+        [
+            "project_list", "tm_list", "glossary_list", "qa_check", "prompt_list",
+            "voice_list_characters", "voice_import_card", "voice_list_boundaries",
+            "voice_unattributed_speakers",
+        ]
     );
 
     let with_project: Vec<&str> =
@@ -348,7 +352,9 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "segment_list", "tm_list", "pretranslate", "glossary_list",
             "project_tm_links", "project_glossary_links", "qa_check", "prompt_list",
-            "character_list",
+            "voice_list_characters", "voice_import_card",
+            "voice_list_boundaries", "voice_unattributed_speakers", "voice_few_shot",
+            "card_migrate_files",
         ]
     );
 
@@ -362,7 +368,9 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "file_reimport", "file_set_aside", "file_restore_removed",
             "segment_list", "tm_list", "pretranslate", "glossary_list", "project_tm_links",
-            "project_glossary_links", "qa_check", "prompt_list", "character_list",
+            "project_glossary_links", "qa_check", "prompt_list",
+            "voice_list_characters", "voice_import_card", "voice_list_boundaries",
+            "voice_unattributed_speakers", "voice_few_shot", "card_migrate_files",
         ]
     );
     // An edit that carries an operation id and an expected revision is a
@@ -623,6 +631,19 @@ const MOVED: &[(&str, bool)] = &[
     ("workspace_snapshot", true),
     ("workspace_restore", true),
     ("git_checkpoint_create", true),
+    // The third move.
+    ("voice_list_characters", false),
+    ("voice_create_character", true),
+    ("voice_list_phases", false),
+    ("voice_import_card", true),
+    ("voice_mark_phase_boundary", true),
+    ("voice_list_boundaries", false),
+    ("voice_clear_phase_boundary", true),
+    ("voice_unattributed_speakers", false),
+    ("voice_set_speaker", true),
+    ("voice_add_alias", true),
+    ("voice_few_shot", false),
+    ("mt_translate", true),
 ];
 
 /// The calls only a program makes: an operation id, an expected revision, a
@@ -630,6 +651,7 @@ const MOVED: &[(&str, bool)] = &[
 const FOR_PROGRAMS: &[&str] = &[
     "segment_update", "segment_edit_v2", "segment_confirm", "segment_variant_edit",
     "segment_batch_v2", "segment_grid_v2", "segment_undo_v2", "segment_resume_v2",
+    "mt_translate", "character_list", "character_get",
 ];
 
 /// A project with `scene.xlf` imported: its three segment ids, in order.
@@ -1925,7 +1947,7 @@ fn prompts_cards_and_segmentation_read_and_refuse_usefully() {
         json!({ "path": folder }),
     ] {
         let cards = run(&w, "character_list", arguments.clone()).unwrap();
-        assert!(cards.as_array().unwrap().is_empty(), "{arguments}: {cards}");
+        assert_eq!(cards["count"], 0, "{arguments}: {cards}");
     }
     let nowhere = run(&w, "character_list", json!({})).unwrap_err();
     assert!(nowhere.next.contains("`project_path`"), "{nowhere}");
@@ -2027,4 +2049,556 @@ fn a_workspace_snapshot_and_its_restore_have_dry_runs() {
     .unwrap_err();
     assert!(not_a_snapshot.next.contains("workspace_snapshot"), "{not_a_snapshot}");
     assert!(!w.dir.path().join("other").exists());
+}
+
+// ============================================================
+// The third move: the voice model and machine translation
+// ============================================================
+
+const VTT: &str = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.000\n<v Miyako>おはよう。\n\n2\n00:00:03.500 --> 00:00:05.000\nThe wind picked up.\n\n3\n00:00:05.500 --> 00:00:07.000\n<v Miyako>またね。\n";
+
+const CARD: &str = r#"{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"Miyako","description":"Quiet, exact.","personality":"reserved","first_mes":"...","mes_example":"","scenario":"","creator_notes":"","system_prompt":"","post_history_instructions":"","alternate_greetings":[],"tags":[],"creator":"","character_version":"act 1","extensions":{}}}"#;
+
+/// The tables the voice actions write, beside the ones `dump` already reads.
+fn voice_dump(db: &Database) -> Vec<String> {
+    let conn = db.get().unwrap();
+    let mut out = dump(db);
+    for table in [
+        "characters",
+        "character_phases",
+        "character_aliases",
+        "project_characters",
+        "character_phase_boundaries",
+    ] {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1")).unwrap();
+        let columns = stmt.column_count();
+        let rows = stmt
+            .query_map([], |row| {
+                let mut cells = Vec::new();
+                for index in 0..columns {
+                    cells.push(format!("{:?}", row.get::<_, rusqlite::types::Value>(index)?));
+                }
+                Ok(format!("{table}: {}", cells.join("|")))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        out.extend(rows);
+    }
+    out
+}
+
+/// Run a voice write as a dry run, then for real, then again: the dry run
+/// writes nothing and says what the real run then does; the repeat changes
+/// nothing. Returns the real run's result.
+fn dry_real_repeat(w: &World, tool: &str, request: Value) -> Value {
+    let before = voice_dump(&w.db);
+    let mut dry = request.clone();
+    dry["dry_run"] = json!(true);
+    let preview = run(w, tool, dry).unwrap_or_else(|failure| panic!("{tool} dry run: {failure}"));
+    assert_eq!(preview["dry_run"], true, "{tool}");
+    assert_eq!(preview["changed"], false, "{tool}: {preview}");
+    assert_eq!(voice_dump(&w.db), before, "{tool}: a dry run wrote something");
+    let real = run(w, tool, request.clone()).unwrap_or_else(|failure| panic!("{tool}: {failure}"));
+    assert_eq!(real["changed"], true, "{tool}: {real}");
+    let after = voice_dump(&w.db);
+    assert_ne!(after, before, "{tool}: the real run wrote nothing");
+    let again = run(w, tool, request).unwrap_or_else(|failure| panic!("{tool} repeat: {failure}"));
+    assert_eq!(again["changed"], false, "{tool}: a repeat changed something: {again}");
+    assert_eq!(voice_dump(&w.db), after, "{tool}: a repeat wrote something");
+    real
+}
+
+#[test]
+fn the_voice_model_has_dry_runs_and_is_safe_to_repeat() {
+    let w = world();
+    let (file_id, segments) = imported(&w, "scene.vtt", VTT);
+    let project = json!(w.project_id);
+    assert_eq!(segments.len(), 3);
+
+    // The work queue: one tag, two lines, nobody resolves it yet.
+    let queue = run(&w, "voice_unattributed_speakers", json!({ "project_id": project })).unwrap();
+    assert_eq!((queue["total_tags"].clone(), queue["total_segments"].clone()), (json!(1), json!(2)), "{queue}");
+    assert_eq!(run(&w, "voice_unattributed_speakers", json!({ "file_id": file_id })).unwrap()["total_tags"], 1);
+    assert!(run(&w, "voice_list_characters", json!({ "project_id": project })).unwrap().as_array().unwrap().is_empty());
+
+    // A character, linked to the project.
+    let created = dry_real_repeat(
+        &w,
+        "voice_create_character",
+        json!({ "project_id": project, "key": "tokimeki/miyako", "name": "Miyako", "series": "Tokimeki" }),
+    );
+    let character_id = created["character"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["character"]["series"], "Tokimeki");
+    assert_eq!(created["linked_to_project"], project);
+    let listed = run(&w, "voice_list_characters", json!({ "project_id": project })).unwrap();
+    assert_eq!(listed[0]["id"], character_id.as_str());
+    assert_eq!(run(&w, "voice_list_characters", json!({ "all": true })).unwrap().as_array().unwrap().len(), 1);
+    let taken = run(&w, "voice_create_character", json!({ "key": "tokimeki/miyako", "name": "Someone else" })).unwrap_err();
+    assert!(taken.next.contains("another `key`"), "{taken}");
+    assert_eq!(taken.detail["character_id"], character_id.as_str());
+
+    // Two cards, two phases. The same card again is the phase it made.
+    let phase_of = |name: &str, card: &str| {
+        dry_real_repeat(
+            &w,
+            "voice_import_card",
+            json!({ "character_id": character_id, "json": card, "phase_key": name, "phase_name": name }),
+        )["phase"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let act1 = phase_of("act-1", CARD);
+    let act3 = phase_of("act-3", &CARD.replace("act 1", "act 3"));
+    assert_ne!(act1, act3);
+    let phases = run(&w, "voice_list_phases", json!({ "character_id": character_id })).unwrap();
+    assert_eq!(phases.as_array().unwrap().len(), 2, "{phases}");
+    // The card may also arrive as the object itself, or as a file.
+    let as_object: Value = serde_json::from_str(CARD).unwrap();
+    let from_object = run(
+        &w,
+        "voice_import_card",
+        json!({ "character_key": "other/one", "character_name": "Other", "json": as_object, "dry_run": true }),
+    )
+    .unwrap();
+    assert_eq!(from_object["created_character"], true, "{from_object}");
+    let card_file = w.dir.path().join("miyako.json");
+    std::fs::write(&card_file, CARD).unwrap();
+    let from_file = run(&w, "voice_import_card", json!({ "character_id": character_id, "path": card_file })).unwrap();
+    assert_eq!(from_file["changed"], false, "the same card text, from a file: {from_file}");
+    assert_eq!(from_file["phase"]["id"], act1.as_str());
+
+    // With neither id nor key, the card's name makes a new character; a
+    // second, different card of that name is refused rather than attached to
+    // her on the strength of the name, and an identical one is a repeat.
+    let by_name = run(&w, "voice_import_card", json!({ "json": CARD })).unwrap();
+    assert_eq!(by_name["created_character"], true, "{by_name}");
+    let named_id = by_name["character"]["id"].clone();
+    let repeat = run(&w, "voice_import_card", json!({ "json": CARD })).unwrap();
+    assert_eq!(repeat["changed"], false, "{repeat}");
+    let guessed = run(&w, "voice_import_card", json!({ "json": CARD.replace("act 1", "act 2") })).unwrap_err();
+    assert!(guessed.next.contains("character_id"), "{guessed}");
+    assert_eq!(guessed.detail["character_id"], named_id);
+    let explicit =
+        run(&w, "voice_import_card", json!({ "character_id": named_id, "json": CARD.replace("act 1", "act 2") })).unwrap();
+    assert_eq!(explicit["changed"], true, "{explicit}");
+
+    // The tag resolves to her: both lines are attributed.
+    let alias = dry_real_repeat(
+        &w,
+        "voice_add_alias",
+        json!({ "project_id": project, "character_id": character_id, "alias": "Miyako" }),
+    );
+    assert_eq!(alias["scope"], "project");
+    assert_eq!(alias["resolved"]["segments_resolved"], 2, "{alias}");
+    assert_eq!(run(&w, "voice_unattributed_speakers", json!({ "project_id": project })).unwrap()["total_tags"], 0);
+
+    // The narrator's line is hers too, says a person; then it is not.
+    let narrator = &segments[1];
+    let set = dry_real_repeat(&w, "voice_set_speaker", json!({ "segment_id": narrator, "character_id": character_id }));
+    assert_eq!(set["speaker_source"], "manual");
+    assert_eq!(set["cleared"], false);
+    let cleared = dry_real_repeat(&w, "voice_set_speaker", json!({ "segment_id": narrator }));
+    assert_eq!(cleared["cleared"], true);
+
+    // From the third line on she is in act 3. Marked by an agent: said so.
+    let boundary_request = json!({
+        "project_id": project, "character_id": character_id, "phase_id": act3,
+        "file_id": file_id, "from_segment_id": segments[2], "note": "the farewell is act 3",
+    });
+    let marked = dry_real_repeat(&w, "voice_mark_phase_boundary", boundary_request.clone());
+    assert_eq!(marked["decided_by"], "agent");
+    assert_eq!(marked["segments_restamped"], 1, "{marked}");
+    assert_eq!(marked["reverse_with"]["tool"], "voice_clear_phase_boundary");
+    let boundary_id = marked["boundary_id"].as_str().unwrap().to_string();
+    let boundaries = run(&w, "voice_list_boundaries", json!({ "file_id": file_id })).unwrap();
+    assert_eq!(boundaries.as_array().unwrap().len(), 1, "{boundaries}");
+    assert_eq!(run(&w, "voice_list_boundaries", json!({ "project_id": project })).unwrap().as_array().unwrap().len(), 1);
+    // The same call from the desktop window is a person's decision. No
+    // argument can say so: only the front end can.
+    let by_hand = actions::run(&w.db, "voice_mark_phase_boundary", &args(boundary_request.clone()), "desktop:local").unwrap();
+    assert_eq!(by_hand["decided_by"], "human");
+    let mut forged = boundary_request.clone();
+    forged["decided_by"] = json!("human");
+    assert!(run(&w, "voice_mark_phase_boundary", forged).unwrap_err().error.contains("`decided_by`"));
+
+    // Examples in her voice: none are stored, and none is the right answer.
+    let examples = run(&w, "voice_few_shot", json!({ "project_id": project, "segment_id": segments[0] })).unwrap();
+    assert_eq!(examples["count"], 0, "{examples}");
+    assert_eq!(examples["scope"]["character_key"], "tokimeki/miyako");
+    let by_key = run(
+        &w,
+        "voice_few_shot",
+        json!({ "project_id": project, "character_key": "tokimeki/miyako", "phase_key": "act-3", "text": "またね" }),
+    )
+    .unwrap();
+    assert_eq!(by_key["scope"]["phase_key"], "act-3");
+
+    // The boundary is removed; removing it again changes nothing.
+    let before = voice_dump(&w.db);
+    let preview = run(&w, "voice_clear_phase_boundary", json!({ "boundary_id": boundary_id, "dry_run": true })).unwrap();
+    assert_eq!(preview["existed"], true, "{preview}");
+    assert_eq!(voice_dump(&w.db), before, "a dry run removed the boundary");
+    let removed = run(&w, "voice_clear_phase_boundary", json!({ "boundary_id": boundary_id })).unwrap();
+    assert_eq!((removed["changed"].clone(), removed["existed"].clone()), (json!(true), json!(true)));
+    let gone = run(&w, "voice_clear_phase_boundary", json!({ "boundary_id": boundary_id })).unwrap();
+    assert_eq!((gone["changed"].clone(), gone["existed"].clone()), (json!(false), json!(false)));
+
+    // Refusals say which tool lists what can be passed, and write nothing.
+    let before = voice_dump(&w.db);
+    let nobody = Uuid::new_v4();
+    for (tool, arguments, names) in [
+        ("voice_list_phases", json!({ "character_id": nobody }), "voice_list_characters"),
+        ("voice_list_boundaries", json!({}), "`file_id`"),
+        ("voice_list_boundaries", json!({ "file_id": nobody }), "project_files"),
+        ("voice_unattributed_speakers", json!({ "project_id": nobody }), "project_list"),
+        ("voice_list_characters", json!({ "project_id": nobody }), "project_list"),
+        ("voice_few_shot", json!({ "project_id": project }), "`character_key`"),
+        ("voice_few_shot", json!({ "project_id": project, "segment_id": nobody }), "segment_list"),
+        ("voice_set_speaker", json!({ "segment_id": nobody }), "segment_list"),
+        ("voice_set_speaker", json!({ "segment_id": segments[0], "character_id": nobody }), "voice_list_characters"),
+        ("voice_add_alias", json!({ "character_id": character_id, "alias": "x" }), "`global: true`"),
+        ("voice_add_alias", json!({ "project_id": project, "character_id": nobody, "alias": "x" }), "voice_list_characters"),
+        ("voice_import_card", json!({}), "`json`"),
+        ("voice_import_card", json!({ "json": "not json" }), "SillyTavern"),
+        ("voice_import_card", json!({ "path": w.dir.path().join("no-card.json") }), "`path`"),
+        ("voice_import_card", json!({ "json": CARD, "character_id": nobody }), "voice_list_characters"),
+        (
+            "voice_mark_phase_boundary",
+            json!({ "project_id": project, "character_id": character_id, "phase_id": nobody, "file_id": file_id, "from_segment_id": segments[0] }),
+            "voice_list_phases",
+        ),
+        (
+            "voice_mark_phase_boundary",
+            json!({ "project_id": project, "character_id": character_id, "phase_id": act1, "file_id": file_id, "from_segment_id": nobody }),
+            "segment_list",
+        ),
+    ] {
+        for dry_run in [true, false] {
+            let mut arguments = arguments.clone();
+            let writes = actions::find(tool).unwrap().spec.writes;
+            if dry_run {
+                if !writes {
+                    continue;
+                }
+                arguments["dry_run"] = json!(true);
+            }
+            let refused = run(&w, tool, arguments.clone()).unwrap_err();
+            assert!(refused.next.contains(names), "{tool} {arguments}: {refused}");
+        }
+    }
+    // A tag already mapped to one character cannot be mapped to another.
+    let other = run(&w, "voice_create_character", json!({ "key": "tokimeki/aoi", "name": "Aoi", "link_project": false })).unwrap();
+    let conflict = run(
+        &w,
+        "voice_add_alias",
+        json!({ "project_id": project, "character_id": other["character"]["id"], "alias": "miyako" }),
+    )
+    .unwrap_err();
+    assert!(conflict.next.contains("voice_set_speaker"), "{conflict}");
+    let before_with_aoi = voice_dump(&w.db);
+    assert_ne!(before_with_aoi, before, "Aoi was created");
+    assert_eq!(
+        before_with_aoi.iter().filter(|row| row.starts_with("character_aliases")).count(),
+        before.iter().filter(|row| row.starts_with("character_aliases")).count(),
+        "a refused alias was stored"
+    );
+}
+
+/// A host that holds one key, and counts how often it is asked.
+struct OneKey(std::sync::atomic::AtomicUsize);
+
+impl actions::Host for OneKey {
+    fn api_key(&self, provider: &str) -> Option<String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (provider == "deepl").then(|| "host-key".to_string())
+    }
+}
+
+/// `mt_translate`: a dry run sends nothing and says what would be sent; the
+/// key is the argument's, then the host's; and what a real call refuses, the
+/// dry run refuses.
+#[test]
+fn mt_translate_has_a_dry_run_that_calls_no_provider() {
+    let w = world();
+    let host = OneKey(std::sync::atomic::AtomicUsize::new(0));
+    let asked = || host.0.load(std::sync::atomic::Ordering::SeqCst);
+    let call = |arguments: Value| actions::run_with_host(&w.db, "mt_translate", &args(arguments), "test:local", &host);
+    let base = json!({ "provider": "deepl", "text": "おはよう", "source_lang": "ja", "target_lang": "en", "dry_run": true });
+    let before = dump(&w.db);
+
+    // The host's key is used when the call carries none...
+    let preview = call(base.clone()).unwrap();
+    assert_eq!(preview["would_call"], true, "{preview}");
+    assert_eq!(preview["provider"], "deepl");
+    assert_eq!(preview["characters"], 4);
+    assert_eq!(preview["bytes"], 12);
+    assert_eq!(preview["glossary_hints"], 0);
+    assert_eq!(preview["api_key"], "stored");
+    assert_eq!(preview["changed"], false);
+    assert!(!preview.to_string().contains("host-key"), "a key is never in a result");
+    assert_eq!(asked(), 1);
+    // ...and not even asked for when it does.
+    let mut with_key = base.clone();
+    with_key["api_key"] = json!("argument-key");
+    with_key["model"] = json!("some-model");
+    let preview = call(with_key).unwrap();
+    assert_eq!(preview["api_key"], "argument");
+    assert_eq!(preview["model"], "some-model");
+    assert!(!preview.to_string().contains("argument-key"));
+    assert_eq!(asked(), 1, "an explicit key wins before the host is consulted");
+
+    // Hints: the caller's, counted.
+    let mut hinted = base.clone();
+    hinted["glossary"] = json!([{ "source": "猫", "target": "cat" }]);
+    let preview = call(hinted).unwrap();
+    assert_eq!((preview["glossary_hints"].clone(), preview["glossary_hints_from"].clone()), (json!(1), json!("glossary")));
+    let mut from_project = base.clone();
+    from_project["project_id"] = json!(w.project_id);
+    assert_eq!(call(from_project).unwrap()["glossary_hints_from"], "project");
+
+    // A provider that needs no key.
+    let mut local = base.clone();
+    local["provider"] = json!("ollama");
+    assert_eq!(call(local).unwrap()["api_key"], "none");
+
+    // Refusals, the same dry or not, and none of them reaches a provider:
+    // each is decided before the request would be built.
+    for dry_run in [true, false] {
+        let with = |change: Value| {
+            let mut arguments = base.clone();
+            arguments["dry_run"] = json!(dry_run);
+            for (key, value) in change.as_object().unwrap() {
+                arguments[key.as_str()] = value.clone();
+            }
+            arguments
+        };
+        let unknown = call(with(json!({ "provider": "babelfish" }))).unwrap_err();
+        assert!(unknown.next.contains("deepl, openai, openai_compatible or ollama"), "{unknown}");
+        let formality = call(with(json!({ "formality": "regal" }))).unwrap_err();
+        assert!(formality.next.contains("formal, informal or default"), "{formality}");
+        let hints = call(with(json!({ "glossary": [{ "source": "猫" }] }))).unwrap_err();
+        assert!(hints.next.contains("\"target\""), "{hints}");
+        let nobody = call(with(json!({ "project_id": Uuid::new_v4() }))).unwrap_err();
+        assert!(nobody.next.contains("project_list"), "{nobody}");
+        // No key anywhere: `run` has no host, so DeepL has nothing to use.
+        let keyless = run(&w, "mt_translate", with(json!({}))).unwrap_err();
+        assert!(keyless.next.contains("HOUSECAT_DEEPL_API_KEY"), "{keyless}");
+    }
+    assert_eq!(dump(&w.db), before, "machine translation writes nothing in HouseCat");
+}
+
+/// A rollback view is the database with nothing kept: writes are visible to
+/// the code that made them, and gone afterwards, for a file and in memory.
+#[test]
+fn a_rollback_view_keeps_nothing() {
+    let w = world();
+    let in_memory = Database::in_memory().unwrap();
+    for db in [&*w.db, &in_memory] {
+        let count = |db: &Database| -> i64 {
+            db.get().unwrap().query_row("SELECT COUNT(*) FROM characters", [], |row| row.get(0)).unwrap()
+        };
+        let before = count(db);
+        {
+            let view = db.rollback_view().unwrap();
+            housecat_core::services::character::create_character(&view, "view/one", "One").unwrap();
+            housecat_core::services::character::create_character(&view, "view/two", "Two").unwrap();
+            assert_eq!(count(&view), before + 2, "the view sees what was written through it");
+        }
+        assert_eq!(count(db), before, "nothing written through a view stays");
+        // And the database is usable again straight away.
+        housecat_core::services::character::create_character(db, "real/one", "One").unwrap();
+        assert_eq!(count(db), before + 1);
+    }
+}
+
+// ============================================================
+// Cards that were files in the project folder
+// ============================================================
+
+fn file_card(id: &str, name: &str, formality: &str) -> String {
+    // `exampleSegmentIds` as the string older builds really wrote.
+    format!(
+        r#"{{"id":"{id}","name":"{name}","group":"main","voiceProfile":{{"formality":"{formality}","speechPatterns":"short sentences","pronouns":"watashi","sentenceEndings":"desu","notes":"never shouts"}},"vocabularyNotes":"calls the cat Tama","exampleSegmentIds":"[]","createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-02T00:00:00Z"}}"#
+    )
+}
+
+/// Write card files into the fixture project's folder and return their paths.
+fn write_file_cards(w: &World, cards: &[(&str, &str)]) -> Vec<std::path::PathBuf> {
+    let folder = w.dir.path().join("housecat-project").join(".housecat").join("characters").join("main");
+    std::fs::create_dir_all(&folder).unwrap();
+    cards
+        .iter()
+        .map(|(id, name)| {
+            let path = folder.join(format!("{}-{id}.json", name.to_lowercase()));
+            std::fs::write(&path, file_card(id, name, "formal")).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn rows(db: &Database, table: &str) -> Vec<String> {
+    let conn = db.get().unwrap();
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1")).unwrap();
+    let columns = stmt.column_count();
+    let rows = stmt
+        .query_map([], |row| {
+            let mut cells = Vec::new();
+            for index in 0..columns {
+                cells.push(format!("{:?}", row.get::<_, rusqlite::types::Value>(index)?));
+            }
+            Ok(cells.join("|"))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    rows
+}
+
+fn card_rows(db: &Database) -> (Vec<String>, Vec<String>) {
+    (rows(db, "character_cards"), rows(db, "app_settings"))
+}
+
+/// A project folder with card files and none in the database: a dry run
+/// writes nothing, the migration brings each file in once and leaves the
+/// files alone, and running it again imports nothing.
+#[test]
+fn card_files_are_migrated_into_the_database_once() {
+    let w = world();
+    let files = write_file_cards(&w, &[("a1b2c3d4", "Miyako"), ("e5f6a7b8", "Aoi")]);
+    let broken = files[0].with_file_name("broken-00000000.json");
+    std::fs::write(&broken, "{ not json").unwrap();
+    let on_disk = |files: &[std::path::PathBuf]| -> Vec<Vec<u8>> {
+        files.iter().map(|path| std::fs::read(path).unwrap()).collect()
+    };
+    let bytes = on_disk(&files);
+    let project = json!(w.project_id);
+
+    let before = card_rows(&w.db);
+    let preview = run(&w, "card_migrate_files", json!({ "project_id": project, "dry_run": true })).unwrap();
+    assert_eq!(preview["found"], 3, "{preview}");
+    assert_eq!(preview["would_import"], 2);
+    assert_eq!(preview["changed"], false);
+    assert!(preview["imported"][0]["card_id"].is_null(), "nothing was stored, so there is no id");
+    assert_eq!(preview["unreadable"].as_array().unwrap().len(), 1);
+    assert_eq!(card_rows(&w.db), before, "a dry run stored a card or a record");
+
+    let migrated = run(&w, "card_migrate_files", json!({ "project_id": project })).unwrap();
+    assert_eq!(migrated["changed"], true, "{migrated}");
+    assert_eq!(migrated["imported"].as_array().unwrap().len(), 2);
+    assert!(migrated["already_present"].as_array().unwrap().is_empty());
+    assert!(std::path::Path::new(migrated["folder"].as_str().unwrap()).is_absolute());
+    assert_eq!(on_disk(&files), bytes, "the files on disk were changed");
+    assert!(broken.exists(), "an unreadable file is reported, not removed");
+    // What it did is recorded with the project.
+    let record = housecat_core::services::cards::file_card_migration_record(&w.db, &w.project_id)
+        .unwrap()
+        .expect("the migration records what it imported");
+    assert_eq!(record.imported.len(), 2);
+    assert_eq!(record.imported[0].legacy_id, "e5f6a7b8", "in the order the files were read: {record:?}");
+
+    // The card is useful as it is, and keeps every value of the file.
+    let listed = run(&w, "card_list", json!({ "project_id": project })).unwrap();
+    assert_eq!(listed["count"], 2, "{listed}");
+    let miyako = run(&w, "character_get", json!({ "project_id": project, "id": "a1b2c3d4" })).unwrap();
+    assert_eq!(miyako["fields"]["name"], "Miyako", "{miyako}");
+    let personality = miyako["fields"]["personality"].as_str().unwrap();
+    assert!(personality.contains("Formality: formal") && personality.contains("Pronouns: watashi"), "{personality}");
+    assert!(miyako["fields"]["creator_notes"].as_str().unwrap().contains("Vocabulary: calls the cat Tama"));
+    assert_eq!(miyako["fields"]["tags"], json!(["main"]));
+    let stored = housecat_core::services::cards::get_card(
+        &w.db,
+        &Uuid::parse_str(miyako["id"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored.data.extensions["housecat"]["legacy_file"]["voice_profile"]["sentence_endings"], "desu");
+
+    // Twice: nothing new, by the recorded short id.
+    let after = rows(&w.db, "character_cards");
+    let again = run(&w, "card_migrate_files", json!({ "project_id": project })).unwrap();
+    assert_eq!(again["changed"], false, "{again}");
+    assert!(again["imported"].as_array().unwrap().is_empty());
+    assert_eq!(again["already_present"].as_array().unwrap().len(), 2);
+    assert_eq!(again["already_present"][1]["card_id"], miyako["id"]);
+    assert_eq!(rows(&w.db, "character_cards"), after, "a second migration made a second card");
+    assert_eq!(on_disk(&files), bytes);
+
+    let nobody = run(&w, "card_migrate_files", json!({ "project_id": Uuid::new_v4() })).unwrap_err();
+    assert!(nobody.next.contains("project_list"), "{nobody}");
+}
+
+/// One card is already in the database from an earlier migration, and a
+/// person made another by the same name as a file. The migrated one is not
+/// duplicated; the same-named one is not taken to be the file's character (a
+/// name alone identifies nothing), so the file becomes its own card and the
+/// report names the other.
+#[test]
+fn card_files_are_matched_by_their_id_never_by_name() {
+    let w = world();
+    let project = json!(w.project_id);
+    // Someone already made a card called Miyako in the app.
+    let existing = run(&w, "card_create", json!({ "project_id": project, "name": "miyako " })).unwrap();
+    write_file_cards(&w, &[("a1b2c3d4", "Miyako"), ("e5f6a7b8", "Aoi")]);
+
+    let migrated = run(&w, "card_migrate_files", json!({ "project_id": project })).unwrap();
+    assert_eq!(migrated["imported"].as_array().unwrap().len(), 2, "{migrated}");
+    assert!(migrated["already_present"].as_array().unwrap().is_empty(), "{migrated}");
+    let miyako = migrated["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Miyako")
+        .expect("Miyako's file was imported");
+    assert_eq!(miyako["same_name_as"], existing["id"], "{migrated}");
+    assert_ne!(miyako["card_id"], existing["id"]);
+    let aoi = migrated["imported"].as_array().unwrap().iter().find(|entry| entry["name"] == "Aoi").unwrap();
+    assert!(aoi.get("same_name_as").is_none(), "{aoi}");
+    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap()["count"], 3);
+
+    // A third file arrives later; an explicit migration picks up only it, and
+    // the two migrated before are matched by their short ids.
+    write_file_cards(&w, &[("0a0b0c0d", "Ren")]);
+    let later = run(&w, "card_migrate_files", json!({ "project_id": project })).unwrap();
+    assert_eq!(later["imported"].as_array().unwrap().len(), 1, "{later}");
+    assert_eq!(later["imported"][0]["name"], "Ren");
+    assert_eq!(later["already_present"].as_array().unwrap().len(), 2);
+    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap()["count"], 4);
+}
+
+/// The first read of a project's cards brings its files in, whichever tool
+/// reads; the older tool names answer as `card_list` and `card_get` do.
+#[test]
+fn the_first_read_of_a_projects_cards_migrates_its_files() {
+    let w = world();
+    let project = json!(w.project_id);
+    let folder = w.dir.path().join("housecat-project");
+    // No files: a read is a read, and records nothing.
+    let before = card_rows(&w.db);
+    assert_eq!(run(&w, "character_list", json!({ "project_id": project })).unwrap()["count"], 0);
+    assert_eq!(card_rows(&w.db), before, "a read of a project with no card files wrote something");
+
+    write_file_cards(&w, &[("a1b2c3d4", "Miyako")]);
+    let by_folder = run(&w, "character_list", json!({ "project_path": folder })).unwrap();
+    assert_eq!(by_folder["count"], 1, "{by_folder}");
+    assert_eq!(by_folder["cards"][0]["name"], "Miyako");
+    let by_older_spelling = run(&w, "character_list", json!({ "path": folder })).unwrap();
+    assert_eq!(by_older_spelling, by_folder);
+    assert_eq!(run(&w, "card_list", json!({ "project_id": project })).unwrap(), by_folder, "the same cards, the same shape");
+    assert_eq!(rows(&w.db, "character_cards").len(), 1, "read three times, migrated once");
+
+    // A card answers to its UUID, its old short id, and the start of its UUID.
+    let id = by_folder["cards"][0]["id"].as_str().unwrap().to_string();
+    let by_uuid = run(&w, "card_get", json!({ "card_id": id })).unwrap();
+    for answer in [id.as_str(), "a1b2c3d4", &id[..8]] {
+        let card = run(&w, "character_get", json!({ "project_id": project, "id": answer })).unwrap();
+        assert_eq!(card, by_uuid, "{answer}");
+    }
+
+    let unknown = run(&w, "character_get", json!({ "project_id": project, "id": "ffffffff" })).unwrap_err();
+    assert!(unknown.next.contains("card_list"), "{unknown}");
+    let nowhere = run(&w, "character_list", json!({})).unwrap_err();
+    assert!(nowhere.next.contains("`project_path`"), "{nowhere}");
+    let not_a_project = run(&w, "character_list", json!({ "project_path": w.dir.path().join("kits") })).unwrap_err();
+    assert!(not_a_project.next.contains("project_list"), "{not_a_project}");
 }

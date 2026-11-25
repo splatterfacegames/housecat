@@ -77,18 +77,6 @@ fn p_str(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
-fn p_int(description: &str) -> Value {
-    json!({ "type": "integer", "description": description })
-}
-
-fn p_bool(description: &str) -> Value {
-    json!({ "type": "boolean", "description": description })
-}
-
-/// Description appended to every `project_id` argument that may be omitted.
-const SESSION_PROJECT_NOTE: &str =
-    "Project UUID. Optional once `project_open` has set a session project.";
-
 // ---------------------------------------------------------------------------
 // Argument helpers
 // ---------------------------------------------------------------------------
@@ -112,29 +100,6 @@ fn opt_str(params: &JsonObject, key: &str) -> Option<String> {
 fn req_str(params: &JsonObject, key: &str) -> Result<String, ErrorData> {
     opt_str(params, key)
         .ok_or_else(|| ErrorData::invalid_params(format!("missing required argument `{key}`"), None))
-}
-
-fn opt_u64(params: &JsonObject, key: &str) -> Option<u64> {
-    params.get(key).and_then(Value::as_u64)
-}
-
-fn opt_bool(params: &JsonObject, key: &str) -> Option<bool> {
-    params.get(key).and_then(Value::as_bool)
-}
-
-fn opt_i64(params: &JsonObject, key: &str) -> Option<i64> {
-    params.get(key).and_then(Value::as_i64)
-}
-
-fn req_uuid(params: &JsonObject, key: &str) -> Result<Uuid, ErrorData> {
-    Uuid::parse_str(&req_str(params, key)?).map_err(invalid)
-}
-
-fn opt_uuid(params: &JsonObject, key: &str) -> Result<Option<Uuid>, ErrorData> {
-    match opt_str(params, key) {
-        Some(raw) => Ok(Some(Uuid::parse_str(&raw).map_err(invalid)?)),
-        None => Ok(None),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -178,22 +143,6 @@ impl HousecatMcp {
         })
     }
 
-    /// The same resolution as [`Self::project_id`], but absence is not an
-    /// error. For tools that can do something sensible library-wide when no
-    /// project is in scope.
-    async fn optional_project_id(
-        &self,
-        params: &JsonObject,
-        keys: &[&str],
-    ) -> Result<Option<Uuid>, ErrorData> {
-        for key in keys {
-            if let Some(raw) = opt_str(params, key) {
-                return Ok(Some(Uuid::parse_str(&raw).map_err(invalid)?));
-            }
-        }
-        Ok(self.session.read().await.project_id)
-    }
-
     /// Run an action from the registry. A session project (`project_open`)
     /// stands in for a missing `project_id`, as it does for the older tools.
     /// A refusal is a tool result with `isError` and structured content
@@ -226,7 +175,9 @@ impl HousecatMcp {
         let db = Arc::clone(&self.rt.db);
         let id = spec.id;
         let outcome =
-            tokio::task::spawn_blocking(move || actions::run(&db, id, &arguments, "mcp:local"))
+            tokio::task::spawn_blocking(move || {
+                actions::run_with_host(&db, id, &arguments, "mcp:local", &crate::keys::StoredKeys)
+            })
                 .await
                 .map_err(internal)?;
         match outcome {
@@ -248,10 +199,6 @@ impl HousecatMcp {
         }
         let text = serde_json::to_string_pretty(&value).map_err(internal)?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
-    }
-
-    fn ok<T: serde::Serialize>(value: T) -> Result<CallToolResponse, ErrorData> {
-        Self::json_response(serde_json::to_value(value).map_err(internal)?)
     }
 }
 
@@ -310,38 +257,6 @@ fn hand_written_tools() -> Vec<Tool> {
             ),
         ),
         Tool::new(
-            "mt_translate",
-            "Machine-translate a text with a configured MT provider",
-            schema(
-                json!({
-                    "provider": p_str("deepl, openai, openai_compatible, or ollama"),
-                    "text": p_str("Text to translate"),
-                    "source_lang": p_str("Source language code"),
-                    "target_lang": p_str("Target language code"),
-                    "api_key": p_str("API key; falls back to the OS credential store"),
-                    "model": p_str("Model name (openai, openai_compatible, ollama)"),
-                    "endpoint": p_str("Base URL (openai_compatible, ollama)"),
-                    "formality": p_str("formal, informal, or default (DeepL only)"),
-                    "project_id": p_str(
-                        "Project UUID (or the session project). With no `glossary`, its approved terminology is recognized in `text` and sent as hints.",
-                    ),
-                    "glossary": json!({
-                        "type": "array",
-                        "description": "Glossary hints; supplied hints win over project terminology",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "source": { "type": "string" },
-                                "target": { "type": "string" }
-                            },
-                            "required": ["source", "target"]
-                        }
-                    }),
-                }),
-                &["provider", "text", "source_lang", "target_lang"],
-            ),
-        ),
-        Tool::new(
             "file_export_preserved",
             "Export a preserved DOCX through the accepted engine: the translated package is              rendered from the committed target pairs of every segment under an export lease              and published atomically; an untouched import exports byte-identical to the              original. Refuses a legacy DOCX project (no preserved epoch) with              `legacy_project`, naming its explicit conversion entry. Never falls back to the              string writer.",
             schema(
@@ -365,211 +280,8 @@ fn hand_written_tools() -> Vec<Tool> {
             "Restore a project archive into this database. The archive's own manifest decides the reader: a format-3 archive reaches the successor reader, an older one the reader it was written for. Local file operation.",
             schema(json!({ "archive": p_str("Local path to the archive") }), &["archive"]),
         ),
-        // -- voice ----------------------------------------------------------
-        //
-        // These descriptions are read by a model that then acts on them, so
-        // they state the rules of the voice model, not just the arguments.
-        Tool::new(
-            "voice_list_characters",
-            "List characters in the voice library. Defaults to the characters linked to \
-             the project; pass `all: true` for every character in the library. Characters \
-             are library-global, so the same character can appear across projects.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "all": p_bool("List the whole library instead of one project's characters"),
-                }),
-                &[],
-            ),
-        ),
-        Tool::new(
-            "voice_create_character",
-            "Create a character. `key` is a portable slug (e.g. `tokimeki-4/miyako`) that \
-             translation units carry forever, so choose it deliberately and reuse it across \
-             projects in the same series; it must be unique. Use `is_placeholder` for \
-             stand-ins such as `???` or `Crowd` that will be rebound once the reveal lands. \
-             A character has no narrative phases until you import a card or a phase is \
-             created for it.",
-            schema(
-                json!({
-                    "key": p_str("Portable unique slug, e.g. tokimeki-4/miyako"),
-                    "name": p_str("Display name"),
-                    "series": p_str("Work the character belongs to"),
-                    "description": p_str("Free-text description"),
-                    "notes": p_str("Translator notes"),
-                    "is_placeholder": p_bool("True for stand-ins such as ???, Voice, Crowd"),
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "link_project": p_bool("Link the character into the project (default true)"),
-                }),
-                &["key", "name"],
-            ),
-        ),
-        Tool::new(
-            "voice_list_phases",
-            "List a character's narrative phases in narrative order. A phase is a distinct \
-             voice of one character (\"Miyako, act 1\" vs \"Miyako, act 3\"); phases are \
-             deliberately not interchangeable for exact matching.",
-            schema(
-                json!({ "character_id": p_str("Character UUID") }),
-                &["character_id"],
-            ),
-        ),
-        Tool::new(
-            "voice_import_card",
-            "Import a SillyTavern character card as a narrative phase, from a file `path` \
-             or from raw `json`. The card is stored byte for byte and never rewritten; a \
-             distilled voice spec is derived from it. Importing a second card for an \
-             existing character adds another phase rather than forking the character, so \
-             pass `character_id` or `character_key` when the character already exists.",
-            schema(
-                json!({
-                    "path": p_str("Path to a card JSON (or PNG-adjacent JSON) file"),
-                    "json": p_str("Raw card JSON, as an alternative to `path`"),
-                    "character_id": p_str("Attach to this existing character (UUID)"),
-                    "character_key": p_str("Portable key of the character to reuse or create"),
-                    "character_name": p_str("Display name (defaults to the card's own name)"),
-                    "phase_key": p_str("Portable key of the new phase (default \"default\")"),
-                    "phase_name": p_str("Display name of the new phase"),
-                    "phase_index": p_int("Narrative order, 0-based"),
-                    "project_id": p_str(
-                        "Link the character into this project AND make the imported phase \
-                         that project's default phase for it. Deliberately not taken from \
-                         the session project: it repoints the voice used wherever no \
-                         boundary applies, so say so explicitly",
-                    ),
-                    "set_as_default_phase": p_bool(
-                        "Make this the phase used where no boundary applies",
-                    ),
-                }),
-                &[],
-            ),
-        ),
-        Tool::new("voice_mark_phase_boundary", MARK_PHASE_BOUNDARY_DESCRIPTION, {
-            // `decided_by` is deliberately absent from this schema: it is
-            // forced to 'agent' server-side. See `mark_boundary_request`.
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "character_id": p_str("Character UUID whose phase changes"),
-                    "phase_id": p_str("Phase UUID that takes effect. Explicit, always"),
-                    "file_id": p_str("Project file UUID the boundary applies within"),
-                    "from_segment_id": p_str(
-                        "Segment UUID the transition starts at. The boundary is anchored to \
-                         this segment and follows it if the file is re-imported",
-                    ),
-                    "note": p_str(
-                        "Why you judged the phase to change here. Optional to the schema, \
-                         expected of you: this is the audit trail a human reviews",
-                    ),
-                }),
-                &["character_id", "phase_id", "file_id", "from_segment_id"],
-            )
-        }),
-        Tool::new(
-            "voice_list_boundaries",
-            "List recorded phase boundaries with the health of each anchor. A boundary \
-             whose anchor segment no longer exists is reported as `needs_reanchor` and is \
-             excluded from materialization until a human re-marks it — it is never silently \
-             applied at a stale position. `decided_by` says whether a human or an agent \
-             recorded it.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "file_id": p_str("Narrow to one project file (UUID)"),
-                }),
-                &[],
-            ),
-        ),
-        Tool::new(
-            "voice_clear_phase_boundary",
-            "Remove a phase boundary and re-project the file it was in. Segments do not \
-             keep a phase they only had because of the removed boundary: they fall back to \
-             the previous boundary, then to the character's default phase, then to none. \
-             This is the reverse of `voice_mark_phase_boundary`.",
-            schema(
-                json!({ "boundary_id": p_str("Boundary UUID") }),
-                &["boundary_id"],
-            ),
-        ),
-        Tool::new(
-            "voice_unattributed_speakers",
-            "List speaker tags found in imported files that no alias resolves to a \
-             character, with occurrence counts — the attribution work queue. HouseCat never \
-             invents a character from a tag; resolve them with `voice_add_alias` (for a \
-             recurring tag) or `voice_set_speaker` (for one segment).",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "file_id": p_str("Narrow to one project file (UUID)"),
-                }),
-                &[],
-            ),
-        ),
-        Tool::new(
-            "voice_set_speaker",
-            "Attribute one segment to a character, or clear its attribution by omitting \
-             `character_id`. Recorded with source `manual`, which outranks alias resolution \
-             and is not overwritten by later passes. The segment's file is re-projected \
-             afterwards so the segment picks up whichever phase governs its position.",
-            schema(
-                json!({
-                    "segment_id": p_str("Segment UUID"),
-                    "character_id": p_str("Character UUID; omit to clear the attribution"),
-                }),
-                &["segment_id"],
-            ),
-        ),
-        Tool::new(
-            "voice_add_alias",
-            "Map a raw speaker tag to a character, then re-run alias resolution over the \
-             project. One tag resolves to at most one character. Aliases are project-scoped \
-             by default; pass `global: true` to make the tag resolve in every project. \
-             Matching is exact on the normalized tag — no fuzzy matching, no guessing.",
-            schema(
-                json!({
-                    "character_id": p_str("Character UUID the tag resolves to"),
-                    "alias": p_str("The raw speaker tag, exactly as it appears in the file"),
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "global": p_bool("Make the alias apply in every project"),
-                    "resolve": p_bool("Re-run resolution over the project afterwards (default true)"),
-                }),
-                &["character_id", "alias"],
-            ),
-        ),
-        Tool::new(
-            "voice_few_shot",
-            "Retrieve past translations in one character's voice, to use as few-shot \
-             examples when translating. Give a `segment_id` to use that segment's own voice \
-             scope and source text, or state `character_key` (and optionally `phase_key`) \
-             with `text`. Only translation units stored in that exact voice are returned; \
-             it never falls back to voice-neutral examples, because a neutral example \
-             teaches neutral voice. Fewer results than requested — including none — is a \
-             correct answer, not an error.",
-            schema(
-                json!({
-                    "project_id": p_str(SESSION_PROJECT_NOTE),
-                    "segment_id": p_str("Segment UUID to take the voice scope and text from"),
-                    "character_key": p_str("Character key, when no segment_id is given"),
-                    "phase_key": p_str("Phase key, narrowing to one phase of that character"),
-                    "text": p_str("Source text to rank examples against"),
-                    "n": p_int("Maximum examples (capped by the project's few_shot_count)"),
-                }),
-                &[],
-            ),
-        ),
     ]
 }
-
-/// The wording here is a correctness concern, not polish: a model reads it and
-/// acts. It states the one rule that cannot be recovered from the schema —
-/// HouseCat never infers a boundary — and asks for the justification and the
-/// report-back that make an agent-marked boundary reviewable (risk 9 of the
-/// milestone plan).
-const MARK_PHASE_BOUNDARY_DESCRIPTION: &str = "Explicitly record that a character enters a \
-     narrative phase beginning at a given segment. HouseCat never infers phase boundaries \
-     from text — this is a narrative judgment you must make deliberately and justify in \
-     `note`. Returns the exact segment range restamped, which you should report to the user. \
-     Reversible with `voice_clear_phase_boundary`.";
 
 // ---------------------------------------------------------------------------
 // Tool implementations
@@ -586,21 +298,9 @@ impl HousecatMcp {
         }
         match name {
             "project_open" => self.project_open(params).await,
-            "mt_translate" => self.mt_translate(params).await,
             "file_export_preserved" => self.file_export_preserved(params).await,
             "project_backup" => self.project_backup(params).await,
             "project_restore" => self.project_restore(params).await,
-            "voice_list_characters" => self.voice_list_characters(params).await,
-            "voice_create_character" => self.voice_create_character(params).await,
-            "voice_list_phases" => self.voice_list_phases(params).await,
-            "voice_import_card" => self.voice_import_card(params).await,
-            "voice_mark_phase_boundary" => self.voice_mark_phase_boundary(params).await,
-            "voice_list_boundaries" => self.voice_list_boundaries(params).await,
-            "voice_clear_phase_boundary" => self.voice_clear_phase_boundary(params).await,
-            "voice_unattributed_speakers" => self.voice_unattributed_speakers(params).await,
-            "voice_set_speaker" => self.voice_set_speaker(params).await,
-            "voice_add_alias" => self.voice_add_alias(params).await,
-            "voice_few_shot" => self.voice_few_shot(params).await,
             other => Err(ErrorData::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -628,110 +328,6 @@ impl HousecatMcp {
             "source_lang": project.source_lang.to_string(),
             "target_lang": project.target_lang.to_string(),
         }))
-    }
-
-    // -- machine translation ----------------------------------------------
-
-    async fn mt_translate(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::mt::{
-            DeepLProvider, Formality, GlossaryHint, MtProvider, OllamaProvider, OpenAIProvider,
-            TranslationRequest,
-        };
-
-        let provider_name = req_str(params, "provider")?;
-        let text = req_str(params, "text")?;
-        let source_lang = req_str(params, "source_lang")?;
-        let target_lang = req_str(params, "target_lang")?;
-        let model = opt_str(params, "model");
-        let endpoint = opt_str(params, "endpoint");
-
-        let supplied: Vec<GlossaryHint> = match params.get("glossary") {
-            Some(value) => serde_json::from_value(value.clone())
-                .map_err(|e| invalid(format!("invalid `glossary`: {e}")))?,
-            None => Vec::new(),
-        };
-        // Caller-supplied hints win. With none, the project's own terminology
-        // fills them in through the one recognizer, so an MT provider is told
-        // about exactly the terms QA will check. Without a project either, the
-        // request carries no hints, as before.
-        let glossary_hints = if supplied.is_empty() {
-            match self.project_id(params, &["project_id"]).await {
-                Err(_) => Vec::new(),
-                Ok(project_id) => {
-                    let db = Arc::clone(&self.rt.db);
-                    let source = text.clone();
-                    tokio::task::spawn_blocking(move || {
-                        housecat_core::services::terminology::glossary_hints_for_source(
-                            &db,
-                            &project_id,
-                            &source,
-                        )
-                    })
-                    .await
-                    .map_err(internal)?
-                    .map_err(internal)?
-                }
-            }
-        } else {
-            supplied
-        };
-
-        let formality = opt_str(params, "formality").map(|f| match f.as_str() {
-            "formal" => Formality::Formal,
-            "informal" => Formality::Informal,
-            _ => Formality::Default,
-        });
-
-        // An explicit key wins; otherwise fall back to the OS credential store
-        // so a configured desktop install works without repeating secrets over
-        // the wire.
-        let api_key = match opt_str(params, "api_key") {
-            Some(key) => Some(key),
-            None => crate::keys::resolve_api_key(&provider_name).await,
-        };
-
-        let request = |formality| TranslationRequest {
-            text: text.clone(),
-            source_lang: source_lang.clone(),
-            target_lang: target_lang.clone(),
-            formality,
-            context: None,
-            glossary_hints: glossary_hints.clone(),
-        };
-
-        let response = match provider_name.as_str() {
-            "deepl" => {
-                let key = api_key.ok_or_else(|| {
-                    invalid("DeepL requires `api_key` (or a stored DeepL key)")
-                })?;
-                DeepLProvider::new(key)
-                    .translate(&request(formality))
-                    .await
-                    .map_err(internal)?
-            }
-            "openai" | "openai_compatible" => {
-                let provider = OpenAIProvider::new(api_key.unwrap_or_default(), model);
-                let provider = match endpoint {
-                    Some(url) => provider.with_base_url(url),
-                    None => provider,
-                };
-                provider
-                    .translate(&request(None))
-                    .await
-                    .map_err(internal)?
-            }
-            "ollama" => OllamaProvider::new(endpoint, model)
-                .translate(&request(None))
-                .await
-                .map_err(internal)?,
-            other => {
-                return Err(invalid(format!(
-                    "unknown MT provider `{other}`; expected deepl, openai, openai_compatible or ollama"
-                )))
-            }
-        };
-
-        Self::ok(response)
     }
 
     // -- files -------------------------------------------------------------
@@ -776,355 +372,6 @@ impl HousecatMcp {
         Self::json_response(json!({ "project_id": project_id.to_string(), "archive": archive.to_string_lossy() }))
     }
 
-    // -- voice -------------------------------------------------------------
-    //
-    // Every tool below parses arguments, calls `housecat_core::services::voice`
-    // or `::character`, and serializes what came back. No phase is decided, no
-    // speaker is guessed and no boundary is derived here.
-
-    async fn voice_list_characters(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::character;
-
-        let whole_library = opt_bool(params, "all").unwrap_or(false);
-        let project_id = self.optional_project_id(params, &["project_id"]).await?;
-
-        let characters = match (whole_library, project_id) {
-            (false, Some(id)) => {
-                character::list_characters_for_project(&self.rt.db, &id).map_err(internal)?
-            }
-            _ => character::list_characters(&self.rt.db).map_err(internal)?,
-        };
-        Self::ok(characters)
-    }
-
-    async fn voice_create_character(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::character;
-
-        let key = req_str(params, "key")?;
-        let name = req_str(params, "name")?;
-        let mut created = character::create_character(&self.rt.db, &key, &name).map_err(internal)?;
-
-        let series = opt_str(params, "series");
-        let description = opt_str(params, "description");
-        let notes = opt_str(params, "notes");
-        let is_placeholder = opt_bool(params, "is_placeholder");
-        if series.is_some() || description.is_some() || notes.is_some() || is_placeholder.is_some() {
-            created.series = series;
-            created.description = description;
-            created.notes = notes;
-            created.is_placeholder = is_placeholder.unwrap_or(false);
-            character::update_character(&self.rt.db, &created).map_err(internal)?;
-        }
-
-        // Characters are library-global; the link is what makes one show up in
-        // a project's character list.
-        let project_id = self.optional_project_id(params, &["project_id"]).await?;
-        let linked = match (opt_bool(params, "link_project").unwrap_or(true), project_id) {
-            (true, Some(id)) => {
-                character::link_to_project(&self.rt.db, &id, &created.id, None).map_err(internal)?;
-                Some(id.to_string())
-            }
-            _ => None,
-        };
-
-        Self::json_response(json!({
-            "character": serde_json::to_value(&created).map_err(internal)?,
-            "linked_to_project": linked,
-        }))
-    }
-
-    async fn voice_list_phases(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::character;
-        let character_id = req_uuid(params, "character_id")?;
-        let phases = character::list_phases(&self.rt.db, &character_id).map_err(internal)?;
-        Self::ok(phases)
-    }
-
-    async fn voice_import_card(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::character::{self, CardImport};
-
-        let opts = CardImport {
-            character_id: opt_uuid(params, "character_id")?,
-            character_key: opt_str(params, "character_key"),
-            character_name: opt_str(params, "character_name"),
-            phase_key: opt_str(params, "phase_key"),
-            phase_name: opt_str(params, "phase_name"),
-            phase_index: opt_i64(params, "phase_index").map(|v| v as i32),
-            // Explicit only, with no session fallback: linking here also
-            // repoints `project_characters.default_phase_id` at the phase just
-            // imported, which silently changes the voice every unbounded
-            // segment of that character is matched in. A side effect that large
-            // is not something an open session should imply.
-            project_id: opt_uuid(params, "project_id")?,
-            set_as_default_phase: opt_bool(params, "set_as_default_phase").unwrap_or(false),
-        };
-
-        // A model asked for "raw JSON" often supplies the object itself rather
-        // than a string, so accept both spellings.
-        let raw_json = match params.get("json") {
-            Some(Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
-            Some(value @ Value::Object(_)) => Some(serde_json::to_string(value).map_err(internal)?),
-            _ => None,
-        };
-
-        let imported = match (opt_str(params, "path"), raw_json) {
-            (Some(path), _) => {
-                character::import_sillytavern_file(&self.rt.db, std::path::Path::new(&path), &opts)
-            }
-            (None, Some(text)) => character::import_sillytavern_card(&self.rt.db, &text, &opts),
-            (None, None) => return Err(invalid("supply either `path` or `json`")),
-        }
-        .map_err(internal)?;
-
-        Self::json_response(json!({
-            "character": serde_json::to_value(&imported.character).map_err(internal)?,
-            "phase": serde_json::to_value(&imported.phase).map_err(internal)?,
-            "created_character": imported.created_character,
-        }))
-    }
-
-    async fn voice_mark_phase_boundary(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::voice;
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let request = mark_boundary_request(project_id, params)?;
-        let result = voice::mark_phase_boundary(&self.rt.db, &request).map_err(internal)?;
-
-        let mut value = serde_json::to_value(&result).map_err(internal)?;
-        if let Value::Object(map) = &mut value {
-            // Restated in the payload so the caller reports the truth: this
-            // boundary is attributed to the agent, and it is undoable.
-            map.insert("decided_by".into(), json!("agent"));
-            map.insert(
-                "reverse_with".into(),
-                json!({
-                    "tool": "voice_clear_phase_boundary",
-                    "boundary_id": result.boundary_id.to_string(),
-                }),
-            );
-        }
-        Self::json_response(value)
-    }
-
-    async fn voice_list_boundaries(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::voice;
-
-        let boundaries = match opt_uuid(params, "file_id")? {
-            Some(file_id) => {
-                voice::list_phase_boundaries_for_file(&self.rt.db, &file_id).map_err(internal)?
-            }
-            None => {
-                let project_id = self.project_id(params, &["project_id"]).await?;
-                voice::list_phase_boundaries(&self.rt.db, &project_id).map_err(internal)?
-            }
-        };
-        Self::ok(boundaries)
-    }
-
-    async fn voice_clear_phase_boundary(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::voice;
-        let boundary_id = req_uuid(params, "boundary_id")?;
-        let result = voice::clear_phase_boundary(&self.rt.db, &boundary_id).map_err(internal)?;
-        Self::ok(result)
-    }
-
-    async fn voice_unattributed_speakers(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::VoiceRepository;
-
-        let repo = VoiceRepository::new(&self.rt.db);
-        let queue = match opt_uuid(params, "file_id")? {
-            Some(file_id) => repo
-                .list_unattributed_speakers_in_file(&file_id)
-                .map_err(internal)?,
-            None => {
-                let project_id = self.project_id(params, &["project_id"]).await?;
-                repo.list_unattributed_speakers(&project_id)
-                    .map_err(internal)?
-            }
-        };
-
-        Self::json_response(json!({
-            "total_tags": queue.len(),
-            "total_segments": queue.iter().map(|t| t.count as u64).sum::<u64>(),
-            "tags": serde_json::to_value(&queue).map_err(internal)?,
-        }))
-    }
-
-    async fn voice_set_speaker(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::SegmentRepository;
-        use housecat_core::models::AttributionSource;
-        use housecat_core::services::voice;
-
-        let segment_id = req_uuid(params, "segment_id")?;
-        let character_id = opt_uuid(params, "character_id")?;
-
-        let repo = SegmentRepository::new(&self.rt.db);
-        let segment = repo
-            .get_segment(&segment_id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("Segment not found"))?;
-
-        repo.set_speaker(
-            &segment_id,
-            character_id.as_ref(),
-            Some(AttributionSource::Manual),
-        )
-        .map_err(internal)?;
-
-        // Attribution is what makes a phase applicable, so the file's phases are
-        // re-projected; the materializer is idempotent and leaves manually set
-        // phases alone.
-        let pass = voice::rematerialize_file(&self.rt.db, &segment.project_id, &segment.file_id)
-            .map_err(internal)?;
-
-        Self::json_response(json!({
-            "segment_id": segment_id.to_string(),
-            "speaker_id": character_id.map(|id| id.to_string()),
-            "speaker_source": "manual",
-            "cleared": character_id.is_none(),
-            "phases_restamped": pass.segments_restamped,
-            "boundaries_needing_reanchor": pass
-                .boundaries_needing_reanchor
-                .iter()
-                .map(Uuid::to_string)
-                .collect::<Vec<_>>(),
-        }))
-    }
-
-    async fn voice_add_alias(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::services::{character, voice};
-
-        let character_id = req_uuid(params, "character_id")?;
-        let alias = req_str(params, "alias")?;
-        let global = opt_bool(params, "global").unwrap_or(false);
-        let project_id = self.optional_project_id(params, &["project_id"]).await?;
-
-        let scope = if global {
-            None
-        } else {
-            Some(project_id.ok_or_else(|| {
-                invalid(
-                    "a project-scoped alias needs a project: pass project_id, call project_open, \
-                     or pass global: true",
-                )
-            })?)
-        };
-
-        let record = character::add_alias(&self.rt.db, &character_id, scope, &alias)
-            .map_err(internal)?;
-
-        // A new alias is inert until resolution runs, so run it — a caller that
-        // wants the alias recorded without touching segments passes
-        // `resolve: false`.
-        let resolved = match (opt_bool(params, "resolve").unwrap_or(true), project_id) {
-            (true, Some(id)) => Some(voice::resolve_speakers(&self.rt.db, &id).map_err(internal)?),
-            _ => None,
-        };
-
-        Self::json_response(json!({
-            "alias": serde_json::to_value(&record).map_err(internal)?,
-            "scope": if global { "global" } else { "project" },
-            "resolved": serde_json::to_value(&resolved).map_err(internal)?,
-        }))
-    }
-
-    async fn voice_few_shot(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::models::VoiceScope;
-        use housecat_core::services::voice;
-
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let project = ProjectRepository::new(&self.rt.db)
-            .get_project(&project_id)
-            .map_err(internal)?
-            .ok_or_else(|| invalid("Project not found"))?;
-
-        let (scope, text) = match opt_uuid(params, "segment_id")? {
-            Some(segment_id) => {
-                let segment = SegmentRepository::new(&self.rt.db)
-                    .get_segment(&segment_id)
-                    .map_err(internal)?
-                    .ok_or_else(|| invalid("Segment not found"))?;
-                let scope = voice::scope_for_segment(&self.rt.db, &segment).map_err(internal)?;
-                let text = opt_str(params, "text").unwrap_or_else(|| segment.source.clone());
-                (scope, text)
-            }
-            None => {
-                let character_key = opt_str(params, "character_key").ok_or_else(|| {
-                    invalid("supply either `segment_id` or `character_key`")
-                })?;
-                let scope = VoiceScope {
-                    character_key: Some(character_key),
-                    phase_key: opt_str(params, "phase_key"),
-                };
-                (scope, req_str(params, "text")?)
-            }
-        };
-
-        let examples = voice::few_shot_examples(
-            &self.rt.db,
-            &project,
-            &scope,
-            &text,
-            opt_u64(params, "n").map(|v| v as usize),
-        )
-        .map_err(internal)?;
-
-        Self::json_response(json!({
-            "scope": serde_json::to_value(&scope).map_err(internal)?,
-            "count": examples.len(),
-            "examples": serde_json::to_value(&examples).map_err(internal)?,
-        }))
-    }
-}
-
-/// Build the boundary request from tool arguments.
-///
-/// Free-standing and pure so the `decided_by` rule can be tested without a
-/// database: **`decided_by` is forced to [`DecidedBy::Agent`] and is never read
-/// from `params`.** A model calling this tool must not be able to claim a human
-/// made the judgement — that attribution is the whole point of recording it
-/// (risk 9 of the milestone plan), and a caller-supplied value would launder an
-/// agent's guess into a human decision.
-fn mark_boundary_request(
-    project_id: Uuid,
-    params: &JsonObject,
-) -> Result<housecat_core::services::voice::MarkPhaseBoundary, ErrorData> {
-    use housecat_core::models::DecidedBy;
-    use housecat_core::services::voice::MarkPhaseBoundary;
-
-    Ok(MarkPhaseBoundary {
-        project_id,
-        character_id: req_uuid(params, "character_id")?,
-        phase_id: req_uuid(params, "phase_id")?,
-        file_id: req_uuid(params, "file_id")?,
-        from_segment_id: req_uuid(params, "from_segment_id")?,
-        note: opt_str(params, "note"),
-        decided_by: DecidedBy::Agent,
-    })
-}
-
-/// Map a parser failure onto the right JSON-RPC error class.
-///
-/// The dispatch table this shell used to carry its own copy of now lives in
-/// `housecat_core::parser::parse_file_by_format`, alongside the write side, so
-/// only the error translation is left here. A format core cannot read is the
-/// caller's mistake (`invalid`); anything else is ours (`internal`).
-#[allow(dead_code)]
-fn parser_error(e: housecat_core::parser::ParserError) -> ErrorData {
-    match e {
-        housecat_core::parser::ParserError::Unsupported(message) => invalid(message),
-        other => internal(other),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1290,6 +537,8 @@ mod tests {
         "project_glossary_link",
         "project_glossary_unlink",
         "project_glossary_reprioritise",
+        // The old file-based card store, brought into the database.
+        "card_migrate_files",
     ];
 
     /// The catalogue count is recorded here on purpose so a tool added or
@@ -1310,15 +559,19 @@ mod tests {
     /// left 34 written by hand; nor the eighteen of the second move, which
     /// left 16: `project_open`, `mt_translate`, the eleven `voice_*` tools,
     /// `file_export_preserved`, `project_backup` and `project_restore`); the
-    /// eight card actions of journey H-19: 86; the fifteen batch, checkpoint,
-    /// recovery and project-start actions of H-01, H-02, H-13, H-14, H-26 and
-    /// H-30: 101.
+    /// eight card actions of journey H-19: 86. The third move (the eleven
+    /// `voice_*` tools and `mt_translate`) left four written by hand:
+    /// `project_open`, `file_export_preserved`, `project_backup` and
+    /// `project_restore`. `card_migrate_files` (the card files of the old
+    /// project-folder store, brought into the database): 87. The fifteen batch,
+    /// checkpoint, recovery and project-start actions of H-01, H-02, H-13,
+    /// H-14, H-26 and H-30: 102.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 101);
-        assert_eq!(EXPECTED.len(), 101);
-        assert_eq!(hand_written_tools().len(), 16);
-        assert_eq!(housecat_core::services::actions::all().len(), 85);
+        assert_eq!(tools().len(), 102);
+        assert_eq!(EXPECTED.len(), 102);
+        assert_eq!(hand_written_tools().len(), 4);
+        assert_eq!(housecat_core::services::actions::all().len(), 98);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
@@ -1440,22 +693,21 @@ mod tests {
         );
     }
 
-    /// ...and even when one is supplied anyway, it is ignored.
-    #[test]
-    fn mark_phase_boundary_forces_decided_by_agent() {
-        use housecat_core::models::DecidedBy;
-
-        let id = Uuid::new_v4();
+    /// ...and one supplied anyway is refused before anything runs: who
+    /// decided is what the front end is, never what a caller says. (That a
+    /// boundary marked over MCP is recorded as an agent's is checked on the
+    /// row, in `housecat-core/tests/actions_registry.rs`.)
+    #[tokio::test]
+    async fn mark_phase_boundary_refuses_a_caller_supplied_decided_by() {
+        let mcp = tmx_server();
+        let id = Uuid::new_v4().to_string();
         let mut params = JsonObject::new();
-        for key in ["character_id", "phase_id", "file_id", "from_segment_id"] {
-            params.insert(key.into(), json!(id.to_string()));
+        for key in ["project_id", "character_id", "phase_id", "file_id", "from_segment_id"] {
+            params.insert(key.into(), json!(id));
         }
         params.insert("decided_by".into(), json!("human"));
-        params.insert("note".into(), json!("act 3 begins here"));
-
-        let request = mark_boundary_request(Uuid::new_v4(), &params).expect("request");
-        assert_eq!(request.decided_by, DecidedBy::Agent);
-        assert_eq!(request.note.as_deref(), Some("act 3 begins here"));
+        let refused = refusal(&mcp, "voice_mark_phase_boundary", &params).await;
+        assert!(refused["error"].as_str().unwrap().contains("`decided_by`"), "{refused}");
     }
 
     /// The anchor and the phase are what make a boundary a decision rather than

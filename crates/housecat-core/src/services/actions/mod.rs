@@ -36,17 +36,18 @@
 mod batch;
 mod cards;
 mod checkpoint;
-mod character;
 mod file;
 mod glossary;
 mod jobs;
 mod kit;
 mod links;
+mod mt;
 mod project;
 mod prompt;
 mod qa;
 mod segment;
 mod tm;
+mod voice;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -77,7 +78,8 @@ const AREAS: &[&[Action]] = &[
     links::ACTIONS,
     qa::ACTIONS,
     prompt::ACTIONS,
-    character::ACTIONS,
+    voice::ACTIONS,
+    mt::ACTIONS,
     workspace::ACTIONS,
     cards::ACTIONS,
 ];
@@ -108,6 +110,10 @@ pub enum ParamKind {
     Object,
     /// A JSON array of such objects (the changes of a batch).
     ObjectList,
+    /// JSON text: a string holding JSON, or the JSON object itself (which is
+    /// what a model asked for "raw JSON" often sends). The action receives it
+    /// as text either way.
+    JsonText,
 }
 
 /// What the application can fill in for a parameter without asking, which is
@@ -235,10 +241,65 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// What an action may ask of the process that hosts it. Only what the core
+/// library cannot decide for itself belongs here: where this process keeps
+/// its credentials is the front end's business.
+pub trait Host: Send + Sync {
+    /// The API key this process holds for a machine-translation provider
+    /// (`deepl`, `openai`, `openai_compatible`), when it has one. An action
+    /// asks only after finding none in its own arguments, so an explicit key
+    /// always wins. Never logged, never returned in a result.
+    fn api_key(&self, provider: &str) -> Option<String>;
+}
+
+/// A host that holds no keys: what [`run`] uses.
+pub struct NoHost;
+
+impl Host for NoHost {
+    fn api_key(&self, _provider: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Run a future to completion from an action. Actions are synchronous; the
+/// few things they wait for (a machine-translation provider) are not.
+///
+/// Inside a tokio runtime this must be a blocking thread (`spawn_blocking`),
+/// which is where the MCP server and the `do` subcommand run actions. With no
+/// runtime (the Slint shell) a small one is made for the call.
+fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, Failure> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => Ok(handle.block_on(future)),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(future))
+            .map_err(|error| {
+                Failure::new(format!("An async runtime could not be started: {error}."), NEXT_RETRY)
+            }),
+    }
+}
+
+/// The database an action's service calls go to: the real one, or for a dry
+/// run a [`crate::db::RollbackView`] of it, on which the same calls write and
+/// read and nothing stays.
+fn previewing<T>(
+    db: &Db,
+    dry_run: bool,
+    work: impl FnOnce(&Database) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    if !dry_run {
+        return work(db);
+    }
+    let view = db.rollback_view().map_err(storage_failure)?;
+    work(&view)
+}
+
 /// The arguments of one call, already checked against the action's [`Spec`]:
 /// every value has its parameter's canonical name and the type its kind
 /// promises.
 pub struct Args<'a> {
+    host: &'a dyn Host,
     values: Map<String, Value>,
     /// Optional arguments that were sent as JSON `null`. Null means "not
     /// given" to the engine; an action for which that is not good enough
@@ -371,6 +432,7 @@ fn wanted(kind: ParamKind) -> &'static str {
         ParamKind::Boolean => "true or false",
         ParamKind::Object => "a JSON object",
         ParamKind::ObjectList => "an array of JSON objects",
+        ParamKind::JsonText => "JSON, as a non-empty string or as the object itself",
     }
 }
 
@@ -392,6 +454,8 @@ fn well_formed(kind: ParamKind, value: &Value) -> bool {
         ParamKind::ObjectList => {
             value.as_array().is_some_and(|items| items.iter().all(Value::is_object))
         }
+        // An object was turned into its text before this check.
+        ParamKind::JsonText => value.as_str().is_some_and(|text| !text.trim().is_empty()),
     }
 }
 
@@ -455,6 +519,7 @@ fn check(spec: &Spec, arguments: &Map<String, Value>) -> Result<Checked, Failure
             continue;
         }
         let value = match (param.kind, value) {
+            (ParamKind::JsonText, Value::Object(_)) => Value::String(value.to_string()),
             (ParamKind::UuidList | ParamKind::TextList, Value::String(raw)) => split_list(raw),
             _ => value.clone(),
         };
@@ -492,6 +557,18 @@ pub fn run(
     arguments: &Map<String, Value>,
     actor: &str,
 ) -> Result<Value, Failure> {
+    run_with_host(db, id, arguments, actor, &NoHost)
+}
+
+/// [`run`], with the hosting process's own answers (see [`Host`]). The front
+/// ends that hold credentials call this.
+pub fn run_with_host(
+    db: &Db,
+    id: &str,
+    arguments: &Map<String, Value>,
+    actor: &str,
+    host: &dyn Host,
+) -> Result<Value, Failure> {
     let Some(action) = find(id) else {
         return Err(Failure::new(
             format!("There is no action named `{id}`."),
@@ -504,7 +581,7 @@ pub fn run(
     let spec = &action.spec;
     let (values, nulls, dry_run) = check(spec, arguments)?;
 
-    let mut value = (action.run)(db, &Args { values, nulls, dry_run, actor })?;
+    let mut value = (action.run)(db, &Args { host, values, nulls, dry_run, actor })?;
     if spec.writes {
         if let Some(object) = value.as_object_mut() {
             object.entry("changed").or_insert(Value::Bool(!dry_run));
@@ -529,6 +606,7 @@ fn kind_schema(kind: ParamKind) -> Value {
         ParamKind::Boolean => json!({ "type": "boolean" }),
         ParamKind::Object => json!({ "type": "object" }),
         ParamKind::ObjectList => json!({ "type": "array", "items": { "type": "object" } }),
+        ParamKind::JsonText => json!({ "type": ["string", "object"] }),
     }
 }
 

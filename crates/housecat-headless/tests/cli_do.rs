@@ -149,3 +149,61 @@ fn the_import_subcommands_print_imported_skipped_and_total() {
         serde_json::json!({ "glossary_id": glossary_id, "imported": 0, "skipped": 1, "total": 1 })
     );
 }
+
+/// `character ...` works on the database cards: a card file left in the
+/// project folder is brought in by the first read, and the command line sees
+/// the card the registry's `card_list` sees.
+#[test]
+fn the_character_subcommands_read_the_database_cards() {
+    let dir = TempDir::new();
+    let project_dir = dir.0.join("project");
+    let project_path = project_dir.to_string_lossy().to_string();
+    let project = stdout_json(&headless(
+        &dir,
+        &["do", "project_create", "--name", "cards", "--source-lang", "ja", "--target-lang", "en", "--path", &project_path],
+    ));
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let cards_dir = project_dir.join(".housecat").join("characters").join("main");
+    std::fs::create_dir_all(&cards_dir).unwrap();
+    let file = cards_dir.join("miyako-a1b2c3d4.json");
+    std::fs::write(
+        &file,
+        r#"{"id":"a1b2c3d4","name":"Miyako","group":"main","voiceProfile":{"formality":"formal","speechPatterns":"","pronouns":"watashi","sentenceEndings":"","notes":""},"vocabularyNotes":"","exampleSegmentIds":"[]"}"#,
+    )
+    .unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+
+    let listed = stdout_json(&headless(&dir, &["character", "list-cards", &project_path]));
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+    assert_eq!(listed[0]["name"], "Miyako");
+    assert_eq!(listed[0]["short_id"], "a1b2c3d4");
+    assert_eq!(listed[0]["group"], "main");
+    let through_registry = stdout_json(&headless(&dir, &["do", "card_list", "--project-id", &project_id]));
+    assert_eq!(through_registry["cards"][0]["id"], listed[0]["id"], "one store, one card");
+
+    let got = stdout_json(&headless(&dir, &["character", "get", &project_path, "a1b2c3d4"]));
+    assert_eq!(got["id"], listed[0]["id"]);
+    assert!(got["fields"]["personality"].as_str().unwrap().contains("Pronouns: watashi"), "{got}");
+
+    let made = stdout_json(&headless(
+        &dir,
+        &["character", "create-card", &project_path, "Aoi", "--group", "main", "--formality", "casual", "--notes", "laughs a lot"],
+    ));
+    assert_eq!(made["group"], "main");
+    assert!(made["fields"]["personality"].as_str().unwrap().contains("Formality: casual"), "{made}");
+    let groups = stdout_json(&headless(&dir, &["character", "list-groups", &project_path]));
+    assert_eq!(groups, serde_json::json!([{ "name": "main", "cards": 2 }]));
+    let exported = stdout_json(&headless(&dir, &["character", "export-card", &project_path, "a1b2c3d4"]));
+    assert_eq!(exported["data"]["name"], "Miyako", "{exported}");
+
+    let deleted = stdout_json(&headless(&dir, &["character", "delete-card", &project_path, made["id"].as_str().unwrap()]));
+    assert_eq!(deleted["deleted"], made["id"]);
+    let again = stdout_json(&headless(&dir, &["character", "migrate-files", &project_path]));
+    assert_eq!(again["imported"].as_array().map(Vec::len), Some(0), "{again}");
+    assert_eq!(again["already_present"].as_array().map(Vec::len), Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "the card file was changed");
+
+    let refused = headless(&dir, &["character", "create-group", &project_path, "extras"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--group"), "it says what to do instead");
+}
