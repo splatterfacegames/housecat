@@ -17,6 +17,13 @@ serde_json = "1"
 uuid = { version = "1.11", features = ["v4"] }
 # Only for `--snapshot`, which writes the window's own pixels for a launch check.
 png = "0.18"
+# Only for the self-test's kit journeys (H-35 to H-37): Byron's own fixture
+# exporter makes the kits, Byron's own reader and returns parser check what
+# the window did, and every kit file is hashed before and after. The window
+# itself reads kits only through housecat-core. Same rev as housecat-core.
+byron-formats = { git = "https://github.com/jethac/byron", rev = "bec0123d07e492ef9ff61be9b1d65e01c0be5909" }
+byron-core = { git = "https://github.com/jethac/byron", rev = "bec0123d07e492ef9ff61be9b1d65e01c0be5909" }
+sha2 = "0.10"
 
 # jethaForge's Slint shell, pinned by rev (jethaForge main after PR #79).
 # The slint line must match the one

@@ -736,6 +736,9 @@ pub struct KitSegment {
     pub position: String,
     pub scene_id: String,
     pub status: SegmentStatus,
+    /// The segment's source text, so a screen can show the line beside its
+    /// chunk id.
+    pub source: String,
 }
 
 /// A phase as HouseCat holds it after import.
@@ -766,7 +769,7 @@ pub struct KitSnapshot {
 pub fn list_kit_segments(db: &Database, kit_id: Uuid) -> Result<Vec<KitSegment>> {
     let conn = db.get()?;
     let mut stmt = conn.prepare(
-        "SELECT s.id, s.file_id, s.idx, c.chunk_id, c.position, c.scene_id, s.status
+        "SELECT s.id, s.file_id, s.idx, c.chunk_id, c.position, c.scene_id, s.status, s.source
          FROM byron_segment_chunks c
          JOIN segments s ON s.id = c.segment_id
          WHERE c.kit_id = ?1",
@@ -781,11 +784,12 @@ pub fn list_kit_segments(db: &Database, kit_id: Uuid) -> Result<Vec<KitSegment>>
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut segments = Vec::with_capacity(rows.len());
-    for (segment_id, file_id, index, chunk_id, position, scene_id, status) in rows {
+    for (segment_id, file_id, index, chunk_id, position, scene_id, status, source) in rows {
         let status: SegmentStatus = serde_json::from_value(serde_json::Value::String(status.clone()))
             .map_err(|error| ByronKitError::Stored(format!("segment status {status:?}: {error}")))?;
         segments.push((
@@ -798,6 +802,7 @@ pub fn list_kit_segments(db: &Database, kit_id: Uuid) -> Result<Vec<KitSegment>>
                 position,
                 scene_id,
                 status,
+                source,
             },
         ));
     }

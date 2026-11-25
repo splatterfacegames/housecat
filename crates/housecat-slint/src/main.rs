@@ -8,6 +8,7 @@
 //! It decides nothing about translation data.
 
 mod characters;
+mod kits;
 mod selftest;
 mod workspace;
 
@@ -168,6 +169,8 @@ struct App {
     form: RefCell<Option<(&'static str, Vec<(String, String)>)>>,
     /// What the Characters view is showing.
     characters: RefCell<characters::Characters>,
+    /// What the Kits view is showing.
+    kits: RefCell<kits::Kits>,
     /// Used only by the self-test: whether a step that waits has already
     /// pressed its key, so a retry does not press it again.
     selftest_flag: Cell<bool>,
@@ -518,6 +521,10 @@ impl App {
                     if id.starts_with("card_") {
                         self.card_action_ran(&value);
                     }
+                    // A kit imported from the palette is shown in the Kits view.
+                    if id.starts_with("kit_") && self.window.get_kits_open() {
+                        self.refresh_kits(value.get("kit_id").and_then(serde_json::Value::as_str));
+                    }
                 }
             }
             Err(message) => {
@@ -683,7 +690,10 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             "Characters: a card for each character",
             "Ctrl Shift C",
             "Characters",
-            Box::new(App::open_characters),
+            Box::new(|app| {
+                app.close_kits();
+                app.open_characters();
+            }),
         ),
         action(
             "characters.revisions",
@@ -725,6 +735,15 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             "Characters",
             Box::new(App::close_characters),
         ),
+        // The Kits view (H-35, H-36, H-37).
+        action(
+            "kits.open",
+            "Byron kits: open a kit, compare a newer one, send notes back",
+            "Ctrl Shift B",
+            "Kits",
+            Box::new(App::open_kits),
+        ),
+        action("kits.close", "Back to the translation from the kits", "", "Kits", Box::new(App::close_kits)),
     ];
     // Every registry action the window can supply the arguments for is a
     // command: in the palette (Ctrl+K) and under the Actions menu. Nothing
@@ -779,6 +798,17 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     "characters.export",
                     "characters.discard",
                     "characters.close",
+                ],
+            ),
+            menu(
+                "kits",
+                "Kits",
+                &[
+                    "kits.open",
+                    "action.kit_import",
+                    "action.kit_diff",
+                    "action.returns_export",
+                    "kits.close",
                 ],
             ),
             menu("actions", "Actions", &registry_items),
@@ -847,6 +877,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         autosave: slint::Timer::default(),
         form: RefCell::new(None),
         characters: RefCell::new(characters::Characters::default()),
+        kits: RefCell::new(kits::Kits::default()),
         selftest_flag: Cell::new(false),
     });
     let window = &app.window;
@@ -893,6 +924,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The form was opened from a view that may now be hidden.
             if app.window.get_characters_open() {
                 app.window.invoke_focus_cards();
+            }
+            if app.window.get_kits_open() {
+                app.window.invoke_focus_kits();
             }
         }
     });
@@ -944,6 +978,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.close_characters();
         }
     });
+    // The Kits view (H-35, H-36, H-37).
+    macro_rules! on_kits {
+        ($setter:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
+            let weak = Rc::downgrade(&app);
+            window.$setter(move |$($arg),*| {
+                if let Some($app) = weak.upgrade() {
+                    $body;
+                }
+            });
+        }};
+    }
+    on_kits!(on_kit_chosen, |app, index| app.choose_kit(index.max(0) as usize));
+    on_kits!(on_kit_import, |app| app.import_kit());
+    on_kits!(on_kit_segment_chosen, |app, index| app.choose_kit_segment(index.max(0) as usize));
+    on_kits!(on_kit_segment_activated, |app, index| app.translate_kit_segment(index.max(0) as usize));
+    on_kits!(on_kit_record_chosen, |app, index| app.choose_kit_record(index.max(0) as usize));
+    on_kits!(on_kit_about_chosen, |app, about| app.choose_note_about(about));
+    on_kits!(on_kit_note_add, |app| app.add_kit_note());
+    on_kits!(on_kit_note_chosen, |app, index| app.choose_kit_note(index.max(0) as usize));
+    on_kits!(on_kit_note_delete, |app, index| app.delete_kit_note(index.max(0) as usize));
+    on_kits!(on_kit_returns_export, |app| app.export_kit_returns());
+    on_kits!(on_kit_compare, |app| app.compare_kit());
+    on_kits!(on_kit_change_chosen, |app, index| app.choose_kit_change(index.max(0) as usize));
+    on_kits!(on_kits_close, |app| app.close_kits());
+
     let weak = Rc::downgrade(&app);
     window.on_row_selected(move |index| {
         if let Some(app) = weak.upgrade() {

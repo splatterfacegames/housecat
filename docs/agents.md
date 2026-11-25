@@ -80,7 +80,7 @@ Actions in the registry follow these rules, and tests hold them to it
 | `kit_note_list` | H-37 | no | `project_id` | `count`, `notes` |
 | `kit_note_delete` | H-37 | yes | `note_id` | `deleted`; a note that is not there gives `changed: false` |
 | `returns_export` | H-37 | yes | `kit_id`, `out` (a file outside any `.byron` folder) | `path`, `notes`, `fact_notes`, `chunk_notes` |
-| `kit_segment_list` | H-37 | no | `kit_id` | `count`, `segments`, each with its `segment_id`, `chunk_id`, `scene_id`, `position` and `status` |
+| `kit_segment_list` | H-37 | no | `kit_id` | `count`, `segments`, each with its `segment_id`, `chunk_id`, `scene_id`, `position`, `status` and `source` |
 | `kit_record_list` | H-37 | no | `kit_id` | `count`, `records`, each with its `kind` (`entity`, `alias`, `fact`), Byron `id` and `row` |
 | `tm_create` | H-12 | yes | `name`, `source_lang`, `target_lang`, `tm_type` (`project` by default, or `master`) | `id`, `tm`; the same name, languages and type again returns the existing one |
 | `glossary_create` | H-15 | yes | `name`, `source_lang`, `target_lang` | `id`, `glossary`; the same name and languages again returns the existing one |

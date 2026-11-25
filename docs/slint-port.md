@@ -451,6 +451,77 @@ journeys passed. The first run, before H-04: 10 steps, 2 of 2 journeys passed;
 a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
 has not run on the Linux runner yet.
 
+### Byron kits (H-35, H-36, H-37)
+
+**Ctrl+Shift+B**, "Byron kits: open a kit, compare a newer one, send notes
+back" in the palette, or the Kits menu shows the Kits view over the
+translation (`ui/kits.slint`; the glue is `src/kits.rs`). Escape goes back.
+Opening it closes the Characters view (refused while a card has unsaved
+edits), and Ctrl+Shift+C closes the Kits view. Four columns:
+
+- **The project's kits**, then **Import a kit folder**: the path is typed and
+  Enter runs `kit_import` on the open project. A refusal (an Author archive, a
+  folder that is not a kit, a private lane) is shown as the core's
+  `{error, next}` under the field. Importing the same folder again says it is
+  already imported and writes nothing.
+- **Segments and chunk ids** (`kit_segment_list`, which now also returns each
+  segment's `source`), then **Facts and entities** (`kit_record_list`). Enter
+  on a segment opens it in the translation with the target editor ready, so
+  a kit line is translated and confirmed like any other.
+- **Notes for the author**: what the note is about (the segment, its chunk,
+  or the fact; Left and Right change it, choosing a segment or a fact sets
+  it), the note (Enter adds it with `kit_note_add`), the kit's notes
+  (`kit_note_list`; Delete runs `kit_note_delete`), and **Send the notes back
+  to**: a path, and Enter runs `returns_export`. Core refuses a path inside
+  any `.byron` folder.
+- **A newer kit**: a folder, and Enter runs `kit_diff`. The list is every
+  affected segment that is delivered (translated, reviewed or approved), each
+  with its chunk id, position, status and Byron's reasons; the summary counts
+  the affected lines that are not delivered and the newer kit's chunks with
+  no segment, and states how Byron matches.
+
+Every read and write in the view is a registry action; the view reads no kit
+file and holds no kit logic. The registry's own palette entries for the kit
+actions (the action form) still work, and a kit imported from there is shown
+in the view if it is open.
+
+Not built: choosing a kit folder with a native dialog (paths are typed),
+showing a fact's full row, editing a note (delete and add again), the glossary
+and voice panels a kit brings, and a reimport of the newer kit after a
+compare (that is a fresh `kit_import`).
+
+**H-35, H-36 and H-37** are self-test journeys, driven by keys only. The kits
+are written by Byron's own fixture exporter (`byron_formats::fixture`), and an
+Author archive by `byron_formats::export_series` at Author scope; every file
+of the three folders is hashed (SHA-256) before the view sees them.
+
+- H-35: Ctrl+Shift+B opens an empty view; the archive typed as the kit folder
+  is refused with Byron's reason ("not a kit") and the core's next step, and
+  the database is unchanged; the kit folder is imported (one kit in the
+  database, one file per scene); the segment list equals both the database's
+  and `read_kit`'s chunk ids in order; the facts listed equal `read_kit`'s;
+  Enter again writes nothing. Its last step runs after H-37: every file of
+  the three Byron folders hashes as before, none added or removed, and no
+  other `.byron` folder exists in the run.
+- H-36: Enter on the kit's first segment opens it in the translation, where
+  it is typed and confirmed with Ctrl+Enter (reviewed in the database); after
+  Ctrl+Shift+B, Tab, End and Enter the last segment is typed and left a draft
+  (not delivered). The newer folder is compared by keys; the database and both
+  kits are unchanged. The list is exactly the chunk ids of
+  `byron_formats::affected_chunks(old, new)` whose segment is delivered, and
+  the step also requires at least one affected line that is not delivered, so
+  the filter is shown to work. (The fixture kit has two segments, one per
+  scene, and the revision touches both.)
+- H-37: Enter on a fact goes to the note; the stored note is on that fact.
+  A note typed after choosing a segment is sent as `segment_id` and stored on
+  its chunk; Right on the choice sends the next one as `chunk`. Core stores
+  both alike (target the chunk, with the segment it came from), so the two
+  differ only in how the window addresses them. Delete in the
+  notes list removes one. A returns path inside the kit is refused and
+  nothing is written there; a path outside writes a file that Byron's
+  `parse_translator_notes` accepts, every row `v` 1, with exactly the
+  database's note ids, targets and texts.
+
 ## IME check (automated)
 
 `crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`

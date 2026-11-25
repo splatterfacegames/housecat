@@ -438,6 +438,11 @@ fn kit_segments_and_records_can_be_listed() {
     let first = &segments["segments"][0];
     assert!(first["chunk_id"].as_str().is_some_and(|id| !id.is_empty()), "{first}");
     assert!(first["segment_id"].as_str().is_some(), "{first}");
+    // Each row carries its line, as the segment holds it, for a screen to show.
+    let segment_id = Uuid::parse_str(first["segment_id"].as_str().unwrap()).unwrap();
+    let stored = housecat_core::db::SegmentRepository::new(&w.db).get_segment(&segment_id).unwrap().unwrap();
+    assert!(!stored.source.is_empty());
+    assert_eq!(first["source"], json!(stored.source), "{first}");
 
     let records = run(&w, "kit_record_list", json!({ "kit_id": kit_id })).unwrap();
     let fact = records["records"]
