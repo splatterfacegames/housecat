@@ -1,8 +1,7 @@
-//! HouseCat's desktop shell on jethaForge's Slint shell.
-//!
-//! Slice 1: project open, file open, the segment grid, target editing and
-//! confirm. Everything else is still only in the Tauri + React shell; see
-//! docs/slint-port.md for the slice plan and what each slice maps to.
+// A release build is a windowed app: no console window behind it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! HouseCat's desktop app on jethaForge's Slint shell.
 //!
 //! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
 //! It decides nothing about translation data.
@@ -14,6 +13,8 @@ mod review;
 mod plurals;
 mod jobs;
 mod selftest;
+mod selftest_corpus;
+mod selftest_live;
 mod settings;
 mod tm;
 mod workspace;
@@ -70,11 +71,14 @@ struct Options {
     /// action form on start, so an outside check (the IME and screen-reader
     /// harness) finds its fields.
     open: Option<String>,
+    /// `--where`: print where this run's data and credentials would be, as
+    /// JSON on stdout, and exit without opening anything.
+    where_only: bool,
 }
 
 fn options() -> Options {
     let mut options = Options {
-        db: std::env::var_os("HOUSECAT_DB").map(PathBuf::from),
+        db: std::env::var_os("HOUSECAT_DB").filter(|value| !value.is_empty()).map(PathBuf::from),
         dark: false,
         open_project: None,
         hold: None,
@@ -83,6 +87,7 @@ fn options() -> Options {
         selftest: None,
         journeys: Vec::new(),
         open: None,
+        where_only: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -95,6 +100,7 @@ fn options() -> Options {
             "--confirm-with" => options.confirm_with = args.next(),
             "--selftest" => options.selftest = args.next().map(PathBuf::from),
             "--open" => options.open = args.next(),
+            "--where" => options.where_only = true,
             // After `--selftest <dir>`, bare words are journey ids.
             id if options.selftest.is_some() && !id.starts_with('-') => options.journeys.push(id.to_string()),
             other => eprintln!("ignoring unknown argument {other}"),
@@ -1345,6 +1351,53 @@ fn write_snapshot(window: &AppWindow, path: &std::path::Path) -> Result<(), Box<
     Ok(())
 }
 
+/// Where this run keeps its data, resolved as the Tauri app resolved it:
+/// `--db` or `HOUSECAT_DB` names the database, `HOUSECAT_DATA_DIR` the folder
+/// for backups and logs, and with neither it is the platform default
+/// (`%APPDATA%\housecat\HouseCat\data` on Windows), so an existing
+/// install's data is found.
+///
+/// `HOUSECAT_CREDENTIAL_SERVICE` stores this run's keys under another
+/// service name than `com.housecat.app`. With `HOUSECAT_SELFTEST` set (as the
+/// self-test and the install check set it) the run is refused unless both the
+/// data and the credentials are away from the real ones.
+fn data_location(options: &Options) -> Result<housecat_core::init::DataLocation, String> {
+    use housecat_core::init;
+    if let Some(service) = std::env::var("HOUSECAT_CREDENTIAL_SERVICE").ok().filter(|name| !name.trim().is_empty()) {
+        if service.trim() == housecat_core::secrets::SERVICE {
+            return Err(format!("HOUSECAT_CREDENTIAL_SERVICE must not be the real service name {}", housecat_core::secrets::SERVICE));
+        }
+        housecat_core::secrets::use_isolated_service(service.trim());
+    }
+    let location = init::resolve_data_location(options.db.clone()).map_err(|error| error.to_string())?;
+    let isolated_run = options.selftest.is_some() || std::env::var_os(init::SELFTEST_ENV).is_some();
+    if isolated_run {
+        init::ensure_selftest_is_isolated(&location, &init::real_data_roots())
+            .map_err(|error| format!("{error} (this run resolved to {})", location.data_dir.display()))?;
+        if !housecat_core::secrets::is_isolated() {
+            return Err("refusing to run on the real credentials: set HOUSECAT_CREDENTIAL_SERVICE to a test service name".into());
+        }
+    }
+    Ok(location)
+}
+
+/// What `--where` prints: the resolved folders, the credential service, and
+/// which provider keys that service holds (never a key itself).
+fn where_json(location: &housecat_core::init::DataLocation) -> String {
+    let keys: serde_json::Map<String, serde_json::Value> = housecat_core::services::settings::stored_keys()
+        .into_iter()
+        .map(|(provider, stored)| (provider.to_string(), serde_json::Value::Bool(stored)))
+        .collect();
+    serde_json::json!({
+        "data_dir": location.data_dir,
+        "db_path": location.db_path,
+        "isolated": location.isolated,
+        "credential_service": housecat_core::secrets::service_name(),
+        "keys_stored": keys,
+    })
+    .to_string()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = options();
     if let Some(dir) = options.selftest.clone() {
@@ -1369,7 +1422,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // deleted on exit.
         housecat_core::secrets::use_isolated_service(&format!("com.housecat.selftest.{}", std::process::id()));
     }
-    let db = housecat_core::init::initialize_database(options.db.clone())
+    let location = match data_location(&options) {
+        Ok(location) => location,
+        Err(message) => {
+            eprintln!("housecat-slint: {message}");
+            std::process::exit(2);
+        }
+    };
+    if options.where_only {
+        println!("{}", where_json(&location));
+        return Ok(());
+    }
+    housecat_core::init::set_active_location(&location);
+    let db = housecat_core::init::initialize_database_at(&location)
         .map_err(|error| format!("opening the database: {error}"))?;
     let workspace = Rc::new(RefCell::new(Workspace::new(std::sync::Arc::new(db))?));
 

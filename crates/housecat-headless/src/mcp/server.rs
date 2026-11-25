@@ -2105,8 +2105,11 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         // with `error` and `next`, not a protocol error.
         let (is_error, body) = structured_result(&mcp, "file_export", &params).await;
         assert!(is_error, "{body}");
-        assert!(body["error"].as_str().unwrap().contains("Unsupported export format"), "{body}");
-        assert!(body["next"].as_str().unwrap().contains("file_export_preserved"), "{body}");
+        // A Word document goes to the same preserved engine, so a legacy one
+        // is refused the same way, naming its conversion.
+        assert!(body["error"].as_str().unwrap().starts_with("legacy_project: "), "{body}");
+        assert!(body["error"].as_str().unwrap().contains("convert_legacy_docx_project"), "{body}");
+        assert!(body["next"].as_str().unwrap().contains("xliff"), "{body}");
         assert!(!out.exists());
         // A required argument missing is invalid params, before the service.
         let mut incomplete = JsonObject::new();

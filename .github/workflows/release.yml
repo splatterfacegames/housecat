@@ -96,14 +96,25 @@ jobs:
           fi
           if command -v sha256sum >/dev/null; then sha256sum "$archive" > "checksums-${{ matrix.name }}.txt"; else shasum -a 256 "$archive" > "checksums-${{ matrix.name }}.txt"; fi
           echo "ARCHIVE=dist-release/$archive" >> "$GITHUB_ENV"
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+          msi="dist-release/housecat-${{ github.ref_name }}-Windows-x64.msi"
+          bash scripts/build-msi.sh crates/housecat-slint/target/release/housecat-slint.exe target/release/housecat-headless.exe "$msi"
+          sha256sum "$msi" >> "dist-release/checksums-${{ matrix.name }}.txt"
+          echo "INSTALLER=$msi" >> "$GITHUB_ENV"
       - name: Attach to the draft release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ github.ref_name }}
           name: HouseCat ${{ github.ref_name }}
-          body: The desktop app (housecat-slint) and the command line and MCP server (housecat-headless), with SHA-256 checksums. Review docs/releasing.md before publishing.
+          body: The desktop app (housecat-slint) and the command line and MCP server (housecat-headless), with SHA-256 checksums, and a per-user Windows installer (.msi). Review docs/releasing.md before publishing.
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             ${{ env.ARCHIVE }}
+            ${{ env.INSTALLER }}
             dist-release/checksums-${{ matrix.name }}.txt
