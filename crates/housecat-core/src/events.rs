@@ -9,7 +9,7 @@
 //! IPC contract with its frontend. `new-files-detected` and
 //! `git-status-changed` are listened for by name in the React code, and the
 //! payload structs serialize to exactly the JSON the frontend expects
-//! (`src/types/project.ts`). Do not rename fields.
+//! (the old React app's `src/types/project.ts`). Do not rename fields.
 
 use serde::{Deserialize, Serialize};
 
