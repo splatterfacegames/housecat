@@ -846,23 +846,21 @@ fn a_stale_confirm_with_a_new_text_writes_nothing() {
     assert!(units(&fx).is_empty());
 }
 
-/// A repeated line confirmed with the same text is not learned twice: the
-/// memory keeps one unit for the pair, and the second receipt says so.
+/// Each confirmed line is one unit, a repeat included; confirming the same
+/// line again adds nothing.
 #[test]
-fn a_repeat_confirmed_with_the_same_text_is_learned_once() {
+fn each_confirmed_line_is_one_unit_and_a_reconfirm_adds_nothing() {
     let fx = fixture();
     memory(&fx, "project", TmType::Project, Some((0, false)));
     let first = segment(&fx, 0, "また明日。", "See you tomorrow.", true);
     let repeat = segment(&fx, 1, "また明日。", "See you tomorrow.", true);
 
-    let one = confirm_segment(&fx.db, &request(first.id)).unwrap();
-    let two = confirm_segment(&fx.db, &request(repeat.id)).unwrap();
+    assert!(confirm_segment(&fx.db, &request(first.id)).unwrap().learned);
+    assert!(confirm_segment(&fx.db, &request(repeat.id)).unwrap().learned);
+    assert_eq!(units(&fx).len(), 2);
 
-    assert!(one.learned, "{one:?}");
-    assert!(two.status_changed && !two.learned, "{two:?}");
-    assert_eq!(units(&fx).len(), 1);
-    // A different translation of the same line is a new unit.
-    let other = segment(&fx, 2, "また明日。", "Until tomorrow.", true);
-    assert!(confirm_segment(&fx.db, &request(other.id)).unwrap().learned);
+    let again = confirm_segment(&fx.db, &request(repeat.id)).unwrap();
+    assert!(!again.status_changed && !again.learned, "{again:?}");
+    assert!(again.tm.is_some(), "{again:?}");
     assert_eq!(units(&fx).len(), 2);
 }

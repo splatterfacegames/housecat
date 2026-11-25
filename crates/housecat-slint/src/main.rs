@@ -353,6 +353,9 @@ impl App {
         use housecat_core::services::confirm::NotLearned;
         let workspace = self.workspace.borrow();
         let text = match &workspace.last_confirm {
+            _ if workspace.last_confirm_unchanged => {
+                "Already confirmed with this text. Nothing changed and nothing new was learned.".to_string()
+            }
             None => String::new(),
             Some(receipt) if receipt.learned => "Confirmed. The project memory learned this line.".to_string(),
             Some(receipt) => match receipt.not_learned {

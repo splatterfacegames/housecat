@@ -320,9 +320,8 @@ pub fn add_segment_to_tm(
 ///    blank source ⇒ [`TmWriteError::EmptySource`].
 /// 4. A unit already recording this segment at this revision is returned
 ///    with `created: false` if its text matches, and is
-///    [`TmWriteError::ProvenanceMismatch`] if it does not. A unit in the
-///    memory with the same source, target and voice scope (a repeated line,
-///    confirmed again) is returned the same way: a pair is learned once.
+///    [`TmWriteError::ProvenanceMismatch`] if it does not. Another line
+///    with the same text is a new unit: each confirmed line is one unit.
 /// 5. Otherwise the unit is built as [`add_segment_to_tm`] builds one —
 ///    context, voice scope, project and file provenance — with
 ///    `origin = "confirm"`, `created_by` = the actor, and the four
@@ -391,24 +390,6 @@ pub fn confirm_to_tm_in_tx(
         });
     }
 
-    // 4b. The same pair in the same voice is already in this memory (the
-    // line repeats one confirmed earlier): it is not learned twice.
-    let scope = normalize_scope(confirmed.voice.clone());
-    if let Some(existing) = tm_repo::find_tu_with_text(
-        tx,
-        &tm_id,
-        confirmed.source,
-        confirmed.target,
-        scope.character_key.as_deref(),
-        scope.phase_key.as_deref(),
-    )? {
-        return Ok(Some(TmWriteReceipt {
-            tm_id,
-            tu_id: existing.id,
-            created: false,
-        }));
-    }
-
     // 5. Build and insert on the caller's transaction.
     let project = find_project_provenance(tx, &confirmed.project_id)?
         .ok_or(TmWriteError::ProjectNotFound(confirmed.project_id))?;
@@ -423,6 +404,7 @@ pub fn confirm_to_tm_in_tx(
         confirmed.context_next.map(str::to_string),
     );
 
+    let scope = normalize_scope(confirmed.voice.clone());
     tu.voice_character_key = scope.character_key;
     tu.voice_phase_key = scope.phase_key;
 

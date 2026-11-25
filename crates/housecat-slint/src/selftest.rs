@@ -157,7 +157,7 @@ const STEPS: &[Step] = &[
     step("H-11", "Ctrl+1 puts the first match in the target and confirms nothing", ctrl_digit_inserts_a_match),
     step("H-12", "Ctrl+Enter confirms and teaches the project memory exactly one unit", confirm_teaches_one_unit),
     step("H-12", "a confirmed line comes back for its repeat, from the project memory", repeat_is_offered_from_the_project_memory),
-    step("H-12", "confirming a line the memory already holds adds nothing to it", confirming_a_known_line_teaches_nothing_new),
+    step("H-12", "the repeat is its own unit, and confirming a line again adds nothing", confirming_a_known_line_teaches_nothing_new),
 ];
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
@@ -491,15 +491,23 @@ fn repeat_is_offered_from_the_project_memory(app: &App, _dir: &Path) -> Result<S
 }
 
 fn confirming_a_known_line_teaches_nothing_new(app: &App, _dir: &Path) -> Result<String, String> {
+    // The repeat is a line of its own: inserting the match and confirming it
+    // teaches one unit for it, as every confirmed line does.
     chord(app, Key::Control, "1");
     chord(app, Key::Control, Key::Return);
     let stored = stored(app)?;
     check(stored[4].status == SegmentStatus::Reviewed && stored[4].target == "See you tomorrow.", format!("line 5 is {:?}", stored[4].target))?;
+    check(memory_units(app, PROJECT_MEMORY)?.len() == 3, "confirming the repeat did not teach its line")?;
+    // Confirming the same line again adds nothing, and the pane says so.
+    app.window.invoke_focus_grid();
+    press(app, Key::End);
+    check(app.window.get_current_row() == 4, format!("row {} is selected", app.window.get_current_row()))?;
+    chord(app, Key::Control, Key::Return);
     let units = memory_units(app, PROJECT_MEMORY)?;
-    check(units.len() == 2, format!("the project memory holds {} units: the known line was added again", units.len()))?;
+    check(units.len() == 3, format!("the project memory holds {} units: the confirmed line was added again", units.len()))?;
     let said = app.window.get_tm_learned().to_string();
-    check(said.contains("already held"), format!("the pane says {said:?}"))?;
-    Ok(format!("still 2 units; {said:?}"))
+    check(said.contains("nothing new was learned"), format!("the pane says {said:?}"))?;
+    Ok(format!("one unit per confirmed line (3); confirming line 5 again added none; {said:?}"))
 }
 
 fn database(app: &App) -> std::sync::Arc<Database> {

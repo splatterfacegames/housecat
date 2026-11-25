@@ -139,6 +139,9 @@ pub struct Workspace {
     /// What the last confirm did, for the status line: whether the project
     /// memory learned the line, and why not when it did not.
     pub last_confirm: Option<ConfirmReceipt>,
+    /// The last confirm found the line already confirmed with this text and
+    /// wrote nothing.
+    pub last_confirm_unchanged: bool,
 }
 
 impl Workspace {
@@ -151,6 +154,7 @@ impl Workspace {
             file: None,
             segments: Vec::new(),
             last_confirm: None,
+            last_confirm_unchanged: false,
         };
         workspace.refresh_projects()?;
         Ok(workspace)
@@ -443,8 +447,10 @@ impl Workspace {
         // A confirmed line confirmed again unchanged writes nothing, not even
         // a ledger operation.
         if segment.target == text && segment.target_present && segment.status == SegmentStatus::Reviewed {
+            self.last_confirm_unchanged = true;
             return Ok(false);
         }
+        self.last_confirm_unchanged = false;
         let segment_id = segment.id;
         let request = ConfirmRequest {
             segment_id,
