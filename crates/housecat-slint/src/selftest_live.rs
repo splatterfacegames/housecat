@@ -4,7 +4,7 @@
 //! With `HOUSECAT_LIVE_MT_ENDPOINT` naming the logging proxy
 //! (`checks/live-mt/proxy.py`), the self-test appends these steps. They run
 //! after every journey, on the cast the H-22 steps built:
-//! - **H-17:** a draft of a line of Ren's with his card, then one without it.
+//! - **H-17:** a draft of a line of Hana's with her card, then one without it.
 //!   Neither is inserted, and the line is unchanged.
 //! - **H-20:** a voice check of Hana's confirmed line. It is advice only, and
 //!   the line is unchanged.
@@ -38,8 +38,8 @@ pub fn steps() -> Vec<Step> {
         return Vec::new();
     }
     vec![
-        Step::new("H-17", "live: the cast's project and Ren's line are open; Ctrl+Shift+T", open_draft),
-        Step::new("H-17", "live: with Ren's card, a real model drafts the line; Escape inserts nothing", draft_with_card),
+        Step::new("H-17", "live: the cast's project and Hana's first line are open; Ctrl+Shift+T", open_draft),
+        Step::new("H-17", "live: with Hana's card, a real model drafts the line; Escape inserts nothing", draft_with_card),
         Step::new("H-17", "live: Ctrl+Shift+T again", reopen_draft),
         Step::new("H-17", "live: without the card, a real model drafts the line; Escape inserts nothing", draft_without_card),
         Step::new("H-20", "live: a real model checks Hana's confirmed line; advice only", voice_check),
@@ -75,7 +75,8 @@ fn open_cast(app: &App) -> Result<(), String> {
     open_named_file(app, "cast.vtt")
 }
 
-const REN_ROW: usize = 2;
+/// Hana's first line: her card is the one the cast steps fill in.
+const DRAFT_ROW: usize = 0;
 const HANA_ROW: usize = 1;
 
 fn open_draft(app: &App, _dir: &Path) -> Result<String, String> {
@@ -88,14 +89,14 @@ fn open_draft(app: &App, _dir: &Path) -> Result<String, String> {
     }
     open_cast(app)?;
     app.window.invoke_focus_grid();
-    app.window.invoke_select_row(REN_ROW as i32);
+    app.window.invoke_select_row(DRAFT_ROW as i32);
     control_shift(app, "T");
-    Ok(format!("line {}, Ctrl+Shift+T, endpoint {endpoint}", REN_ROW + 1))
+    Ok(format!("line {}, Ctrl+Shift+T, endpoint {endpoint}", DRAFT_ROW + 1))
 }
 
 fn reopen_draft(app: &App, _dir: &Path) -> Result<String, String> {
     app.window.invoke_focus_grid();
-    app.window.invoke_select_row(REN_ROW as i32);
+    app.window.invoke_select_row(DRAFT_ROW as i32);
     control_shift(app, "T");
     Ok("Ctrl+Shift+T".into())
 }
@@ -103,7 +104,7 @@ fn reopen_draft(app: &App, _dir: &Path) -> Result<String, String> {
 /// Choose `entry`, wait for the draft, record it, and leave with Escape.
 fn draft(app: &App, dir: &Path, entry: &str, key: &str) -> Result<String, String> {
     picker_ready(app)?;
-    let before = cast_segments(app)?[REN_ROW].clone();
+    let before = cast_segments(app)?[DRAFT_ROW].clone();
     let titles = picker_titles(app);
     if titles.iter().any(|title| title.starts_with("Draft")) {
         picker_go_to(app, entry)?;
@@ -120,7 +121,7 @@ fn draft(app: &App, dir: &Path, entry: &str, key: &str) -> Result<String, String
         dir,
     );
     press(app, Key::Escape);
-    let after = cast_segments(app)?[REN_ROW].clone();
+    let after = cast_segments(app)?[DRAFT_ROW].clone();
     check(
         after.target == before.target && after.status == before.status && after.revision == before.revision,
         "the draft changed the line",
