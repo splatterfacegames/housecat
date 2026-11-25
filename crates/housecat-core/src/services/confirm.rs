@@ -184,6 +184,11 @@ pub struct ConfirmRequest {
     /// set, the named memory is *checked*, not chosen: an ineligible one is
     /// an error and the confirm does not happen.
     pub policy: Option<ConfirmTmPolicy>,
+    /// Confirm with this target text. When it differs from the row's, the
+    /// text is set by the same journalled operation that changes the status,
+    /// and that is the text the memory learns; a failure takes both with it.
+    /// `None` confirms what the row holds.
+    pub target: Option<String>,
 }
 
 /// What a confirm did.
@@ -354,9 +359,12 @@ pub(crate) fn confirm_segment_with_failpoint(
         expected_revision: expected,
         patch: SegmentPatchV2 {
             // A confirmation is a status change. The target is the row's and
-            // is kept — never restated, so its presence cannot be lost on the
-            // way through.
-            target: TargetChangeV2::Keep,
+            // is kept, never restated, so its presence cannot be lost on the
+            // way through, unless the caller confirms with a new text.
+            target: match &request.target {
+                Some(text) if *text != segment_row.target => TargetChangeV2::Set(text.clone()),
+                _ => TargetChangeV2::Keep,
+            },
             status: FieldChange::Set(CONFIRMED_STATUS),
             ..SegmentPatchV2::default()
         },

@@ -158,6 +158,7 @@ pub(crate) fn confirm_segment_outcome(
     match confirm_segment_service(
         db,
         &ConfirmRequest {
+            target: None,
             segment_id: uuid,
             actor_id: ActorId(DESKTOP_ACTOR_ID.to_string()),
             operation_id: OperationId(Uuid::new_v4()),
@@ -187,6 +188,7 @@ pub(crate) fn confirm_segment_inner(
     confirm_segment_service(
         db,
         &ConfirmRequest {
+            target: None,
             segment_id: uuid,
             actor_id: ActorId(DESKTOP_ACTOR_ID.to_string()),
             operation_id: OperationId(Uuid::new_v4()),
