@@ -1,13 +1,13 @@
 [workspace]
-members = ["src-tauri", "crates/housecat-core", "crates/housecat-headless"]
+members = ["crates/housecat-core", "crates/housecat-headless"]
 resolver = "2"
 # The Slint shell is its own workspace: Slint, Skia and wgpu need the dependency
 # versions jethaForge locks, and the Tauri tree must not be re-resolved for them.
 exclude = ["crates/housecat-slint"]
 
-# Release profile lives at the workspace root: cargo ignores `[profile.*]`
-# in non-root members, so this mirrors src-tauri/Cargo.toml verbatim to keep
-# `tauri build` output identical to the pre-workspace layout.
+# Release profile for the workspace's binaries (housecat-headless). The
+# desktop app is crates/housecat-slint, its own workspace with its own
+# profile.
 [profile.release]
 panic = "abort"
 codegen-units = 1

@@ -310,7 +310,7 @@ fn nothing_else_names_the_retired_speaker_link_table() {
     // Old-database fixtures are data, not code.
     let fixtures = root.join("crates/housecat-core/tests/fixtures");
     let mut offenders = Vec::new();
-    let mut stack = vec![root.join("crates"), root.join("src-tauri/src")];
+    let mut stack = vec![root.join("crates")];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {

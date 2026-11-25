@@ -1,4 +1,4 @@
-name: Release installers
+name: Release builds
 
 on:
   push:
@@ -13,12 +13,11 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: true
 
 jobs:
-  bundle:
+  build:
     name: ${{ matrix.name }}
-    # Linux uses the org's self-hosted runner; Windows and macOS installers
-    # can only be built on matching hosted runners — if org quota is
-    # exhausted those legs queue instead of silently emitting Linux
-    # artifacts under the wrong platform name.
+    # Linux uses the org's self-hosted runner; Windows and macOS builds need
+    # matching hosted runners. If the org's quota is exhausted those legs
+    # queue instead of emitting Linux artifacts under the wrong name.
     runs-on: ${{ matrix.runner }}
     environment: release
     strategy:
@@ -27,10 +26,13 @@ jobs:
         include:
           - name: Linux
             runner: [self-hosted, linux, x64]
+            archive: tar.gz
           - name: Windows
             runner: windows-latest
+            archive: zip
           - name: macOS
             runner: macos-15
+            archive: tar.gz
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -47,85 +49,61 @@ jobs:
         env:
           HOUSECAT_BYRON_DEPLOY_KEY: ${{ secrets.HOUSECAT_BYRON_DEPLOY_KEY }}
         run: bash scripts/configure-byron-auth.sh
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 24.15.0
-          cache: npm
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
-          toolchain: 1.88.0
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: .
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+          toolchain: stable
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           sudo -n apt-get update
-          sudo -n apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            file \
-            build-essential
-      - run: npm ci
-      - name: Verify release tag and application versions
+          sudo -n apt-get install -y libfontconfig1-dev libxkbcommon-dev pkg-config build-essential
+      - name: Verify the release tag matches the application versions
+        shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: node scripts/verify-release-version.mjs
-      - name: Verify the locked backend at the declared MSRV
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
-      - name: Clear stale bundle artifacts
-        # The self-hosted runner reuses its workspace, so bundles from an
-        # earlier tag could otherwise be re-uploaded and re-checksummed.
+        run: |
+          want="${RELEASE_TAG#v}"
+          for manifest in crates/housecat-slint/Cargo.toml crates/housecat-headless/Cargo.toml; do
+            have=$(sed -n 's/^version = "\(.*\)"/\1/p' "$manifest" | head -1)
+            if [ "$have" != "$want" ]; then
+              echo "::error::$manifest is version $have; the tag says $want"
+              exit 1
+            fi
+          done
+      - name: Build the desktop app and the command line
         shell: bash
-        run: rm -rf target/release/bundle
-      - name: Build and attach installers (Linux and Windows)
-        if: runner.os != 'macOS'
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Signing is opt-in. See docs/releasing.md; empty values produce
-          # intentionally unsigned public artifacts.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: HouseCat ${{ github.ref_name }}
-          releaseBody: Installers and SHA-256 checksums are attached. Review docs/releasing.md before publishing.
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-      - name: Build and attach macOS installer
-        if: runner.os == 'macOS'
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Apple signing and notarization credentials are scoped to this
-          # macOS-only step; Linux and Windows never receive them.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: HouseCat ${{ github.ref_name }}
-          releaseBody: Installers and SHA-256 checksums are attached. Review docs/releasing.md before publishing.
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-      - name: Generate SHA-256 checksum
+        run: |
+          rm -rf dist-release
+          cargo build --release --locked --manifest-path crates/housecat-slint/Cargo.toml
+          cargo build --release --locked -p housecat-headless
+      - name: Package
         shell: bash
-        run: node scripts/write-checksums.mjs "${{ matrix.name }}"
-      - name: Upload SHA-256 checksum to draft release
-        # gh is not guaranteed on the self-hosted runner; this action needs
-        # only the GITHUB_TOKEN.
+        run: |
+          name="housecat-${{ github.ref_name }}-${{ matrix.name }}"
+          mkdir -p "dist-release/$name"
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          cp "crates/housecat-slint/target/release/housecat-slint$ext" "dist-release/$name/"
+          cp "target/release/housecat-headless$ext" "dist-release/$name/"
+          cp README.md "dist-release/$name/"
+          cd dist-release
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "$name.zip" "$name" >/dev/null
+            archive="$name.zip"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            archive="$name.tar.gz"
+          fi
+          if command -v sha256sum >/dev/null; then sha256sum "$archive" > "checksums-${{ matrix.name }}.txt"; else shasum -a 256 "$archive" > "checksums-${{ matrix.name }}.txt"; fi
+          echo "ARCHIVE=dist-release/$archive" >> "$GITHUB_ENV"
+      - name: Attach to the draft release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ github.ref_name }}
+          name: HouseCat ${{ github.ref_name }}
+          body: The desktop app (housecat-slint) and the command line and MCP server (housecat-headless), with SHA-256 checksums. Review docs/releasing.md before publishing.
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: checksums-${{ matrix.name }}.txt
+          files: |
+            ${{ env.ARCHIVE }}
+            dist-release/checksums-${{ matrix.name }}.txt
