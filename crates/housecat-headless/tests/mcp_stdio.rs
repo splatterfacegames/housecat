@@ -116,6 +116,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_batch_v2",
     "segment_grid_v2",
     "segment_undo_v2",
+    "segment_mt_draft",
     "card_stale_lines",
     "card_rework_queue",
     "segment_voice_check",

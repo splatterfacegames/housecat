@@ -513,6 +513,7 @@ mod tests {
         "segment_batch_v2",
         "segment_grid_v2",
         "segment_undo_v2",
+        "segment_mt_draft",
         "card_stale_lines",
         "card_rework_queue",
         "segment_voice_check",
@@ -564,13 +565,13 @@ mod tests {
     /// review actions of journey H-16 (`qa_findings`, `qa_finding_ignore`,
     /// `qa_finding_restore`) and schema 11's `speaker_list`, `speaker_map`,
     /// `speaker_unmap` and `schema_report`: 94; the four cast-review actions
-    /// of H-20, H-21 and H-24: 98.
+    /// of H-20, H-21 and H-24: 98; `segment_mt_draft` (H-17): 99.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 98);
-        assert_eq!(EXPECTED.len(), 98);
+        assert_eq!(tools().len(), 99);
+        assert_eq!(EXPECTED.len(), 99);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 94);
+        assert_eq!(housecat_core::services::actions::all().len(), 95);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

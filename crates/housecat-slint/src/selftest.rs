@@ -93,6 +93,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-21", "Show which lines a card revision made stale"),
     ("H-24", "Don't reuse a line said in a different voice"),
     ("H-06", "Import my old TMX; keep my career TM separate"),
+    ("H-17", "Get an MT draft that knows who's speaking"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -269,6 +270,9 @@ const STEPS: &[Step] = &[
     step("H-06", "the client's memory is linked read-only by keys", link_client_memory_by_form),
     step("H-06", "a match from the client's memory is labelled client TM (quarantined)", client_match_is_quarantined),
     step("H-06", "confirming the line writes neither the client's nor the career memory", a_confirm_never_writes_the_client_memory),
+    step("H-17", "Ctrl+Shift+T on a line offers a draft with or without the speaker's card", open_mt_draft),
+    step("H-17", "with the card, the card goes to the provider; a reply that echoes the line is flagged and never inserted", a_flagged_draft_is_never_inserted),
+    step("H-17", "another try gives a clean draft, named for its provider and card, put in the editor unconfirmed", a_clean_draft_goes_in_as_a_draft),
 ];
 
 
@@ -3358,7 +3362,7 @@ fn check_voice_on_a_line(app: &App, _dir: &Path) -> Result<String, String> {
 
 fn seed_second_phase(app: &App, _dir: &Path) -> Result<String, String> {
     let hana = character_named(app, "Hana")?;
-    let card = serde_json::json!({ "spec": "chara_card_v2", "spec_version": "2.0", "data": { "name": "Hana", "personality": "Quiet now. After the fire she stops joking." } });
+    let card = serde_json::json!({ "spec": "chara_card_v2", "spec_version": "2.0", "data": { "name": "Hana (after the fire)", "personality": "Quiet now. After the fire she stops joking." } });
     cast_action(
         app,
         "voice_import_card",
@@ -3706,4 +3710,110 @@ fn a_confirm_never_writes_the_client_memory(app: &App, _dir: &Path) -> Result<St
     let after = (unit_count(app, client.id)?, unit_count(app, career.id)?);
     check(after == before, format!("client and career memories went from {before:?} to {after:?}"))?;
     Ok(format!("Ctrl+1, Ctrl+Enter: line 3 reviewed; the client ({}) and career ({}) memories unchanged", after.0, after.1))
+}
+
+// ---------------------------------------------------------------------------
+// H-17: get an MT draft that knows who's speaking
+// ---------------------------------------------------------------------------
+
+/// What the stand-in provider has been sent, in order.
+static MT_SENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A stand-in OpenAI-compatible provider: answers request n with
+/// `replies[n]` (the last one again after that) and keeps each body.
+fn openai_standin(replies: &'static [&'static str]) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
+    let endpoint = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
+    std::thread::spawn(move || {
+        for (count, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 16384];
+            let mut body = String::new();
+            loop {
+                let Ok(n) = stream.read(&mut buffer) else { break };
+                request.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if request.len() >= head + 4 + length {
+                        body = text[head + 4..].to_string();
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            if let Ok(mut sent) = MT_SENT.lock() {
+                sent.push(body);
+            }
+            let reply = replies[count.min(replies.len() - 1)];
+            let content = serde_json::json!({ "translation": reply }).to_string();
+            let answer = serde_json::json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] }).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                answer.len(),
+                answer
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    Ok(endpoint)
+}
+
+fn open_mt_draft(app: &App, _dir: &Path) -> Result<String, String> {
+    // The first reply echoes the line back (a reply the guard flags); the
+    // second is a translation.
+    let endpoint = openai_standin(&["<v Hana>先に行くね。", "<v Hana>I'm heading out first!"])?;
+    // SAFETY: set on the UI thread before the window reads it; nothing else
+    // reads these variables concurrently.
+    unsafe {
+        std::env::set_var("HOUSECAT_MT_PROVIDER", "openai_compatible");
+        std::env::set_var("HOUSECAT_MT_ENDPOINT", &endpoint);
+    }
+    open_named_file(app, "cast.vtt")?;
+    app.window.invoke_focus_grid();
+    app.window.invoke_select_row(4);
+    control_shift(app, "T");
+    Ok("line 5, Ctrl+Shift+T".into())
+}
+
+fn a_flagged_draft_is_never_inserted(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_ready(app)?;
+    let titles = picker_titles(app);
+    check(titles.len() == 2 && titles[1] == "Draft with Hana (after the fire)'s card", format!("the choices are {titles:?}"))?;
+    picker_go_to(app, "Draft with Hana")?;
+    press(app, Key::Return);
+    let draft = picker_titles(app);
+    check(draft.first().is_some_and(|title| title == "Flagged: not inserted"), format!("the draft is {draft:?}"))?;
+    let sent = MT_SENT.lock().map_err(|error| error.to_string())?.last().cloned().unwrap_or_default();
+    check(sent.contains(r#"\"character_context\":"#) && sent.contains("Hana"), format!("the card was not sent: {sent}"))?;
+    picker_go_to(app, "Flagged")?;
+    press(app, Key::Return);
+    check(app.window.get_picker_open(), "the flagged draft closed the picker")?;
+    check(app.window.get_picker_note().to_string().starts_with("Not inserted"), "the picker does not say why")?;
+    check(!cast_segments(app)?[4].target_present, "a flagged draft reached the line")?;
+    Ok(format!("with the card: {:?}; Enter on it: not inserted", draft[0]))
+}
+
+fn a_clean_draft_goes_in_as_a_draft(app: &App, _dir: &Path) -> Result<String, String> {
+    picker_go_to(app, "Try again")?;
+    press(app, Key::Return);
+    let draft = picker_titles(app);
+    check(draft.first().is_some_and(|title| title == "Insert: <v Hana>I'm heading out first!"), format!("the draft is {draft:?}"))?;
+    let detail = picker_details(app).first().cloned().unwrap_or_default();
+    check(detail.contains("openai_compatible") && detail.contains("Hana (after the fire)'s card"), format!("it says {detail:?}"))?;
+    picker_go_to(app, "Insert")?;
+    press(app, Key::Return);
+    check(!app.window.get_picker_open(), "the picker is still open")?;
+    check(app.window.get_target_text() == "<v Hana>I'm heading out first!", format!("the editor holds {:?}", app.window.get_target_text()))?;
+    check(cast_segments(app)?[4].status != SegmentStatus::Reviewed, "inserting the draft confirmed the line")?;
+    let plain_sent = MT_SENT.lock().map_err(|error| error.to_string())?.len();
+    check(plain_sent == 2, format!("{plain_sent} requests were sent"))?;
+    Ok(format!("Try again, Enter: {:?} ({detail}) is in the editor, not confirmed", draft[0]))
 }

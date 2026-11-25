@@ -513,6 +513,18 @@ pub fn import_sillytavern_card(db: &Database, raw_json: &str, opts: &CardImport)
         if opts.set_as_default_phase || !linked {
             repo.link_character_to_project(&project_id, &character.id, Some(&phase.id))?;
         }
+        // Schema 11: a card is the editable sheet of a character's phase, so
+        // the imported card becomes this phase's sheet in the project (its
+        // brief is what the editor, the voice check and MT read for the
+        // phase's lines). A card that does not parse as a card keeps only the
+        // phase's verbatim copy.
+        if let Ok(data) = crate::parser::parse_card_json(raw_json) {
+            let mut card = crate::models::CharacterCard::new(project_id, data.name.clone());
+            card.data = data;
+            card.character_id = Some(character.id);
+            card.phase_id = Some(phase.id);
+            crate::db::CharacterCardRepository::new(db).create_card(&card)?;
+        }
     }
 
     Ok(ImportedCard {

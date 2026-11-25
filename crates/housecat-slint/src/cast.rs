@@ -39,12 +39,38 @@ pub enum Pick {
     Stale(String, Vec<String>),
     /// The voice verdict (one entry).
     Verdict,
+    /// How to draft the line: (segment, whether the second entry sends the card).
+    MtChoose(String, bool),
+    /// A draft: (segment, text, flagged).
+    MtDraft { segment: String, text: String, flagged: bool, with_card: bool },
+}
+
+/// The MT provider the window drafts with, and where. Settings will own
+/// these; until then `HOUSECAT_MT_PROVIDER`, `HOUSECAT_MT_ENDPOINT` and
+/// `HOUSECAT_MT_MODEL` say (the default is a local Ollama).
+fn mt_arguments(segment: &str, use_card: bool) -> Value {
+    let mut arguments = json!({
+        "segment_id": segment,
+        "provider": std::env::var("HOUSECAT_MT_PROVIDER").unwrap_or_else(|_| "ollama".into()),
+        "use_card": use_card,
+    });
+    if let Ok(endpoint) = std::env::var("HOUSECAT_MT_ENDPOINT") {
+        arguments["endpoint"] = json!(endpoint);
+    }
+    if let Ok(model) = std::env::var("HOUSECAT_MT_MODEL") {
+        arguments["model"] = json!(model);
+    }
+    arguments
 }
 
 /// The Ollama server the voice check asks. `HOUSECAT_OLLAMA_ENDPOINT` points
 /// it elsewhere (the self-test's stand-in).
 fn ollama_endpoint() -> String {
     std::env::var("HOUSECAT_OLLAMA_ENDPOINT").unwrap_or_else(|_| "http://localhost:11434".to_string())
+}
+
+fn text_or(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or("?").to_string()
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -304,6 +330,66 @@ impl App {
         }
     }
 
+    pub(crate) fn open_mt_draft(&self) {
+        let Some(segment) = self.current_segment() else {
+            self.toasts.error("Choose a line first.");
+            return;
+        };
+        let db = self.workspace.borrow().database();
+        let card = housecat_core::db::CharacterCardRepository::new(&db).card_for_segment(&segment.id).ok().flatten();
+        let mut entries = vec![("Draft without the speaker's card".to_string(), "Only the line is sent".to_string())];
+        if let Some(card) = &card {
+            entries.push((
+                format!("Draft with {}'s card", card.data.name),
+                format!("Sends the card (revision {}) and lines already translated in this voice", card.revision),
+            ));
+        }
+        self.show_picker(
+            &format!("Machine translation, line {}", segment.index + 1),
+            entries,
+            "",
+            "Enter: get a draft · Escape: close",
+            Pick::MtChoose(segment.id.to_string(), card.is_some()),
+        );
+    }
+
+    fn draft_line(&self, segment: String, use_card: bool) {
+        match self.act("segment_mt_draft", mt_arguments(&segment, use_card)) {
+            Ok(value) => {
+                let text = text(&value, "translation");
+                let flags: Vec<String> = value["flags"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|flag| flag.as_str().map(str::to_string).unwrap_or_else(|| flag.to_string()))
+                    .collect();
+                let flagged = !flags.is_empty();
+                let card = match value["card"].as_object() {
+                    Some(card) => format!(" · {}'s card r{}", card["name"].as_str().unwrap_or_default(), card["revision"]),
+                    None => String::new(),
+                };
+                let source = format!("{}{card} · {} examples", text_or(&value, "provider"), value["examples"]);
+                let (title, detail) = if flagged {
+                    ("Flagged: not inserted".to_string(), format!("{source} · {}", flags.join(", ")))
+                } else {
+                    (format!("Insert: {text}"), format!("{source} · inserted as a draft; you confirm it"))
+                };
+                self.show_picker(
+                    "Machine translation draft",
+                    vec![(title, detail), ("Try again".to_string(), "Ask the provider for another draft".to_string())],
+                    "",
+                    "Enter on the draft: insert it into the line · Enter on Try again: draft again · Escape: close",
+                    Pick::MtDraft { segment, text: text.clone(), flagged, with_card: use_card },
+                );
+                if flagged {
+                    self.picker_says(format!("The reply was: {text}"), true);
+                }
+            }
+            Err(message) => self.picker_says(message, true),
+        }
+    }
+
     pub(crate) fn picker_chosen(&self, index: usize) {
         let pick = self.pick.borrow().clone();
         match pick {
@@ -385,6 +471,18 @@ impl App {
                         self.window.invoke_select_row(row as i32);
                         self.window.invoke_focus_target();
                     }
+                }
+            }
+            Pick::MtChoose(segment, _) => self.draft_line(segment, index == 1),
+            Pick::MtDraft { segment, text, flagged, with_card } => {
+                if index == 1 {
+                    self.draft_line(segment, with_card);
+                } else if flagged {
+                    self.picker_says(format!("Not inserted: the reply does not look like a translation of the line. It was: {text}"), true);
+                } else {
+                    self.window.set_picker_open(false);
+                    self.window.invoke_focus_target();
+                    self.window.invoke_replace_target(text.into());
                 }
             }
             Pick::Verdict | Pick::None => {}

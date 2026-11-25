@@ -809,6 +809,7 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
         action("cast.mark-phase", "Mark a voice change at this line", "Ctrl Shift M", "Cast", Box::new(App::open_mark_phase)),
         action("cast.stale", "Lines the speaker's card revision made stale", "Ctrl Shift L", "Cast", Box::new(App::open_stale_lines)),
         action("cast.check-voice", "Check this line's voice (advice only)", "Ctrl Shift V", "Cast", Box::new(App::check_voice)),
+        action("mt.draft", "Machine translation draft for this line", "Ctrl Shift T", "Cast", Box::new(App::open_mt_draft)),
         action(
             "characters.open",
             "Characters: a card for each character",
@@ -940,6 +941,7 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     "cast.mark-phase",
                     "cast.stale",
                     "cast.check-voice",
+                    "mt.draft",
                     "action.project_voice_set",
                 ],
             ),

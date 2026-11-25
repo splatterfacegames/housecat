@@ -209,3 +209,64 @@ fn a_later_phase_does_not_become_the_project_default() {
     let after = run(&w, "segment_get", json!({ "id": w.segments[0] })).unwrap()["current"]["phase_id"].clone();
     assert_eq!(after, first, "a later phase moved an unbounded line");
 }
+
+/// A stand-in OpenAI-compatible server: answers each request with the next
+/// reply, and hands back each request body.
+fn openai_replies(replies: Vec<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 16384];
+            loop {
+                let n = stream.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .unwrap_or(0);
+                    if request.len() >= head + 4 + length {
+                        let _ = tx.send(text[head + 4..].to_string());
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let content = json!({ "translation": reply }).to_string();
+            let body = json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] }).to_string();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    (endpoint, rx)
+}
+
+#[test]
+fn an_mt_draft_sends_the_card_only_when_asked_and_is_never_written() {
+    let w = world();
+    let before = lines(&w.db);
+    let (endpoint, sent) = openai_replies(vec!["I'm going on ahead.", "I'm going on ahead!", "<v Mika>先に行くね。"]);
+    let plain = run(&w, "segment_mt_draft", json!({ "segment_id": w.segments[1], "provider": "openai_compatible", "endpoint": endpoint })).unwrap();
+    assert_eq!(plain["translation"], "I'm going on ahead.", "{plain}");
+    assert!(plain["card"].is_null());
+    let request = sent.recv().unwrap();
+    assert!(!request.contains(r#"\"character_context\":"#) && !request.contains("Brash"), "the card was sent unasked: {request}");
+
+    let with_card = run(&w, "segment_mt_draft", json!({ "segment_id": w.segments[1], "provider": "openai_compatible", "endpoint": endpoint, "use_card": true })).unwrap();
+    assert_eq!(with_card["card"]["name"], "Mika", "{with_card}");
+    let request = sent.recv().unwrap();
+    assert!(request.contains(r#"\"character_context\":"#) && request.contains("Brash"), "the card was not sent: {request}");
+
+    // A reply that echoes the source is flagged, and nothing is written.
+    let echoed = run(&w, "segment_mt_draft", json!({ "segment_id": w.segments[1], "provider": "openai_compatible", "endpoint": endpoint })).unwrap();
+    assert!(!echoed["flags"].as_array().unwrap().is_empty(), "{echoed}");
+    assert_eq!(echoed["changed"], false);
+    assert_eq!(lines(&w.db), before, "an MT draft wrote a line");
+}
