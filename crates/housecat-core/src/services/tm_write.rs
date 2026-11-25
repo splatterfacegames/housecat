@@ -320,7 +320,8 @@ pub fn add_segment_to_tm(
 ///    blank source ⇒ [`TmWriteError::EmptySource`].
 /// 4. A unit already recording this segment at this revision is returned
 ///    with `created: false` if its text matches, and is
-///    [`TmWriteError::ProvenanceMismatch`] if it does not.
+///    [`TmWriteError::ProvenanceMismatch`] if it does not. Another line
+///    with the same text is a new unit: each confirmed line is one unit.
 /// 5. Otherwise the unit is built as [`add_segment_to_tm`] builds one —
 ///    context, voice scope, project and file provenance — with
 ///    `origin = "confirm"`, `created_by` = the actor, and the four

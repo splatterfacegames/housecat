@@ -1216,7 +1216,16 @@ Branch `agent/registry-migration-3`.
   `mt_translate` (`text_translate`), `card_migrate_files`
   (`card_file_migrate`).
 
-@@GATES3@@
+Gates, Windows 11, at this branch with `slint/tm-mt` (PR #61) merged in
+(targets `D:uild\housecat	arget-registry`, `target-registry-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1636 passed, 0 failed |
+| `cargo clippy --workspace --locked` | exit 0 (warnings only, none an error) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | 9 of 9 journeys |
 
 ## Schema 11: a card is a character phase's sheet; speaker tags resolve through aliases; client TMs
 
@@ -1326,3 +1335,34 @@ and `-j 6` (a `dist/index.html` stub for the Tauri crate):
 - The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.
+
+## H-11 and H-12 in the Slint window (2026-11-25, Opus lane)
+
+Branch `slint/tm-mt`, merged with master `6ef597a`.
+
+- Fuzzy matching on Japanese: per-character tokens for kana, kanji and CJK
+  punctuation in word order, and a char-based Sørensen-Dice
+  (`strsim::sorensen_dice` 0.11 divides by byte length). English scores are
+  unchanged; a test compares them with strsim.
+- Every TM match carries its origin from its memory's type
+  (`tm_match::label_origins`).
+- `ConfirmRequest.target`: insert-and-confirm is one journalled operation.
+- Each confirmed line is one project TM unit, a repeat included. The self-test
+  step that expected a repeat not to be learned contradicted the H-12
+  storyboard and the H-40 MCP test; the step was changed, not the rule. A
+  re-confirm that changes nothing says so in the pane.
+
+Gates, Windows 11 (targets `D:\build\housecat\target-tm`, `target-tm-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1630 passed, 0 failed |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| `cargo build --release --manifest-path crates/housecat-slint/Cargo.toml` | finished |
+| `housecat-slint --selftest` (debug, `checks/selftest.sh`) | 9 of 9 journeys, 74 steps |
+
+Self-test history on this branch today: runs failed in H-12 three times
+(origin label; then a repeat expected not to be learned; then the pane not
+updated on an unchanged re-confirm) before the final pass. One run had every
+journey after H-31 fail because it ran against a binary that did not
+compile (the build step's failure was not checked); not counted.
