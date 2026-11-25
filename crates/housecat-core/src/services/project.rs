@@ -84,6 +84,20 @@ fn same_folder(stored: &Path, asked: &Path) -> bool {
     canonical(stored) == canonical(asked)
 }
 
+/// The project whose folder is `folder`, if exactly one is. Older builds
+/// allowed several projects in one folder; then the folder does not say which
+/// is meant, and this is `None`.
+pub fn find_by_folder(db: &Database, folder: &Path) -> Result<Option<Project>, ProjectError> {
+    let mut in_folder = ProjectRepository::new(db)
+        .list_projects()?
+        .into_iter()
+        .filter(|project| same_folder(&project.path, folder));
+    Ok(match (in_folder.next(), in_folder.next()) {
+        (Some(project), None) => Some(project),
+        _ => None,
+    })
+}
+
 /// The nearest ancestor of `path` that exists, which is where creating it
 /// would start.
 fn nearest_existing(path: &Path) -> Option<&Path> {

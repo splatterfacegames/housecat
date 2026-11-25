@@ -114,6 +114,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_grid_v2",
     "segment_undo_v2",
     "segment_resume_v2",
+    "card_migrate_files",
 ];
 
 /// One untranslated unit, so the V2 edit below starts from an absent target.
