@@ -16,7 +16,7 @@ mod preserved;
 
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
 pub use preserved::{
-    author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
+    author_docx_display_target_v1, author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
     prepare_docx_export_v1, publish_docx_export_v1, render_docx_export_v1,
     verify_docx_target_coverage_v1, CanonicalDocxTargetFragmentV1, DocxExportLease,
     DocxStagedOutputV1, TargetState, VerifiedDocxWritePlanV1,

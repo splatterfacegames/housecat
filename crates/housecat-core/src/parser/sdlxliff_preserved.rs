@@ -132,6 +132,11 @@ enum InlineCodeKind {
 struct InlineGraph {
     codes: Vec<InlineCode>,
     editable: bool,
+    /// The opening tags of the Trados comment markers
+    /// (`<mrk mtype="x-sdl-comment" sdl:cid="...">`), outermost first. They
+    /// annotate text rather than code it, so they are not codes and do not
+    /// stop an edit; see [`keep_comments`].
+    comments: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -281,7 +286,9 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
         let rendered = render_annotated_fragment(&segment.target)?;
         let candidate = analyze_fragment(&rendered)?;
         validate_inline_edit(bound, &candidate, &segment.target)?;
-        expected_targets.insert(bound.binding.key.clone(), segment.target.clone());
+        let (rendered, wrapped) = keep_comments(&bound.target_graph, &candidate, rendered);
+        let expected = if wrapped { decode_fragment(&rendered)? } else { segment.target.clone() };
+        expected_targets.insert(bound.binding.key.clone(), expected);
         replacements.push((bound.target_inner.start, bound.target_inner.end, rendered));
     }
 
@@ -1134,6 +1141,9 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
     let mut stack: Vec<InlineFrame> = Vec::new();
     let mut ids = HashSet::new();
     let mut editable = true;
+    let mut comments = Vec::new();
+    // One entry per open <mrk>: whether it is a comment marker.
+    let mut markers: Vec<bool> = Vec::new();
     let mut depth = 0usize;
     loop {
         let position = reader.buffer_position();
@@ -1159,6 +1169,16 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
                     .is_some_and(|frame| frame.native_payload.is_some())
                 {
                     editable = false;
+                }
+                if namespace.as_deref() == Some(XLIFF_NS) && name == "mrk" {
+                    let comment = is_comment_marker(&name, &element)?;
+                    markers.push(comment);
+                    if comment {
+                        comments.push(format!("<{}>", String::from_utf8_lossy(element.as_ref())));
+                    } else {
+                        editable = false;
+                    }
+                    continue;
                 }
                 if namespace.as_deref() != Some(XLIFF_NS) || !is_inline_name(&name) {
                     editable = false;
@@ -1225,6 +1245,10 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
                 depth = depth
                     .checked_sub(1)
                     .ok_or_else(|| invalid("unbalanced SDLXLIFF inline fragment depth"))?;
+                if namespace.as_deref() == Some(XLIFF_NS) && name == "mrk" {
+                    markers.pop().ok_or_else(|| invalid("unbalanced SDLXLIFF <mrk> in an inline fragment"))?;
+                    continue;
+                }
                 if namespace.as_deref() != Some(XLIFF_NS) || !is_inline_name(&name) {
                     editable = false;
                     continue;
@@ -1277,12 +1301,13 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
         return Err(invalid("unbalanced SDLXLIFF inline code graph"));
     }
     validate_pairs(&codes)?;
-    Ok(InlineGraph { codes, editable })
+    Ok(InlineGraph { codes, editable, comments })
 }
 
 fn render_annotated_fragment(value: &str) -> ParserResult<String> {
     let mut output = String::with_capacity(value.len());
     let mut cursor = 0;
+    let mut open_comments = 0usize;
     while cursor < value.len() {
         let Some(relative) = value[cursor..].find('<') else {
             output.push_str(&escape_xml_text(&value[cursor..]));
@@ -1302,6 +1327,20 @@ fn render_annotated_fragment(value: &str) -> ParserResult<String> {
                 "unsupported or namespace-spoofed SDLXLIFF inline element {name}"
             )));
         }
+        // A Trados comment marker the translator kept is markup, not text,
+        // and so is the end tag that closes it.
+        if name == "mrk" && token.contains("mtype=\"x-sdl-comment\"") && !token.ends_with("/>") {
+            open_comments += 1;
+            output.push_str(token);
+            cursor = close + 1;
+            continue;
+        }
+        if name == "/mrk" && open_comments > 0 {
+            open_comments -= 1;
+            output.push_str(token);
+            cursor = close + 1;
+            continue;
+        }
         if !is_inline_name(name.trim_start_matches('/')) {
             output.push_str(&escape_xml_text(token));
             cursor = close + 1;
@@ -1309,6 +1348,9 @@ fn render_annotated_fragment(value: &str) -> ParserResult<String> {
         }
         output.push_str(token);
         cursor = close + 1;
+    }
+    if open_comments > 0 {
+        return Err(invalid("an SDLXLIFF comment marker in the edited target is not closed"));
     }
     analyze_fragment(&output)?;
     Ok(output)
@@ -1550,6 +1592,38 @@ fn parse_bool(value: &str, label: &str) -> ParserResult<bool> {
         "false" | "0" => Ok(false),
         _ => Err(invalid(format!("invalid {label} value {value:?}"))),
     }
+}
+
+/// Whether an element is a Trados comment marker: `<mrk mtype="x-sdl-comment">`.
+fn is_comment_marker(name: &str, element: &BytesStart<'_>) -> ParserResult<bool> {
+    Ok(name == "mrk" && optional_attr(element, b"mtype")?.as_deref() == Some("x-sdl-comment"))
+}
+
+/// A replaced target keeps the original target's comments. Every comment
+/// marker of the original that the new text does not carry (by `sdl:cid`)
+/// wraps the new text, outermost first, so every comment stays on its
+/// segment and its definition in `doc-info` stays referenced. Markers the
+/// translator kept, or copied from the source, stay where they were put.
+/// Text a comment marked is gone with the old target; the comment now
+/// covers the new one. Returns the fragment and whether it was wrapped.
+fn keep_comments(original: &InlineGraph, candidate: &InlineGraph, rendered: String) -> (String, bool) {
+    let cid = |tag: &str| {
+        tag.split("sdl:cid=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .map(str::to_string)
+    };
+    let kept: HashSet<Option<String>> = candidate.comments.iter().map(|tag| cid(tag)).collect();
+    let missing: Vec<&String> = original.comments.iter().filter(|tag| !kept.contains(&cid(tag))).collect();
+    if missing.is_empty() {
+        return (rendered, false);
+    }
+    let mut wrapped: String = missing.iter().map(|tag| tag.as_str()).collect();
+    wrapped.push_str(&rendered);
+    for _ in &missing {
+        wrapped.push_str("</mrk>");
+    }
+    (wrapped, true)
 }
 
 fn is_inline_name(name: &str) -> bool {

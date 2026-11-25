@@ -26,6 +26,10 @@ mod skeleton;
 mod tests;
 #[path = "docx_target_writer.rs"]
 mod writer;
+#[path = "docx_target_display.rs"]
+mod display;
+
+pub use display::author_docx_display_target_v1;
 
 pub use codec::{
     author_docx_plain_target_v1, author_docx_target_v1, decode_docx_target_fragment_v1,
