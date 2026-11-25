@@ -20,6 +20,24 @@ component PickerField inherits TextField {
     }
 }
 
+/// The list's key handler, which takes the keyboard one tick after `grab`
+/// turns on (a popup's content cannot be focused while it is being created).
+component ListKeys inherits FocusScope {
+    in property <bool> grab;
+    private property <bool> grabbed;
+    changed grab => {
+        if (!self.grab) { self.grabbed = false; }
+    }
+    Timer {
+        interval: 30ms;
+        running: root.grab && !root.grabbed;
+        triggered => {
+            root.grabbed = true;
+            root.focus();
+        }
+    }
+}
+
 export component Picker inherits Modal {
     in property <bool> has-query;
     in property <string> query-label;
@@ -32,8 +50,10 @@ export component Picker inherits Modal {
     in property <bool> note-failed;
     /// The keys, in words.
     in property <string> hint;
-    /// For the self-test: the list has the keyboard.
-    out property <bool> list-focused: keys.has-focus;
+    /// A footer button beside Close, when not empty (Save a checkpoint,
+    /// Roll back, Replace all...).
+    in property <string> primary-label;
+    callback primary();
     callback query-edited(text: string);
     callback chosen(index: int);
     /// Up or Down moved the selection.
@@ -44,30 +64,25 @@ export component Picker inherits Modal {
 
     size: ModalSize.xl;
     close-on-overlay-click: false;
-    footer-actions: [{ id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false }];
+    footer-actions: root.primary-label == "" ? [{ id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false }] : [
+        { id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false },
+        { id: "primary", label: root.primary-label, kind: DialogButtonKind.confirm, enabled: true, loading: false },
+    ];
     close-requested => {
         root.open = false;
         root.closed();
     }
     footer-action(id) => {
-        root.open = false;
-        root.closed();
-    }
-
-    public function focus-list() { keys.focus(); }
-
-    private property <bool> list-grabbed;
-    Timer {
-        interval: 30ms;
-        running: root.open && !root.has-query && !root.list-grabbed;
-        triggered => {
-            root.list-grabbed = true;
-            keys.focus();
+        if (id == "primary") {
+            root.primary();
+        } else {
+            root.open = false;
+            root.closed();
         }
     }
-    changed open => { root.list-grabbed = false; }
 
-    keys := FocusScope {
+    keys := ListKeys {
+        grab: root.open && !root.has-query;
         accessible-role: list;
         accessible-label: root.title;
         key-pressed(event) => {

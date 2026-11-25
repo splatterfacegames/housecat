@@ -142,6 +142,9 @@ pub struct Workspace {
     /// The last confirm found the line already confirmed with this text and
     /// wrote nothing.
     pub last_confirm_unchanged: bool,
+    /// The row on screen, for an action that takes "the segment under the
+    /// caret".
+    pub active_row: usize,
 }
 
 impl Workspace {
@@ -155,6 +158,7 @@ impl Workspace {
             segments: Vec::new(),
             last_confirm: None,
             last_confirm_unchanged: false,
+            active_row: 0,
         };
         workspace.refresh_projects()?;
         Ok(workspace)
@@ -310,6 +314,9 @@ impl Workspace {
                 Some(Context::File) => {
                     Some(self.current_file().map(|file| file.id).ok_or("Open a file first.")?)
                 }
+                Some(Context::Segment) => Some(
+                    self.segments.get(self.active_row).map(|segment| segment.id).ok_or("Open a line first.")?,
+                ),
                 Some(_) => return Err(format!("{} needs more than the window can supply.", action.spec.title)),
                 None => None,
             };
@@ -345,6 +352,30 @@ impl Workspace {
         let arguments = arguments.as_object().cloned().unwrap_or_default();
         housecat_core::services::actions::run(&self.db, id, &arguments, ACTOR)
             .map_err(|failure| format!("{} {}", failure.error, failure.next))
+    }
+
+    /// H-30: keep what is typed into `row`, as it is typed, so a crash before
+    /// the autosave loses nothing. The draft is dropped once the line holds it.
+    pub fn record_draft(&self, row: usize, text: &str) {
+        if let Some(segment) = self.segments.get(row) {
+            let _ = housecat_core::services::drafts::record(
+                &self.db,
+                housecat_core::services::drafts::DESKTOP_CLIENT,
+                segment.id,
+                text,
+            );
+        }
+    }
+
+    /// The line holds what was typed: its kept draft is no longer needed.
+    pub fn clear_draft(&self, row: usize) {
+        if let Some(segment) = self.segments.get(row) {
+            let _ = housecat_core::services::drafts::clear(
+                &self.db,
+                housecat_core::services::drafts::DESKTOP_CLIENT,
+                segment.id,
+            );
+        }
     }
 
     /// Read the open project's files and the open file's segments again.

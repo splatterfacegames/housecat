@@ -5,10 +5,11 @@
 // ListView with one fixed row height over a lazy Rust model, and one
 // ProseEditor for the active segment's target.
 import { ListView } from "std-widgets.slint";
-import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark } from "@jethaforge";
+import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark, Button, ButtonVariant, ControlSize } from "@jethaforge";
 import { ListEntry, PaneTitle, EntryList } from "parts.slint";
 import { CharactersView, CardFields, DifferenceView } from "characters.slint";
 import { TmPane, TmMatchView } from "tm.slint";
+import { Picker } from "picker.slint";
 export { ListEntry, CardFields, DifferenceView, TmMatchView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
@@ -107,6 +108,28 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> tm-learned;
     callback tm-match-chosen(index: int);
 
+    // The list screens: checkpoints, history, find, recovered work (H-13,
+    // H-14, H-26, H-30). Rust decides what is listed.
+    in-out property <bool> jobs-open;
+    in property <string> jobs-title;
+    in property <bool> jobs-has-query;
+    in-out property <string> jobs-query;
+    in property <[ListEntry]> jobs-entries;
+    in-out property <int> jobs-current;
+    in property <string> jobs-empty;
+    in property <string> jobs-note;
+    in property <bool> jobs-note-failed;
+    in property <string> jobs-hint;
+    in property <string> jobs-primary-label;
+    callback jobs-query-edited(text: string);
+    callback jobs-chosen(index: int);
+    callback jobs-removed(index: int);
+    callback jobs-primary();
+    callback jobs-closed();
+    /// First run (H-01): there is no project yet.
+    in property <bool> first-run;
+    callback first-run-step(step: string);
+
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
     in property <bool> characters-open;
@@ -187,12 +210,26 @@ export component AppWindow inherits WorkspaceShell {
         VerticalLayout {
             width: 260px;
             PaneTitle { text: "Projects"; hint: "Ctrl+O reload"; }
+            // H-01: the first launch says where work lives and what the two
+            // memories are, then sets up a Master TM and a first project.
+            if root.first-run: VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+                accessible-role: groupbox;
+                accessible-label: "Welcome to HouseCat";
+                Label { text: "Welcome to HouseCat"; font-weight: 650; }
+                Paragraph { font-size: 11px; text: "Your work stays on this computer: projects, memories and glossaries live in one local database. Nothing is uploaded unless you use machine translation."; }
+                Paragraph { font-size: 11px; text: "Two kinds of memory: the Master TM is your career corpus, read-only in projects and never in deliveries. Each job gets its own Project TM."; }
+                Paragraph { font-size: 11px; text: "History: checkpoints save the project as it stands, so you can always go back."; }
+                Button { text: "1. Set up your Master TM"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.first-run-step("master"); } }
+                Button { text: "2. Create your first project"; size: ControlSize.sm; clicked => { root.first-run-step("project"); } }
+            }
             EntryList {
                 vertical-stretch: 1;
                 entries: root.projects;
                 current: root.current-project;
                 list-label: "Projects";
-                empty-text: "No projects in this database yet. Create one with the Tauri app or `housecat-headless project create`.";
+                empty-text: "No projects yet.";
                 chosen(index) => { root.project-chosen(index); }
             }
             Rectangle { height: 1px; background: Theme.color.border; }
@@ -365,6 +402,26 @@ export component AppWindow inherits WorkspaceShell {
         compare-requested => { root.card-compare(); }
         export-requested(format) => { root.card-export(format); }
         close-requested => { root.characters-close(); }
+    }
+
+    Picker {
+        open <=> root.jobs-open;
+        title: root.jobs-title;
+        has-query: root.jobs-has-query;
+        query-label: "Find";
+        query <=> root.jobs-query;
+        entries: root.jobs-entries;
+        current <=> root.jobs-current;
+        empty-text: root.jobs-empty;
+        note: root.jobs-note;
+        note-failed: root.jobs-note-failed;
+        hint: root.jobs-hint;
+        primary-label: root.jobs-primary-label;
+        query-edited(text) => { root.jobs-query-edited(text); }
+        chosen(index) => { root.jobs-chosen(index); }
+        removed(index) => { root.jobs-removed(index); }
+        primary => { root.jobs-primary(); }
+        closed => { root.jobs-closed(); }
     }
 
     Modal {

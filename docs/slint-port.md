@@ -451,6 +451,46 @@ journeys passed. The first run, before H-04: 10 steps, 2 of 2 journeys passed;
 a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
 has not run on the Linux runner yet.
 
+### Checkpoints, history, find, recovered work, first run (H-26, H-13, H-14, H-30, H-01)
+
+One list dialog (`ui/picker.slint`, glue in `src/jobs.rs`) shows four lists.
+Each has a footer button, and every write is a registry action:
+
+- **Checkpoints** (Ctrl+Shift+K): each checkpoint with its note, when, and how
+  many lines differ from now. "Save a checkpoint…" opens the action form on
+  `checkpoint_create` (the note). Enter compares one with now (`checkpoint_compare`):
+  each line that differs, then and now. "Roll back to this checkpoint" runs
+  `checkpoint_rollback`, which saves where the project is first ("Before
+  rollback, ...") and puts the lines back as one batch, undoable in History.
+  No git words are shown.
+- **History** (Ctrl+Shift+Y): `batch_history`, newest first. Enter undoes that
+  batch (`batch_undo`); "Undo the newest" undoes the newest.
+- **Find** (Ctrl+F): a field searches source and translation across the
+  project (`segment_search`). Enter opens the line's file and puts the grid on
+  it. "Replace all…" opens the action form on `segment_replace_all` with the
+  search text filled in; its Preview is the dry run.
+- **Recovered work**: what was typed is kept as it is typed
+  (`services::drafts::record`) and dropped once the line holds it. On opening a
+  project, `work_recovered` is read; if anything was kept, a toast says so and
+  the list opens. Enter restores a draft (`draft_restore`) or finishes a batch
+  (`batch_finish`); Delete discards a draft (`draft_discard`) or undoes a batch.
+
+Pretranslate (`file_pretranslate`) and fill repeats (`segment_fill_repeats`, for
+the line under the caret; the window now supplies the segment context) run
+from the palette, each as one batch with one undo.
+
+**First run (H-01)**: with no project, the Projects pane opens on a welcome
+note: where the work lives, the two kinds of memory, and checkpoints. It has
+two buttons. "1. Set up your Master TM" opens `tm_create` with the type
+`master`. "2. Create your first project" opens `project_start` with that
+Master TM filled in. The project is created with the Master TM linked
+read-only, its own project TM, and a first "Project created" checkpoint.
+
+Not built: the per-line choice when filling repeats and the pretranslate
+options form (both are action parameters, typed in the action form); an
+unfinished batch is not produced by the self-test, so only the drafts half of
+recovery runs there (the batch half is in `tests/actions_jobs.rs`).
+
 ## IME check (automated)
 
 `crates/housecat-slint/checks/ime-check.sh <exe> <scratch db> <ui-harness dir>`
