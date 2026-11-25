@@ -42,6 +42,7 @@ export component SettingsDialog inherits Modal {
         { id: "cancel", label: "Cancel", kind: DialogButtonKind.default, enabled: true, loading: false },
         { id: "test-deepl", label: "Test DeepL", kind: DialogButtonKind.default, enabled: true, loading: false },
         { id: "test-compatible", label: "Test OpenAI-compatible", kind: DialogButtonKind.default, enabled: true, loading: false },
+        { id: "test-ollama", label: "Test Ollama", kind: DialogButtonKind.default, enabled: true, loading: false },
         { id: "save", label: "Save", kind: DialogButtonKind.confirm, enabled: true, loading: false },
     ];
     close-requested => { root.cancel(); }
@@ -49,6 +50,7 @@ export component SettingsDialog inherits Modal {
         if (id == "save") { root.save(); }
         else if (id == "test-deepl") { root.test("deepl"); }
         else if (id == "test-compatible") { root.test("openai_compatible"); }
+        else if (id == "test-ollama") { root.test("ollama"); }
         else { root.cancel(); }
     }
 

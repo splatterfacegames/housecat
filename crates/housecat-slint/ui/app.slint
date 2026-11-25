@@ -13,6 +13,7 @@ import { ReviewPanel } from "review.slint";
 import { TmPane, TmMatchView } from "tm.slint";
 import { PickerBody } from "picker.slint";
 import { PluralPane, PluralFormView } from "plurals.slint";
+import { SettingsDialog } from "settings.slint";
 export { ListEntry, CardFields, DifferenceView, TmMatchView, PluralFormView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
@@ -149,6 +150,23 @@ export component AppWindow inherits WorkspaceShell {
     in property <[string]> plural-notes;
     callback plural-form-edited(index: int, text: string);
     callback plural-form-saved(index: int);
+    // Settings (H-42). Keys typed here go to the OS credential store.
+    in-out property <bool> settings-open;
+    in-out property <string> settings-theme;
+    in-out property <string> settings-font-size;
+    in-out property <string> settings-ollama-endpoint;
+    in-out property <string> settings-compatible-endpoint;
+    in-out property <string> settings-deepl-key;
+    in-out property <string> settings-openai-key;
+    in-out property <string> settings-compatible-key;
+    in property <string> settings-deepl-state;
+    in property <string> settings-openai-state;
+    in property <string> settings-compatible-state;
+    in property <string> settings-result;
+    in property <bool> settings-failed;
+    callback settings-save();
+    callback settings-test(provider: string);
+    callback settings-cancel();
 
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
@@ -541,6 +559,24 @@ export component AppWindow inherits WorkspaceShell {
         compare-requested => { root.kit-compare(); }
         change-chosen(index) => { root.kit-change-chosen(index); }
         close-requested => { root.kits-close(); }
+    SettingsDialog {
+        open <=> root.settings-open;
+        title: "Settings";
+        theme <=> root.settings-theme;
+        font-size <=> root.settings-font-size;
+        ollama-endpoint <=> root.settings-ollama-endpoint;
+        compatible-endpoint <=> root.settings-compatible-endpoint;
+        deepl-key <=> root.settings-deepl-key;
+        openai-key <=> root.settings-openai-key;
+        compatible-key <=> root.settings-compatible-key;
+        deepl-state: root.settings-deepl-state;
+        openai-state: root.settings-openai-state;
+        compatible-state: root.settings-compatible-state;
+        result: root.settings-result;
+        failed: root.settings-failed;
+        save => { root.settings-save(); }
+        test(provider) => { root.settings-test(provider); }
+        cancel => { root.settings-cancel(); }
     }
 
     Modal {
