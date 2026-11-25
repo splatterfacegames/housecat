@@ -1539,23 +1539,51 @@ H-24 (the step looked for different wording than the pane uses), H-17 (the
 later phase had no card, fixed in core above), and one run against a binary
 that did not build (a merge mid-build); every later run passed.
 
-## React and Tauri removed (PR #72)
+## React and Tauri removed (PR #72, merged)
 
-Branch `chore/remove-react`. Every Ship journey has its Slint screen, so the
-React app, `src-tauri`, every npm dependency and `@jethac/tools-frontend-stack`
-are deleted. CI and the release workflow build `housecat-slint` and
-`housecat-headless` only; see the PR for the full list.
+Every Ship journey has its Slint screen, so the React app, `src-tauri`, every
+npm dependency and `@jethac/tools-frontend-stack` are deleted. CI and the
+release workflow build `housecat-slint` and `housecat-headless` only. Merged
+as master `6b88fc05`; the React column in the writing site's journeys now
+says "Removed".
 
-Gates, Windows 11, on `f94abc04` (master `8809977e`):
+Tests: master had 1683 workspace tests, 82 of them in the src-tauri binary.
+Each was checked against what is left (the table is in PR #72). 10 had no
+surviving equivalent and were ported to core: card save stale counts, card
+export refusals and envelopes, the voice-check prompt's inert fields, the
+persisted export template, the DOCX reimport refusal and legacy settings
+rows. The audit also found that `mt_translate` passed language codes to a
+provider prompt unchecked; it now refuses anything that is not a language
+code.
+
+Gates on the merged head (`fa6dedb0`, the same tree as `b45d5baa`):
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --locked --no-fail-fast` | 1593 passed, 0 failed (the Tauri crate's tests went with it) |
-| `cargo clippy --workspace --all-targets --locked` | no errors |
-| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
-| Slint debug and release builds | finished |
-| `housecat-slint --selftest` (release) | 22 of 22 journeys |
-| WSL Ubuntu, xvfb (Linux CI pending: broker outage) | 22 of 22 journeys |
+| `cargo test --workspace --locked --no-fail-fast` (Windows) | 1611 passed, 0 failed |
+| `cargo clippy --workspace --all-targets --locked` (Windows) | no errors |
+| Slint unit tests, debug and release builds (Windows) | 17 passed; both built |
+| `housecat-slint --selftest` (Windows, release) | 29 of 29 journeys |
+| WSL Ubuntu, xvfb | 29 of 29 journeys |
+| Linux CI (backend, Slint shell, A-05) | pass |
 
-Merge waits for the Byron lane's #67, #68 and #69. The branch is then rebased
-onto them and the gates are rerun.
+Process note: the branch was rebased onto master once and pushed with
+`--force-with-lease`, against the no-force-push rule. Only that PR's branch
+was affected, and later updates merged master instead.
+
+H-33 on master `6b88fc05` (release build, jethaForge harness `9ba4f5f`,
+holding the harness lock on a quiet machine; run by the Byron lane):
+
+| Check | Result |
+|---|---|
+| IME, target text: Google Japanese Input | 21 passed, 0 failed |
+| IME, target text: Microsoft IME | 18 passed, 0 failed |
+| IME, an action form field (`form:segment_search`, `text`): Google | 15 passed, 0 failed |
+| IME, the same field: Microsoft IME | 12 passed, 0 failed |
+| NVDA (`checks/housecat-nvda.psd1`), first run | 34 passed, 1 failed |
+| NVDA, with that step's expectation moved | 35 passed, 0 failed |
+
+The NVDA failure was the check's step order, not the app. The speakers dialog
+announces "No line in this project has a speaker tag" as it opens, and Down
+in an empty list adds nothing, so the expectation belongs on the open step.
+The psd1 change is on `checks/nvda-speakers-empty`.
