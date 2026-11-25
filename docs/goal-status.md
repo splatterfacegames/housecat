@@ -1218,15 +1218,94 @@ Branch `agent/registry-migration-3`.
 
 @@GATES3@@
 
+## Schema 11: a card is a character phase's sheet; speaker tags resolve through aliases; client TMs
+
+Branch `core/schema-v11` (from `agent/registry-migration-3`).
+
+**Schema 11 is a one-way step.** A database opened by this build is at
+schema 11 and cannot be opened by an older build (it refuses a newer
+version). Before the step changes anything, a file-backed database is copied
+to `<db>.pre-v11`; that copy is the way back. The first copy is kept: an
+existing `.pre-v11` is never overwritten.
+
+- **The two character models are one.** `character_cards` gains
+  `character_id` and `phase_id` (both `ON DELETE SET NULL`: deleting a
+  character or phase never destroys a card, its revisions or its asset
+  chain; a card left without a character is given a sheet again when it is
+  next mapped). A phase has at most one card (a partial unique index). Every
+  card is the sheet of a phase: a new card gets a character and phase of its
+  own, keyed from the card's id (`card-sheet/<card id>`, ids derived from the
+  card id), never matched to an existing character by name.
+- **The speaker-link table is gone.** A tag reaches a card only as tag ->
+  `character_aliases` -> character -> phase (the line's phase, else the
+  project's or the character's default, else the earliest phase with a card)
+  -> that phase's card: `db::card_sheet::card_for_speaker_on`.
+  `CharacterCardRepository::list_speakers`, `set_speaker_link` (now an alias
+  write, IMMEDIATE), `card_for_segment`, the stale-segment queries, the
+  rework check and the unlink path all go through it. H-20 (the mapping
+  persists; the voice check never edits) and H-21 (stale lines; rework once
+  per line) are unchanged in behaviour and keep their tests.
+- **The v11 step** (`db/migration_v11.rs`), in the open's single
+  transaction: a sheet for every card without a character; every old link a
+  project alias of its card's character, unless the tag already resolves to
+  another character (a *conflict*: the existing alias is kept and the link
+  is recorded); the link table dropped; `translation_memories` rebuilt from
+  its own stored definition with `'client'` added to the `tm_type` CHECK
+  (every row, index, trigger and foreign key kept; foreign keys are off for
+  that one transaction, the step counts violations before and after and
+  refuses to commit any it caused). Its report is stored in
+  `schema_migration_reports` (JSON and text) and written beside an upgraded
+  database as `<db>.v11-report.txt`; `schema_report` returns it. A second
+  open does nothing and reports nothing new. A v10 database that needs the
+  older compatibility repairs (both burned card lineages) opens at 11; the
+  dispatch-ledger and presence validation that used to run only at the
+  current version now run for every version from 10 up.
+- **Client TMs.** `TmType::Client` (`'client'`), quarantined: a confirm
+  refuses it (`ProtectedResource`, as master and reference), it is never
+  merged into or exported with the master, and every match now carries
+  `tm_source` (the memory's type), so a client match reads `client`
+  ("Client TM (quarantined)"); pretranslation's `from_client_tm` is set from
+  it. `tm_create` takes `tm_type: client`; `tm_import_tmx` fills it.
+- **Archives.** New format-3 archives are written from schema 11: 34 tables
+  (38 with kits), the card columns, the sheet characters with their cards,
+  no link table. An archive written from schema 10 (35/39 tables, the old
+  card codec) is read by the old-archive reader (`db/legacy_archive.rs`) and
+  converted in memory with the migration's own functions
+  (`card_sheet::sheet_for_card`, `card_sheet::plan_link_aliases`) before
+  semantics, collisions, insertion, the journal and rollback see it; the
+  restore receipt carries what it converted. The link rows are refused as
+  before when they leave the project or name a card the archive lacks.
+  Format 2 keeps its fixed member set (the retired member is written empty)
+  and its restore converts the same way.
+- **New actions:** `speaker_list` (read), `speaker_map` and `speaker_unmap`
+  (writes, dry run by rollback, `changed`, idempotent), `schema_report`
+  (read). 87 actions, 91 MCP tools.
+- **A test fails if anything else names the retired table:**
+  `migration_v11_tests::nothing_else_names_the_retired_speaker_link_table`
+  scans `crates/` and `src-tauri/src`; only `db/migration_v11.rs`,
+  `db/legacy_archive.rs` and their two test files may.
+
+Gates, run from the worktree root with `CARGO_TARGET_DIR=D:\build\housecat\target-v11`
+and `-j 6` (a `dist/index.html` stub for the Tauri crate):
+
+- `cargo test --workspace --locked --no-fail-fast`: **1652 passed, 0 failed**
+  (`housecat-core` lib 1356, its integration tests 102, `housecat-headless`
+  111 including `mcp_stdio`, `housecat` (Tauri) 83).
+- `cargo clippy --workspace --locked`: no warning on a line this branch adds
+  or changes (the 94 reported are all on lines that predate it).
+- `cargo check --manifest-path crates/housecat-slint/Cargo.toml --locked`
+  (`target-v11-slint`): @@SLINT11@@
+- `src/types/generated/*.ts` and `src-tauri/gen/schemas/*.json` were line-ending
+  noise only after the test run and were restored.
+
 ## Open items
 
-- Open design question: Housecat has two character models (SillyTavern cards
-  with revisions, used by H-19 to H-21; and narrative characters with voice
-  phases, used by H-22 to H-24). H-19 sits on the card model; the two are
-  linked through speaker mapping (H-20) rather than merged. Whether to unify
-  them is undecided. (There is a third store as well: the older cards kept
-  as files under a project's `.housecat/characters`, which `character_list`
-  and `character_get` read.)
+- Resolved by schema 11: the two character models are unified (a card is
+  the sheet of a narrative character's phase). Still open: attaching an
+  existing card to another character's phase (today a card keeps the sheet
+  character it was made with); the speaker mapping UI on Slint. (The third
+  store, the card files under `.housecat/characters`, was brought into the
+  database earlier.)
 - H-19 keeps a JSON card's imported text inside the card
   (`extensions.housecat.import`) because the card model has no column for
   it. Decide whether that stays or becomes a column carried by the archive.
