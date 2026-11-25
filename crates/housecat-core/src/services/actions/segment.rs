@@ -486,6 +486,7 @@ fn confirm_failure(error: ConfirmError) -> Failure {
 
 fn segment_confirm(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let request = ConfirmRequest {
+        target: None,
         segment_id: args.uuid("segment_id"),
         actor_id: args.actor_id(),
         operation_id: OperationId(args.uuid("operation_id")),

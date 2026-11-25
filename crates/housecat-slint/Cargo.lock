@@ -2390,6 +2390,7 @@ dependencies = [
  "tempfile",
  "tools-frontend-slint",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6247,7 +6248,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "tools-frontend-slint"
 version = "0.1.0"
-source = "git+https://github.com/splatterfacegames/jethaforge?rev=72e41e10b03e570fe6c38249a1e02eac87822451#72e41e10b03e570fe6c38249a1e02eac87822451"
+source = "git+https://github.com/splatterfacegames/jethaforge?rev=9a42a04b7c337185c5f766d064945de6dbd7fc96#9a42a04b7c337185c5f766d064945de6dbd7fc96"
 dependencies = [
  "bytemuck",
  "encoding_rs",

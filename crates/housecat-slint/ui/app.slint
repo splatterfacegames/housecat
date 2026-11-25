@@ -8,7 +8,8 @@ import { ListView } from "std-widgets.slint";
 import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark } from "@jethaforge";
 import { ListEntry, PaneTitle, EntryList } from "parts.slint";
 import { CharactersView, CardFields, DifferenceView } from "characters.slint";
-export { ListEntry, CardFields, DifferenceView }
+import { TmPane, TmMatchView } from "tm.slint";
+export { ListEntry, CardFields, DifferenceView, TmMatchView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
@@ -98,6 +99,13 @@ export component AppWindow inherits WorkspaceShell {
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
+
+    // The translation memory pane (ui/tm.slint, journeys H-11 and H-12).
+    in property <[TmMatchView]> tm-matches;
+    in property <string> tm-empty-text: "Open a segment to see what the memory holds for it.";
+    in property <string> tm-announcement;
+    in property <string> tm-learned;
+    callback tm-match-chosen(index: int);
 
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
@@ -314,6 +322,15 @@ export component AppWindow inherits WorkspaceShell {
                     reject
                 }
             }
+        }
+        Rectangle { width: 1px; background: Theme.color.border; }
+        TmPane {
+            width: 320px;
+            matches: root.tm-matches;
+            empty-text: root.tm-empty-text;
+            announcement: root.tm-announcement;
+            learned: root.tm-learned;
+            chosen(index) => { root.tm-match-chosen(index); }
         }
     }
 
