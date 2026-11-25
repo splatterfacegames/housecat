@@ -518,6 +518,21 @@ mod tests {
         "card_rework_queue",
         "segment_voice_check",
         "project_voice_set",
+        "segment_replace_all",
+        "file_pretranslate",
+        "segment_fill_repeats",
+        "batch_history",
+        "batch_undo",
+        "checkpoint_create",
+        "checkpoint_list",
+        "checkpoint_compare",
+        "checkpoint_rollback",
+        "work_recovered",
+        "draft_restore",
+        "draft_discard",
+        "batch_finish",
+        "project_start",
+        "segment_search",
         "segment_resume_v2",
         // L04-06: `project_tm_links` is the authority for a project's
         // memories, so linking one is an operation every adapter can reach.
@@ -565,13 +580,15 @@ mod tests {
     /// review actions of journey H-16 (`qa_findings`, `qa_finding_ignore`,
     /// `qa_finding_restore`) and schema 11's `speaker_list`, `speaker_map`,
     /// `speaker_unmap` and `schema_report`: 94; the four cast-review actions
-    /// of H-20, H-21 and H-24: 98; `segment_mt_draft` (H-17): 99.
+    /// of H-20, H-21 and H-24: 98; `segment_mt_draft` (H-17): 99; the fifteen
+    /// batch, checkpoint, recovery and project-start actions of H-01, H-02,
+    /// H-13, H-14, H-26 and H-30: 114.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 99);
-        assert_eq!(EXPECTED.len(), 99);
+        assert_eq!(tools().len(), 114);
+        assert_eq!(EXPECTED.len(), 114);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 95);
+        assert_eq!(housecat_core::services::actions::all().len(), 110);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

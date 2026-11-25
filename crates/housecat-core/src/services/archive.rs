@@ -1814,6 +1814,10 @@ fn refuse_qa_overrides(conn: &Connection, project_id: Uuid) -> ArchiveResult<()>
 fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
     const WORKSPACE_TABLES: [&str; 13] = [
         "mt_configs",
+        // Checkpoints (H-26) are restore points inside this workspace: a
+        // project archive restores the project as it is, and the workspace
+        // snapshot keeps every table, these included.
+        "project_checkpoints",
         "app_settings",
         "schema_version",
         "schema_migration_reports",
