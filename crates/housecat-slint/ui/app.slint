@@ -99,6 +99,9 @@ export component AppWindow inherits WorkspaceShell {
     /// For the self-test: a field of the action form has the keyboard (the
     /// first one takes it a timer tick after the form opens).
     out property <bool> action-form-field-focused;
+    // A field that is destroyed while it has the keyboard never reports
+    // losing it, so every opening and closing of the form starts again.
+    changed action-form-open => { root.action-form-field-focused = false; }
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
