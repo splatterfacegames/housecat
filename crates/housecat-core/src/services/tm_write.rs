@@ -922,6 +922,36 @@ mod tests {
             assert!(dump_units(&conn).is_empty());
         }
 
+        /// A client TM is quarantined: linked, writable-looking, and still
+        /// never a confirm destination.
+        #[test]
+        fn a_client_tm_is_never_a_destination() {
+            let fx = fixture();
+            let client = memory(&fx, TmType::Client, true);
+            let segment = confirmed(&fx, 0, "きらい", "I hate you.", None, None);
+
+            let mut conn = fx.db.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            let result = confirm_to_tm_in_tx(
+                &tx,
+                &confirmed_input(&fx, &segment, 3, VoiceScope::none()),
+                &ConfirmTmPolicy::ProjectResource { tm_id: client.id },
+                OperationId(Uuid::new_v4()),
+                &actor(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TmWriteError::ProtectedResource { tm_id, tm_type: TmType::Client })
+                        if tm_id == client.id
+                ),
+                "{result:?}"
+            );
+            tx.commit().unwrap();
+
+            assert!(dump_units(&conn).is_empty());
+        }
+
         #[test]
         fn an_unlinked_project_tm_is_refused() {
             let fx = fixture();

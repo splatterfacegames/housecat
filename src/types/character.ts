@@ -43,6 +43,9 @@ export interface CharacterCard {
   revision: number;
   created_at: string;
   modified_at: string;
+  /** Schema 11: the narrative character and phase this card is the sheet of. */
+  character_id?: string | null;
+  phase_id?: string | null;
 }
 
 export interface CharacterCardRevision {
@@ -57,7 +60,10 @@ export interface CharacterCardRevision {
 export interface SpeakerMapping {
   project_id: string;
   speaker: string;
+  /** The card the tag resolves to (tag -> alias -> character -> phase -> card). */
   card_id?: string | null;
+  /** The narrative character the tag resolves to, card or not. */
+  character_id?: string | null;
   segment_count: number;
 }
 

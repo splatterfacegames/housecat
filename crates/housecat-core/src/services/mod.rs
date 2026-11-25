@@ -20,6 +20,7 @@ pub mod pretranslate;
 pub mod project;
 pub mod project_resources;
 pub mod qa;
+pub mod qa_review;
 pub mod reconcile;
 pub mod segmentation;
 pub mod terminology;

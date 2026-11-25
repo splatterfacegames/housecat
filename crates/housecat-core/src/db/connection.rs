@@ -28,6 +28,38 @@ pub enum DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
+/// Put the database file at `path` in WAL mode, once, before any pooled
+/// connection opens it.
+///
+/// WAL is a property of the file. Asking for it in each pooled connection's
+/// set-up alone races on a new file: the switch needs the file to itself, so
+/// one that is asked for while the pool opens a second connection can quietly
+/// stay in rollback mode (the pragma reports the mode it is left in rather
+/// than failing). In rollback mode one connection's write blocks every other
+/// connection, and an open that needs a second connection waited until the
+/// pool timed out ("timed out waiting for connection"). Here the switch is
+/// made on a lone connection and checked, retried briefly if the file is
+/// busy.
+fn enable_wal(path: &std::path::Path) -> DbResult<()> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut mode = String::new();
+    for _ in 0..20 {
+        mode = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(DbError::Validation(format!(
+        "could not put {} in WAL mode; it stayed in {mode} mode",
+        path.display()
+    )))
+}
+
 /// Database connection pool
 pub struct Database {
     pool: Pool<SqliteConnectionManager>,
@@ -72,6 +104,13 @@ impl Database {
                         } else {
                             false
                         };
+                    // Schema 11 is one-way: before anything changes, the
+                    // database is copied to `<db>.pre-v11` (the first copy is
+                    // kept, never overwritten). That copy is the way back.
+                    if version < super::migrations::v11::V11 {
+                        super::migrations::snapshot_pre_v11(&conn, &path)
+                            .map_err(|e| DbError::Migration(e.to_string()))?;
+                    }
                     // Preserve snapshots for every historical v1/v2/v4/v5
                     // lineage; the shape predicate additionally catches a
                     // legacy repair whose database records the current v3.
@@ -84,6 +123,9 @@ impl Database {
                     .map_err(|e| DbError::Migration(e.to_string()))?;
             }
         }
+        if path.as_os_str() != ":memory:" {
+            enable_wal(&path)?;
+        }
         let manager = SqliteConnectionManager::file(&path)
             .with_flags(
                 OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -92,11 +134,14 @@ impl Database {
             )
             .with_init(|conn| {
                 // Enable WAL mode for better concurrency
+                // The busy timeout first: a connection opened while another
+                // writes must wait for it, not fail at once (and the pool
+                // would retry a failing connection until it times out).
                 conn.execute_batch(
-                    "PRAGMA journal_mode = WAL;
+                    "PRAGMA busy_timeout = 5000;
+                     PRAGMA journal_mode = WAL;
                      PRAGMA synchronous = NORMAL;
                      PRAGMA foreign_keys = ON;
-                     PRAGMA busy_timeout = 5000;
                      PRAGMA cache_size = -64000;", // 64MB cache
                 )?;
                 Ok(())
@@ -110,6 +155,13 @@ impl Database {
         let db = Self { pool, path };
         db.initialize()?;
         if db.path.as_os_str() != ":memory:" {
+            // The v11 report, readable beside the database as text. Written
+            // once: a later open finds the file and leaves it alone.
+            if let Ok(conn) = db.get() {
+                if let Err(error) = super::migrations::write_v11_report_file(&conn, &db.path) {
+                    eprintln!("Schema 11: the migration report could not be written beside the database: {error}");
+                }
+            }
             super::project_backup::recover_pending_restores(&db)
                 .map_err(|e| DbError::Migration(e.to_string()))?;
         }
@@ -254,6 +306,30 @@ pub fn create_shared_database(path: PathBuf) -> DbResult<SharedDatabase> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new database file is in WAL mode before any pooled connection uses
+    /// it, so a write on one connection does not block opening another.
+    #[test]
+    fn a_new_database_file_is_in_wal_mode_and_a_second_connection_opens_during_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fresh.db");
+        let db = Database::new(path.clone()).unwrap();
+        let plain = rusqlite::Connection::open(&path).unwrap();
+        let mode: String = plain.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+
+        let mut writer = db.get().unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute("CREATE TABLE IF NOT EXISTS wal_probe (x INTEGER)", []).unwrap();
+        // Two more connections while the write is open: in rollback mode
+        // their set-up would wait on the writer.
+        let first = db.get().unwrap();
+        let second = db.get().unwrap();
+        let count: i64 = first.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        drop((first, second));
+        tx.commit().unwrap();
+    }
 
     #[test]
     fn test_in_memory_database() {

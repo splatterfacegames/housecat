@@ -81,6 +81,12 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-19", "Keep a card for each character"),
     ("H-11", "Show me what I translated before"),
     ("H-12", "Teach the TM when I confirm"),
+    ("H-15", "Use the client's glossary"),
+    ("H-16", "Catch my mistakes before delivery"),
+    // The Kits view (kits.rs).
+    ("H-35", "Open the author's Byron kit without touching it"),
+    ("H-36", "A newer kit arrived: what changed in delivered lines"),
+    ("H-37", "Send my notes back to the author"),
 ];
 
 /// Every step, in the order it runs. Later journeys rely on the state earlier
@@ -158,7 +164,57 @@ const STEPS: &[Step] = &[
     step("H-12", "Ctrl+Enter confirms and teaches the project memory exactly one unit", confirm_teaches_one_unit),
     step("H-12", "a confirmed line comes back for its repeat, from the project memory", repeat_is_offered_from_the_project_memory),
     step("H-12", "the repeat is its own unit, and confirming a line again adds nothing", confirming_a_known_line_teaches_nothing_new),
+    // H-15 and H-16 (the review column). Appended so the journeys before
+    // them see the project they always saw.
+    step("H-15", "a file with the client's term and the client's TBX file are seeded", seed_harbour),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the glossary create command", find_glossary_create),
+    step("H-15", "Enter opens the create form, asking for a name and two languages", open_glossary_create_form),
+    step("H-15", "the form takes a name and two languages by keys, and the glossary is stored", create_glossary_by_form),
+    step("H-15", "Escape closes the form", close_export_form),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the TBX import command", find_tbx_import),
+    step("H-15", "Enter opens the import form, asking for the glossary and the file", open_tbx_import_form),
+    step("H-15", "the TBX file comes in by its typed path, forbidden form and all", import_tbx_by_form),
+    step("H-15", "Escape closes the form", close_export_form),
+    step("H-15", "Ctrl+K opens the command palette", open_palette),
+    step("H-15", "typing finds the glossary link command", find_glossary_link),
+    step("H-15", "Enter opens the link form, asking for the glossary", open_glossary_link_form),
+    step("H-15", "the glossary is linked to the project by its typed id", link_glossary_by_form),
+    step("H-15", "the term is marked in the source and listed with its target, as core recognises it", term_is_marked),
+    step("H-15", "a target without the term is flagged by QA", missing_term_is_found),
+    step("H-15", "F8 inserts the term at the caret as one undo step", insert_term_by_key),
+    step("H-15", "with the term inserted, the confirmed line has no glossary finding", inserted_term_clears_the_finding),
+    step("H-16", "a confirm with a forbidden term is refused and the finding is listed as blocking", blocking_finding_stops_the_confirm),
+    step("H-16", "the line fixed by keys confirms", fixed_line_confirms),
+    step("H-16", "a warning does not block, and QA runs on the confirm", warning_does_not_block),
+    step("H-16", "F7 checks the file; arrows and Enter move to a finding's line", move_to_a_finding),
+    step("H-16", "I and a typed reason ignore a finding, stored with its reason", ignore_a_finding),
+    step("H-16", "after Ctrl+Shift+O reopens the project, the finding is still ignored", ignored_after_reopen),
+    step("H-16", "the target editor marks a misspelling when the system has a spell checker", misspelling_is_marked),
+    // The Kits view (kits.rs). H-35's last step comes after H-37's: the kit
+    // must be unchanged after the whole session.
+    step("H-35", "Byron's exporter writes the author's kit, its revision and an Author archive; every file is hashed", export_kits),
+    step("H-35", "Ctrl+Shift+B opens the Kits view on a project with no kits", open_kits_view),
+    step("H-35", "an Author archive typed as the kit folder is refused with the core's reason and next step", archive_is_refused),
+    step("H-35", "the kit folder typed there is imported, and the kit folder only read", import_kit_by_keys),
+    step("H-35", "the kit's segments are listed with their chunk ids, as Byron and the database have them", kit_segments_are_listed),
+    step("H-35", "the kit's facts, entities and aliases are listed, as Byron delivered them", kit_records_are_listed),
+    step("H-35", "Enter again on the same folder imports nothing", reimport_writes_nothing),
+    step("H-36", "Enter on the kit's first segment opens it in the translation; it is typed and confirmed", deliver_first_kit_line),
+    step("H-36", "Ctrl+Shift+B, Tab, End and Enter open the kit's last segment; it is typed but left a draft", draft_last_kit_line),
+    step("H-36", "the newer kit folder is compared by keys; the database and both kits are unchanged", compare_with_newer_kit),
+    step("H-36", "the list is exactly the delivered segments Byron's comparison says changed, each with its chunk id", changed_delivered_are_listed),
+    step("H-37", "Enter on a fact goes to the note; Enter there adds a note on that fact", note_on_a_fact),
+    step("H-37", "a note typed after choosing a segment is on that segment's chunk", note_on_a_segment),
+    step("H-37", "Right in What it is about chooses the chunk; the note is on that chunk", note_on_a_chunk),
+    step("H-37", "Delete in the notes list deletes the note", delete_a_note),
+    step("H-37", "a returns path inside the kit folder is refused, and nothing is written there", returns_inside_the_kit_are_refused),
+    step("H-37", "the notes are written outside the kit and parse as Byron translator returns v1", returns_are_written),
+    step("H-37", "Escape returns to the translation", kits_escape_returns),
+    step("H-35", "after the whole session every file of the three Byron folders is byte-identical, none added or removed", kits_are_untouched),
 ];
+
 
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(what.into()) }
@@ -311,6 +367,21 @@ mod foreground {
             }
             watch.last_chord = Some(line);
         });
+    }
+
+    /// For the end of the report: whether the window had the foreground at
+    /// the end, how often that changed, and whether Control was ever lost.
+    pub fn summary() -> String {
+        poll();
+        WATCH.with(|watch| {
+            let watch = watch.borrow();
+            format!(
+                "Foreground: {} at the end, {} change(s) in the run, {} Ctrl chord(s) that lost Control",
+                describe(watch.last),
+                watch.changes,
+                watch.lost
+            )
+        })
     }
 
     /// For a failed step: the last Control chord and the foreground now.
@@ -828,6 +899,7 @@ fn open_export_form(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn preview_export(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     let out = delivered_path(dir);
     // The first field has the keyboard when the form opens.
     type_text(app, &out.to_string_lossy());
@@ -1063,6 +1135,18 @@ fn find_import_command(app: &App, _dir: &Path) -> Result<String, String> {
 
 /// Wait for the form titled `title` to be open, pressing Enter once to
 /// choose the palette's match.
+/// Wait until the open action form's first field has the keyboard. Its
+/// field takes it from a timer once the form is on screen, and keys typed
+/// before then go to whatever had the focus before. Reads only, so a step may
+/// call it first and be retried.
+fn form_ready(app: &App) -> Result<(), String> {
+    check(app.window.get_action_form_open(), "the form is not open")?;
+    if !app.window.get_action_form_ready() {
+        return Err(format!("{WAIT}the form's first field does not have the keyboard yet"));
+    }
+    Ok(())
+}
+
 fn form_opens(app: &App, title: &str) -> Result<(), String> {
     if !app.window.get_action_form_open() {
         if !app.selftest_flag.replace(true) {
@@ -1090,6 +1174,7 @@ fn open_import_form(app: &App, dir: &Path) -> Result<String, String> {
 /// Replace the form's field with `path` by keys and press Enter; the form
 /// must say it is done and the file must hold exactly `expected`.
 fn import_by_form(app: &App, dir: &Path, name: &str, expected: &[&str]) -> Result<String, String> {
+    form_ready(app)?;
     chord(app, Key::Control, "a");
     type_text(app, &incoming(dir, name).to_string_lossy());
     press(app, Key::Return);
@@ -1122,6 +1207,7 @@ fn import_xliff(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn import_missing_file(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     let before = app.window.get_files().row_count();
     chord(app, Key::Control, "a");
     type_text(app, &incoming(dir, "not-there.po").to_string_lossy());
@@ -1431,6 +1517,7 @@ fn open_card_import_form(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn import_json_card(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     type_text(app, &cards_dir(dir).join("mika.json").to_string_lossy());
     press(app, Key::Return);
     let said = app.window.get_action_form_result().to_string();
@@ -1729,6 +1816,7 @@ fn open_import_from_the_button(app: &App, dir: &Path) -> Result<String, String> 
 }
 
 fn import_png_card(app: &App, dir: &Path) -> Result<String, String> {
+    form_ready(app)?;
     let source = cards_dir(dir).join("sora.png");
     type_text(app, &source.to_string_lossy());
     press(app, Key::Return);
@@ -1832,6 +1920,948 @@ fn escape_returns_to_translation(app: &App, _dir: &Path) -> Result<String, Strin
         return Err(format!("{WAIT}the segment grid does not have the keyboard"));
     }
     Ok("refused with one unsaved letter; after Backspace, Escape goes back to the grid".into())
+}
+
+// ---------------------------------------------------------------------------
+// H-15: use the client's glossary
+// H-16: catch my mistakes before delivery
+// ---------------------------------------------------------------------------
+
+/// Three lines about a harbour at night. 提灯 is the client's term.
+const HARBOUR: &str = "提灯を灯した。\n提灯は消えた。\n港は静かだった。\n";
+const HARBOUR_LINES: usize = 3;
+/// The client's termbase: 提灯 is "lantern", and "lamp" is forbidden for it.
+const CLIENT_TBX: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tbx type=\"TBX-Basic\">\n  <body>\n    <termEntry>\n      <langSet xml:lang=\"ja\"><tig><term>提灯</term></tig></langSet>\n      <langSet xml:lang=\"en\">\n        <tig><term>lantern</term><termNote type=\"administrativeStatus\">preferredTerm-admn-sts</termNote></tig>\n        <tig><term>lamp</term><termNote type=\"administrativeStatus\">forbiddenTerm-admn-sts</termNote></tig>\n      </langSet>\n    </termEntry>\n  </body>\n</tbx>\n";
+const IGNORE_REASON: &str = "House style: captions take no full stop";
+
+fn tbx_path(dir: &Path) -> PathBuf {
+    dir.join("glossary").join("client.tbx")
+}
+
+/// The one glossary the self-test made, from the database.
+fn client_glossary(app: &App) -> Result<housecat_core::models::Glossary, String> {
+    let glossaries = housecat_core::db::GlossaryRepository::new(&database(app))
+        .list_glossaries()
+        .map_err(|error| error.to_string())?;
+    glossaries.into_iter().find(|glossary| glossary.name == "Client").ok_or_else(|| "no glossary named Client in the database".to_string())
+}
+
+/// What core finds on the stored line at `row` of the open file.
+fn stored_findings(app: &App, row: usize) -> Result<Vec<housecat_core::services::qa_review::Finding>, String> {
+    let segment = stored(app)?.into_iter().nth(row).ok_or("no such row")?;
+    housecat_core::services::qa_review::segment_findings(&database(app), &segment.id, None).map_err(|error| error.to_string())
+}
+
+fn seed_harbour(app: &App, dir: &Path) -> Result<String, String> {
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let path = dir.join("project").join("harbour.txt");
+    std::fs::write(&path, HARBOUR).map_err(|error| error.to_string())?;
+    file_io::import_file(&database(app), project, &path, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(dir.join("glossary")).map_err(|error| error.to_string())?;
+    std::fs::write(tbx_path(dir), CLIENT_TBX).map_err(|error| error.to_string())?;
+    // Choosing the open project again reads its files, the new one included.
+    app.window.invoke_project_chosen(app.window.get_current_project());
+    open_named_file(app, "harbour.txt")?;
+    let rows = app.window.get_segments().row_count();
+    check(rows == HARBOUR_LINES, format!("{rows} rows in harbour.txt, expected {HARBOUR_LINES}"))?;
+    check(app.window.get_glossary_terms().row_count() == 0, "terms are listed before any glossary is linked")?;
+    app.window.invoke_focus_grid();
+    Ok("harbour.txt and the client's TBX file (seeded: the window cannot import a file by itself yet)".into())
+}
+
+fn find_glossary_create(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Create a glossary");
+    Ok("typed the command's name".into())
+}
+
+/// Wait for the form titled `title` and check what it asks for. The typing
+/// is the next step: the first field takes the keyboard a tick after the
+/// form is on screen.
+fn form_asks(app: &App, title: &str, wanted: &[&str]) -> Result<String, String> {
+    form_opens(app, title)?;
+    let fields: Vec<String> = app.window.get_action_form_fields().iter().map(|field| field.name.to_string()).collect();
+    check(fields == wanted, format!("the form asks for {fields:?}"))?;
+    Ok(format!("Enter: the form asks for {}", wanted.join(", ")))
+}
+
+fn open_glossary_create_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Create a glossary", &["name", "source_lang", "target_lang"])
+}
+
+fn open_tbx_import_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Import a TBX file into a glossary", &["glossary_id", "file_path"])
+}
+
+fn open_glossary_link_form(app: &App, _dir: &Path) -> Result<String, String> {
+    form_asks(app, "Link a glossary to a project", &["glossary_id", "priority"])
+}
+
+fn create_glossary_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Client");
+    press(app, Key::Tab);
+    type_text(app, "ja");
+    press(app, Key::Tab);
+    type_text(app, "en");
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let glossary = client_glossary(app)?;
+    check(
+        glossary.source_lang.as_str() == "ja" && glossary.target_lang.as_str() == "en",
+        format!("the glossary is {} → {}", glossary.source_lang.as_str(), glossary.target_lang.as_str()),
+    )?;
+    Ok(format!("name, Tab, ja, Tab, en, Enter: glossary {} in the database", glossary.id))
+}
+
+fn find_tbx_import(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Import a TBX file into a glossary");
+    Ok("typed the command's name".into())
+}
+
+fn import_tbx_by_form(app: &App, dir: &Path) -> Result<String, String> {
+    let glossary = client_glossary(app)?;
+    // The id is the one the create form showed; a name alone never
+    // identifies a glossary.
+    type_text(app, &glossary.id.to_string());
+    press(app, Key::Tab);
+    type_text(app, &tbx_path(dir).to_string_lossy());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let entries = housecat_core::db::GlossaryRepository::new(&database(app))
+        .list_entries(&glossary.id)
+        .map_err(|error| error.to_string())?;
+    check(
+        entries.len() == 1
+            && entries[0].source_term == "提灯"
+            && entries[0].target_term == "lantern"
+            && entries[0].forbidden_terms == ["lamp"],
+        format!("the glossary holds {:?}", entries.iter().map(|e| (&e.source_term, &e.target_term, &e.forbidden_terms)).collect::<Vec<_>>()),
+    )?;
+    Ok("1 entry: 提灯 → lantern, lamp forbidden".into())
+}
+
+fn find_glossary_link(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Link a glossary to a project");
+    Ok("typed the command's name".into())
+}
+
+fn link_glossary_by_form(app: &App, _dir: &Path) -> Result<String, String> {
+    let glossary = client_glossary(app)?;
+    type_text(app, &glossary.id.to_string());
+    press(app, Key::Return);
+    let said = app.window.get_action_form_result().to_string();
+    check(!app.window.get_action_form_failed() && said.starts_with("Done"), format!("the form says {said:?}"))?;
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let db = database(app);
+    let conn = db.get().map_err(|error| error.to_string())?;
+    let linked = housecat_core::services::project_resources::project_glossary_ids(&conn, &project)
+        .map_err(|error| error.to_string())?;
+    drop(conn);
+    check(linked == [glossary.id], format!("the project's glossaries are {linked:?}"))?;
+    Ok("the glossary is linked to the project".into())
+}
+
+fn term_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_action_form_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_action_form_open() {
+            return Err(format!("{WAIT}the form is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    check(app.window.get_current_row() == 0, "Home did not go to the first line")?;
+    let source = app.window.get_source_text().to_string();
+    check(source == "提灯を灯した。", format!("the source pane shows {source:?}"))?;
+    let marks = app.review.source_marks.borrow().clone();
+    let marked: Vec<&str> = marks.iter().map(|mark| &source[mark.range.clone()]).collect();
+    check(marked == ["提灯"], format!("the source pane marks {marked:?}"))?;
+    let terms: Vec<String> = app.window.get_glossary_terms().iter().map(|entry| entry.title.to_string()).collect();
+    check(terms == ["提灯 → lantern"], format!("the glossary panel lists {terms:?}"))?;
+    check(app.window.get_glossary_note() == "Terms 0 of 1", format!("the panel says {:?}", app.window.get_glossary_note()))?;
+    // The same recogniser QA uses: the stored line, untranslated, has the
+    // term and no target for it yet.
+    let db = database(app);
+    let segment = stored(app)?.into_iter().next().ok_or("no first line")?;
+    let recognised = housecat_core::services::terminology::recognize_project_text(&db, &segment.project_id, &segment.source, None)
+        .map_err(|error| error.to_string())?;
+    let spans: Vec<(usize, usize)> = recognised.source_hits.iter().map(|hit| (hit.span.start, hit.span.end)).collect();
+    let shown: Vec<(usize, usize)> = marks.iter().map(|mark| (mark.range.start, mark.range.end)).collect();
+    check(spans == shown, format!("core recognises {spans:?}, the window marks {shown:?}"))?;
+    Ok("Ctrl+G, Home: 提灯 marked in the source; the panel lists 提灯 → lantern, Terms 0 of 1".into())
+}
+
+fn missing_term_is_found(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Return);
+    check(app.window.get_target_focused(), "Enter did not reach the editor")?;
+    type_text(app, "I lit the ");
+    chord(app, Key::Control, "s");
+    let findings = stored_findings(app, 0)?;
+    check(
+        findings.iter().any(|finding| finding.rule_id == "missing_terminology"),
+        format!("QA finds {:?} on a line without the term", findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()),
+    )?;
+    Ok("typed \"I lit the \", Ctrl+S; QA: missing_terminology".into())
+}
+
+fn insert_term_by_key(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::F8);
+    check(app.window.get_target_text() == "I lit the lantern", format!("after F8 the target is {:?}", app.window.get_target_text()))?;
+    check(app.window.get_glossary_note() == "Terms 1 of 1" && app.window.get_glossary_complete(), "the panel does not count the term")?;
+    // One undo step: Ctrl+Z takes the whole term back out.
+    chord(app, Key::Control, "z");
+    check(app.window.get_target_text() == "I lit the ", format!("Ctrl+Z left {:?}", app.window.get_target_text()))?;
+    press(app, Key::F8);
+    type_text(app, ".");
+    check(app.window.get_target_text() == "I lit the lantern.", format!("the target is {:?}", app.window.get_target_text()))?;
+    Ok("F8 inserted \"lantern\" at the caret; Ctrl+Z removed it in one step; F8 again, then \".\"".into())
+}
+
+fn inserted_term_clears_the_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?.into_iter().next().ok_or("no first line")?;
+    check(
+        line.target == "I lit the lantern." && line.status == SegmentStatus::Reviewed,
+        format!("line 1 is {:?} / {:?}", line.target, line.status),
+    )?;
+    let findings = stored_findings(app, 0)?;
+    check(
+        !findings.iter().any(|finding| finding.category == housecat_core::models::QaCategory::Terminology),
+        format!("QA still finds {:?}", findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()),
+    )?;
+    check(app.window.get_current_row() == 1, format!("the confirm left row {}", app.window.get_current_row()))?;
+    Ok("Ctrl+Enter: reviewed, no terminology finding".into())
+}
+
+fn blocking_finding_stops_the_confirm(app: &App, _dir: &Path) -> Result<String, String> {
+    check(app.window.get_target_focused(), "the editor does not have the keyboard")?;
+    type_text(app, "The lamp went out.");
+    let before = stored(app)?[1].clone();
+    chord(app, Key::Control, Key::Return);
+    let after = stored(app)?[1].clone();
+    check(after.status != SegmentStatus::Reviewed, format!("the line was confirmed with a forbidden term: {:?}", after.status))?;
+    check(app.window.get_current_row() == 1, format!("the refused confirm moved to row {}", app.window.get_current_row()))?;
+    check(app.window.get_target_text() == "The lamp went out.", format!("the editor holds {:?}", app.window.get_target_text()))?;
+    check(after.revision <= before.revision + 1 && after.target == "The lamp went out.", format!("stored {:?} at revision {}", after.target, after.revision))?;
+    let blocking: Vec<String> = app
+        .workspace
+        .borrow()
+        .findings
+        .iter()
+        .filter(|finding| finding.blocking)
+        .map(|finding| finding.rule_id.clone())
+        .collect();
+    check(blocking == ["forbidden_terminology"], format!("the QA list's blocking findings are {blocking:?}"))?;
+    check(app.window.get_qa_summary().contains("1 block a confirm"), format!("the QA panel says {:?}", app.window.get_qa_summary()))?;
+    Ok(format!("Ctrl+Enter refused; stored as a draft ({:?}), not reviewed; the QA list shows the forbidden term as blocking", after.status))
+}
+
+fn fixed_line_confirms(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "a");
+    type_text(app, "The lantern went out.");
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?[1].clone();
+    check(
+        line.target == "The lantern went out." && line.status == SegmentStatus::Reviewed,
+        format!("line 2 is {:?} / {:?}", line.target, line.status),
+    )?;
+    check(!app.workspace.borrow().findings.iter().any(|finding| finding.blocking), "a blocking finding is still listed")?;
+    Ok("Ctrl+A, the preferred term typed, Ctrl+Enter: reviewed".into())
+}
+
+fn warning_does_not_block(app: &App, _dir: &Path) -> Result<String, String> {
+    check(app.window.get_current_row() == 2, format!("row {} is current, expected the third line", app.window.get_current_row()))?;
+    type_text(app, "The harbour was quiet");
+    chord(app, Key::Control, Key::Return);
+    let line = stored(app)?[2].clone();
+    check(line.status == SegmentStatus::Reviewed, format!("a warning stopped the confirm: {:?}", line.status))?;
+    let listed: Vec<String> = app
+        .workspace
+        .borrow()
+        .findings
+        .iter()
+        .filter(|finding| finding.segment_index == 2)
+        .map(|finding| finding.rule_id.clone())
+        .collect();
+    check(listed.contains(&"ending_punctuation".to_string()), format!("line 3's findings after the confirm: {listed:?}"))?;
+    Ok("confirmed with a warning (no full stop); QA ran on the confirm and lists it".into())
+}
+
+/// Index of line 3's missing-full-stop finding in the QA list.
+fn punctuation_finding(app: &App) -> Result<usize, String> {
+    app.workspace
+        .borrow()
+        .findings
+        .iter()
+        .position(|finding| finding.segment_index == 2 && finding.rule_id == "ending_punctuation")
+        .ok_or_else(|| "line 3's ending punctuation finding is not in the QA list".to_string())
+}
+
+fn move_to_a_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    press(app, Key::F7);
+    check(app.window.get_qa_findings_focused(), "F7 did not put the keyboard on the QA list")?;
+    check(app.workspace.borrow().findings_checked, "F7 did not check the file")?;
+    let wanted = punctuation_finding(app)?;
+    press(app, Key::Home);
+    for _ in 0..wanted {
+        press(app, Key::DownArrow);
+    }
+    check(app.window.get_current_finding() == wanted as i32, format!("the list is on finding {}", app.window.get_current_finding()))?;
+    press(app, Key::Return);
+    check(app.window.get_current_row() == 2, format!("Enter on the finding went to row {}", app.window.get_current_row()))?;
+    check(app.window.get_target_focused(), "Enter on the finding did not put the keyboard in the editor")?;
+    Ok(format!("F7, Home, Down ×{wanted}, Enter: line 3, in the editor"))
+}
+
+fn ignore_a_finding(app: &App, _dir: &Path) -> Result<String, String> {
+    if !app.window.get_qa_reason_focused() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::F7);
+            let wanted = punctuation_finding(app)?;
+            press(app, Key::Home);
+            for _ in 0..wanted {
+                press(app, Key::DownArrow);
+            }
+            type_text(app, "i");
+        }
+        if !app.window.get_qa_reason_focused() {
+            return Err(format!("{WAIT}the reason field does not have the keyboard"));
+        }
+    }
+    app.selftest_flag.set(false);
+    type_text(app, IGNORE_REASON);
+    press(app, Key::Return);
+    check(!app.window.get_qa_reason_open(), "the reason field is still open")?;
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().map(|project| project.id).ok_or("no project is open")?;
+    let overrides = housecat_core::services::qa_review::project_overrides(&db, &project).map_err(|error| error.to_string())?;
+    check(
+        overrides.len() == 1
+            && overrides[0].rule_id == "ending_punctuation"
+            && overrides[0].reason == IGNORE_REASON
+            && overrides[0].actor_id == crate::workspace::ACTOR,
+        format!("the database holds {overrides:?}"),
+    )?;
+    let index = punctuation_finding(app)?;
+    let listed = app.window.get_qa_findings().row_data(index).ok_or("the finding is not listed")?;
+    check(listed.detail.starts_with("Ignored: "), format!("the list says {:?}", listed.detail))?;
+    Ok("F7, Down to the finding, I, the reason typed, Enter: stored with its reason by desktop:local".into())
+}
+
+fn ignored_after_reopen(app: &App, _dir: &Path) -> Result<String, String> {
+    if !app.selftest_flag.replace(true) {
+        press(app, Key::Escape);
+        control_shift(app, "O");
+        check(!app.workspace.borrow().findings_checked, "the project was not reopened (the QA list is still the old one)")?;
+        press(app, Key::F7);
+    }
+    if !app.workspace.borrow().findings_checked {
+        return Err(format!("{WAIT}the reopened file has not been checked"));
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_files().iter().any(|file| file.title == "harbour.txt"), "the reopened project lost harbour.txt")?;
+    let index = punctuation_finding(app)?;
+    let workspace = app.workspace.borrow();
+    let finding = &workspace.findings[index];
+    check(
+        finding.ignored.as_ref().is_some_and(|ignored| ignored.reason == IGNORE_REASON) && !finding.blocking,
+        format!("after reopening, the finding is {:?}", finding.ignored),
+    )?;
+    drop(workspace);
+    let listed = app.window.get_qa_findings().row_data(index).ok_or("the finding is not listed")?;
+    check(listed.detail.starts_with(&format!("Ignored: {IGNORE_REASON}")), format!("the list says {:?}", listed.detail))?;
+    Ok("Ctrl+Shift+O reopened the project from the database; F7: the finding is still ignored, with its reason".into())
+}
+
+/// The shell's spell checker, where the system has one for English: a
+/// misspelled word typed into the target is a squiggle, and taking it out
+/// takes the squiggle with it. Where there is none (a bare Linux runner) the
+/// step says so and checks that nothing is marked.
+fn misspelling_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, "g");
+    press(app, Key::Home);
+    press(app, Key::Return);
+    check(app.window.get_target_text() == "I lit the lantern.", format!("line 1 holds {:?}", app.window.get_target_text()))?;
+    chord(app, Key::Control, Key::End);
+    type_text(app, " Teh lantrn");
+    let squiggles: Vec<(i32, i32)> = app
+        .window
+        .get_target_decorations()
+        .iter()
+        .filter(|mark| mark.style == crate::MarkStyle::Squiggle)
+        .map(|mark| (mark.start, mark.end))
+        .collect();
+    let language = app.spell_language();
+    for _ in 0..11 {
+        press(app, Key::Backspace);
+    }
+    check(app.window.get_target_text() == "I lit the lantern.", format!("Backspace left {:?}", app.window.get_target_text()))?;
+    let left = app.window.get_target_decorations().iter().filter(|mark| mark.style == crate::MarkStyle::Squiggle).count();
+    check(left == 0, format!("{left} squiggles remain on a correctly spelled line"))?;
+    match language {
+        Some(language) => {
+            check(!squiggles.is_empty(), format!("the {language} checker marked nothing in \"Teh lantrn\""))?;
+            check(squiggles.iter().all(|(start, _)| *start >= "I lit the lantern.".len() as i32), format!("a correct word was marked: {squiggles:?}"))?;
+            Ok(format!("{language}: {} squiggle(s) on \"Teh lantrn\"; none after Backspace", squiggles.len()))
+        }
+        None => {
+            check(squiggles.is_empty(), "squiggles without a spell checker")?;
+            Ok("this system has no spell checker for en; nothing is marked".into())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// H-35, H-36, H-37: the Kits view
+// ---------------------------------------------------------------------------
+
+/// The three Byron folders of the kit journeys. Byron writes them; nothing
+/// in this run may.
+fn kits_dir(dir: &Path) -> PathBuf {
+    dir.join("kits")
+}
+
+fn author_kit(dir: &Path) -> PathBuf {
+    kits_dir(dir).join("lantern.byron")
+}
+
+fn revised_kit(dir: &Path) -> PathBuf {
+    kits_dir(dir).join("lantern-r2.byron")
+}
+
+fn author_archive(dir: &Path) -> PathBuf {
+    kits_dir(dir).join("archive.byron")
+}
+
+thread_local! {
+    /// Every file of the three Byron folders and its SHA-256, taken right
+    /// after Byron wrote them.
+    static KIT_HASHES: RefCell<std::collections::BTreeMap<PathBuf, String>> = RefCell::new(Default::default());
+}
+
+/// Every file under `roots`, with its SHA-256.
+fn hash_tree(roots: &[PathBuf]) -> Result<std::collections::BTreeMap<PathBuf, String>, String> {
+    use sha2::{Digest, Sha256};
+    fn walk(path: &Path, out: &mut std::collections::BTreeMap<PathBuf, String>) -> Result<(), String> {
+        let meta = std::fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if meta.is_dir() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+                .map_err(|error| error.to_string())?
+                .map(|entry| entry.map(|entry| entry.path()).map_err(|error| error.to_string()))
+                .collect::<Result<_, _>>()?;
+            entries.sort();
+            for entry in entries {
+                walk(&entry, out)?;
+            }
+        } else {
+            let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let digest = Sha256::digest(&bytes);
+            out.insert(path.to_path_buf(), digest.iter().map(|byte| format!("{byte:02x}")).collect());
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for root in roots {
+        walk(root, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn kit_roots(dir: &Path) -> Vec<PathBuf> {
+    vec![author_kit(dir), revised_kit(dir), author_archive(dir)]
+}
+
+/// The three Byron folders hash exactly as Byron left them.
+fn kits_unchanged(dir: &Path) -> Result<usize, String> {
+    let now = hash_tree(&kit_roots(dir))?;
+    let before = KIT_HASHES.with(|hashes| hashes.borrow().clone());
+    check(!before.is_empty(), "the kit files were never hashed")?;
+    for (path, hash) in &before {
+        match now.get(path) {
+            None => return Err(format!("{} was removed", path.display())),
+            Some(current) if current != hash => return Err(format!("{} changed", path.display())),
+            Some(_) => {}
+        }
+    }
+    if let Some(added) = now.keys().find(|path| !before.contains_key(*path)) {
+        return Err(format!("{} was added inside a Byron folder", added.display()));
+    }
+    Ok(now.len())
+}
+
+fn kits_focus(app: &App) -> String {
+    app.window.get_kits_focus().to_string()
+}
+
+/// Press Tab until the Kits view's control called `wanted` has the keyboard.
+fn kits_tab_to(app: &App, wanted: &str, limit: usize) -> Result<(), String> {
+    let mut passed = Vec::new();
+    for _ in 0..limit {
+        if kits_focus(app) == wanted {
+            return Ok(());
+        }
+        press(app, Key::Tab);
+        passed.push(kits_focus(app));
+    }
+    check(kits_focus(app) == wanted, format!("{limit} Tab presses did not reach {wanted}; they passed {passed:?}"))
+}
+
+fn project_id(app: &App) -> Result<uuid::Uuid, String> {
+    app.workspace.borrow().current_project().map(|project| project.id).ok_or_else(|| "no project is open".to_string())
+}
+
+fn stored_kits(app: &App) -> Result<Vec<housecat_core::services::byron_kit::ImportedKit>, String> {
+    housecat_core::services::byron_kit::list_kits(&database(app), project_id(app)?).map_err(|error| error.to_string())
+}
+
+fn the_kit(app: &App) -> Result<uuid::Uuid, String> {
+    let kits = stored_kits(app)?;
+    check(kits.len() == 1, format!("{} kits are stored, expected one", kits.len()))?;
+    Ok(kits[0].kit_id)
+}
+
+fn stored_kit_segments(app: &App) -> Result<Vec<housecat_core::services::byron_kit::KitSegment>, String> {
+    housecat_core::services::byron_kit::list_kit_segments(&database(app), the_kit(app)?).map_err(|error| error.to_string())
+}
+
+fn stored_notes(app: &App) -> Result<Vec<housecat_core::services::byron_kit::TranslatorNote>, String> {
+    housecat_core::services::byron_kit::list_notes(&database(app), project_id(app)?).map_err(|error| error.to_string())
+}
+
+/// What the database holds that a kit action could write, as text.
+fn kit_tables(app: &App) -> Result<Vec<String>, String> {
+    let db = database(app);
+    let conn = db.get().map_err(|error| error.to_string())?;
+    let mut out = Vec::new();
+    for query in [
+        "SELECT id || kit_path || tree_sha256 FROM byron_kits ORDER BY id",
+        "SELECT segment_id || chunk_id FROM byron_segment_chunks ORDER BY segment_id",
+        "SELECT kit_id || kind || record_id FROM byron_kit_records ORDER BY kit_id, kind, record_id",
+        "SELECT id || note FROM byron_notes ORDER BY id",
+        "SELECT id || filename FROM project_files ORDER BY id",
+        "SELECT id || status || target || edit_revision FROM segments ORDER BY id",
+        "SELECT CAST(COUNT(*) AS TEXT) FROM operations",
+    ] {
+        let mut statement = conn.prepare(query).map_err(|error| format!("{query}: {error}"))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, Option<String>>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        out.extend(rows.into_iter().map(|text| text.unwrap_or_else(|| "null".into())));
+    }
+    Ok(out)
+}
+
+/// Type `text` into the focused field, replacing what is there, and press
+/// Enter.
+fn replace_and_enter(app: &App, text: &str) {
+    chord(app, Key::Control, "a");
+    type_text(app, text);
+    press(app, Key::Return);
+}
+
+fn export_kits(app: &App, dir: &Path) -> Result<String, String> {
+    let _ = app;
+    std::fs::create_dir_all(kits_dir(dir)).map_err(|error| error.to_string())?;
+    byron_formats::fixture::export_fixture_kit_pair(&author_kit(dir), &revised_kit(dir))
+        .map_err(|error| format!("Byron's fixture exporter failed: {error:#}"))?;
+    // An Author archive: the same series exported at Author scope, which
+    // Byron writes with its private lanes and without a kit.json.
+    let store = byron_formats::fixture::seed_fixture_store().map_err(|error| format!("{error:#}"))?;
+    byron_formats::export_series(&store, &byron_core::Scope::Author, &author_archive(dir))
+        .map_err(|error| format!("Byron's archive export failed: {error:#}"))?;
+    check(!author_archive(dir).join("kit.json").exists(), "Byron wrote a kit.json into the Author archive")?;
+    let hashes = hash_tree(&kit_roots(dir))?;
+    let count = hashes.len();
+    KIT_HASHES.with(|stored| *stored.borrow_mut() = hashes);
+    Ok(format!("{count} files hashed in three folders (seeded by Byron's own exporter: HouseCat never writes a kit)"))
+}
+
+fn open_kits_view(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Escape);
+    check(!app.window.get_kits_open(), "the Kits view was open before it was asked for")?;
+    control_shift(app, "B");
+    check(app.window.get_kits_open(), "Ctrl+Shift+B did not open the Kits view")?;
+    check(app.window.get_kit_entries().row_count() == 0, "a project with no kits lists some")?;
+    check(stored_kits(app)?.is_empty(), "the database already holds a kit")?;
+    check(kits_focus(app) == "kits", format!("the keyboard is on {:?}, expected the kit list", kits_focus(app)))?;
+    Ok("an empty kit list with the keyboard on it".into())
+}
+
+fn archive_is_refused(app: &App, dir: &Path) -> Result<String, String> {
+    let files = ProjectRepository::new(&database(app)).list_files(&project_id(app)?).map_err(|error| error.to_string())?.len();
+    let before = kit_tables(app)?;
+    kits_tab_to(app, "kit-path", 30)?;
+    replace_and_enter(app, &author_archive(dir).to_string_lossy());
+    let said = app.window.get_kit_import_result().to_string();
+    check(app.window.get_kit_import_failed(), format!("the archive was accepted: {said}"))?;
+    check(said.contains("not a kit"), format!("the refusal does not give Byron's reason: {said:?}"))?;
+    check(said.contains("Check that the path is the kit folder"), format!("the refusal has no next step: {said:?}"))?;
+    check(kit_tables(app)? == before, "the refused import wrote to the database")?;
+    let after = ProjectRepository::new(&database(app)).list_files(&project_id(app)?).map_err(|error| error.to_string())?.len();
+    check(after == files, "the refused import added files")?;
+    check(app.window.get_kit_entries().row_count() == 0, "the refused kit is listed")?;
+    Ok(said.chars().take(160).collect())
+}
+
+fn import_kit_by_keys(app: &App, dir: &Path) -> Result<String, String> {
+    let files_before = ProjectRepository::new(&database(app)).list_files(&project_id(app)?).map_err(|error| error.to_string())?.len();
+    replace_and_enter(app, &author_kit(dir).to_string_lossy());
+    let said = app.window.get_kit_import_result().to_string();
+    check(!app.window.get_kit_import_failed(), format!("the import was refused: {said}"))?;
+    let kits = stored_kits(app)?;
+    check(kits.len() == 1, format!("{} kits are stored after the import", kits.len()))?;
+    check(
+        Path::new(&kits[0].kit_path).ends_with("lantern.byron"),
+        format!("the kit was read from {}", kits[0].kit_path),
+    )?;
+    let kit = byron_formats::read_kit(&author_kit(dir)).map_err(|error| format!("{error:#}"))?;
+    let files = ProjectRepository::new(&database(app)).list_files(&project_id(app)?).map_err(|error| error.to_string())?.len();
+    check(files == files_before + kit.scenes.len(), format!("{files} files, expected {} + {} scenes", files_before, kit.scenes.len()))?;
+    check(app.window.get_kit_entries().row_count() == 1, "the view does not list the kit")?;
+    check(app.window.get_current_kit() == 0, "the imported kit is not the one shown")?;
+    kits_unchanged(dir)?;
+    Ok(said)
+}
+
+fn kit_segments_are_listed(app: &App, dir: &Path) -> Result<String, String> {
+    let shown: Vec<String> = app.kits_state().segments.iter().map(|row| row.chunk_id.clone()).collect();
+    let stored: Vec<String> = stored_kit_segments(app)?.into_iter().map(|segment| segment.chunk_id).collect();
+    let kit = byron_formats::read_kit(&author_kit(dir)).map_err(|error| format!("{error:#}"))?;
+    let byron: Vec<String> = kit.scenes.iter().flat_map(|scene| scene.chunks.iter().map(|chunk| chunk.id.clone())).collect();
+    check(!byron.is_empty(), "Byron's kit has no chunks")?;
+    check(shown == stored, format!("the view lists {shown:?}, the database holds {stored:?}"))?;
+    check(shown == byron, format!("the view lists {shown:?}, Byron's kit has {byron:?}"))?;
+    let rows = app.window.get_kit_segments();
+    check(rows.row_count() == byron.len(), "the list has another number of rows")?;
+    for (index, chunk) in byron.iter().enumerate() {
+        let row = rows.row_data(index).ok_or("a row is missing")?;
+        check(row.detail.contains(chunk.as_str()), format!("row {index} does not show chunk {chunk}: {:?}", row.detail))?;
+        let text = &kit.scenes.iter().flat_map(|scene| scene.chunks.iter()).nth(index).ok_or("no chunk")?.text;
+        check(!row.title.is_empty() && text.contains(row.title.split(" ⏎ ").next().unwrap_or_default()), format!("row {index} shows {:?}", row.title))?;
+    }
+    Ok(format!("{} segments, each with its chunk id, in kit order", byron.len()))
+}
+
+fn kit_records_are_listed(app: &App, dir: &Path) -> Result<String, String> {
+    let shown = app.kits_state().records.clone();
+    let stored: Vec<(String, String)> = housecat_core::services::byron_kit::list_kit_records(&database(app), the_kit(app)?)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|record| (record.kind, record.id))
+        .collect();
+    check(shown == stored, format!("the view lists {shown:?}, the database holds {stored:?}"))?;
+    let kit = byron_formats::read_kit(&author_kit(dir)).map_err(|error| format!("{error:#}"))?;
+    let mut facts: Vec<String> = kit.facts.iter().map(|fact| fact.id.clone()).collect();
+    facts.sort();
+    let shown_facts: Vec<String> = shown.iter().filter(|(kind, _)| kind == "fact").map(|(_, id)| id.clone()).collect();
+    check(shown_facts == facts, format!("the view's facts {shown_facts:?}, Byron's kit has {facts:?}"))?;
+    check(!facts.is_empty(), "Byron's kit has no facts")?;
+    Ok(format!("{} rows, {} of them facts", shown.len(), facts.len()))
+}
+
+fn reimport_writes_nothing(app: &App, dir: &Path) -> Result<String, String> {
+    let before = kit_tables(app)?;
+    check(kits_focus(app) == "kit-path", format!("the keyboard is on {:?}, not the kit folder field", kits_focus(app)))?;
+    press(app, Key::Return);
+    let said = app.window.get_kit_import_result().to_string();
+    check(!app.window.get_kit_import_failed(), format!("the second import was refused: {said}"))?;
+    check(said.contains("already imported"), format!("the view says {said:?}"))?;
+    check(kit_tables(app)? == before, "the second import wrote to the database")?;
+    kits_unchanged(dir)?;
+    Ok(said)
+}
+
+const KIT_FIRST_LINE: &str = "Mira boarded the Halcyon before dawn.";
+const KIT_LAST_LINE: &str = "Mira took her time answering. The Halcyon hummed beneath her boots.";
+
+/// Enter on the kit segment the keys have chosen: it opens in the
+/// translation; `text` is typed and confirmed with Ctrl+Enter.
+fn deliver_chosen_kit_line(app: &App, row: usize, text: &str) -> Result<String, String> {
+    let wanted = stored_kit_segments(app)?.get(row).cloned().ok_or("no such kit segment")?;
+    check(app.window.get_current_kit_segment() == row as i32, format!("row {} is chosen, expected {row}", app.window.get_current_kit_segment()))?;
+    press(app, Key::Return);
+    check(!app.window.get_kits_open(), "Enter on a segment did not open the translation")?;
+    check(app.window.get_target_focused(), "the target editor does not have the keyboard")?;
+    let current = app.workspace.borrow().segments.get(app.window.get_current_row().max(0) as usize).map(|segment| segment.id);
+    check(current == Some(wanted.segment_id), "the grid is on another segment")?;
+    type_text(app, text);
+    chord(app, Key::Control, Key::Return);
+    let stored = SegmentRepository::new(&database(app))
+        .get_segment(&wanted.segment_id)
+        .map_err(|error| error.to_string())?
+        .ok_or("the segment is gone")?;
+    check(
+        stored.target == text && stored.status == SegmentStatus::Reviewed,
+        format!("the segment is {:?} / {:?}", stored.target, stored.status),
+    )?;
+    Ok(format!("chunk {} reviewed", wanted.chunk_id))
+}
+
+fn deliver_first_kit_line(app: &App, _dir: &Path) -> Result<String, String> {
+    kits_tab_to(app, "segments", 30)?;
+    press(app, Key::Home);
+    deliver_chosen_kit_line(app, 0, KIT_FIRST_LINE)
+}
+
+/// The last line is typed but not confirmed: a draft is not delivered work,
+/// so the compare must leave it out.
+fn draft_last_kit_line(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::Escape);
+    control_shift(app, "B");
+    check(app.window.get_kits_open(), "Ctrl+Shift+B did not open the Kits view")?;
+    check(kits_focus(app) == "kits", format!("the keyboard is on {:?}", kits_focus(app)))?;
+    kits_tab_to(app, "segments", 30)?;
+    press(app, Key::End);
+    let segments = stored_kit_segments(app)?;
+    let last = segments.len() - 1;
+    check(last > 0, "the kit has one segment")?;
+    let wanted = segments[last].clone();
+    check(app.window.get_current_kit_segment() == last as i32, "End did not choose the last segment")?;
+    press(app, Key::Return);
+    check(!app.window.get_kits_open(), "Enter on a segment did not open the translation")?;
+    check(app.window.get_target_focused(), "the target editor does not have the keyboard")?;
+    type_text(app, KIT_LAST_LINE);
+    // Escape leaves the editor; Ctrl+Shift+B saves the typing before the
+    // view opens, as every view change does.
+    press(app, Key::Escape);
+    control_shift(app, "B");
+    check(app.window.get_kits_open(), "Ctrl+Shift+B did not open the Kits view again")?;
+    let stored = SegmentRepository::new(&database(app))
+        .get_segment(&wanted.segment_id)
+        .map_err(|error| error.to_string())?
+        .ok_or("the segment is gone")?;
+    check(
+        stored.target == KIT_LAST_LINE && stored.status == SegmentStatus::Draft,
+        format!("the segment is {:?} / {:?}", stored.target, stored.status),
+    )?;
+    Ok(format!("chunk {} is a draft", wanted.chunk_id))
+}
+
+fn compare_with_newer_kit(app: &App, dir: &Path) -> Result<String, String> {
+    let before = kit_tables(app)?;
+    kits_tab_to(app, "newer-path", 30)?;
+    replace_and_enter(app, &revised_kit(dir).to_string_lossy());
+    let said = app.window.get_kit_diff_summary().to_string();
+    check(!app.window.get_kit_diff_failed(), format!("the compare was refused: {said}"))?;
+    check(kit_tables(app)? == before, "the compare wrote to the database")?;
+    kits_unchanged(dir)?;
+    Ok(said.chars().take(140).collect())
+}
+
+fn changed_delivered_are_listed(app: &App, dir: &Path) -> Result<String, String> {
+    // What should be listed, from Byron's own comparison of the two kits and
+    // the statuses the database holds.
+    let old = byron_formats::read_kit(&author_kit(dir)).map_err(|error| format!("{error:#}"))?;
+    let new = byron_formats::read_kit(&revised_kit(dir)).map_err(|error| format!("{error:#}"))?;
+    let affected = byron_formats::affected_chunks(&old, &new).map_err(|error| format!("{error:#}"))?;
+    let segments = stored_kit_segments(app)?;
+    let delivered = |chunk: &str| {
+        segments
+            .iter()
+            .find(|segment| segment.chunk_id == chunk)
+            .map(|segment| housecat_core::services::byron_kit::is_delivered(segment.status))
+    };
+    let mut expected: Vec<String> =
+        affected.iter().filter(|chunk| delivered(&chunk.chunk_id) == Some(true)).map(|chunk| chunk.chunk_id.clone()).collect();
+    let undelivered = affected.iter().filter(|chunk| delivered(&chunk.chunk_id) == Some(false)).count();
+    check(!expected.is_empty(), "the fixture's changes touch no delivered segment, so the journey proves nothing")?;
+    check(undelivered > 0, "every changed segment is delivered, so the list's filter is not shown to work")?;
+    let mut shown = app.kits_state().changes.clone();
+    let rows = app.window.get_kit_changes();
+    check(rows.row_count() == shown.len(), "the list and the view's state disagree")?;
+    for (index, chunk) in shown.iter().enumerate() {
+        let row = rows.row_data(index).ok_or("a row is missing")?;
+        check(row.title.contains(chunk.as_str()), format!("row {index} does not name chunk {chunk}: {:?}", row.title))?;
+    }
+    shown.sort();
+    expected.sort();
+    check(shown == expected, format!("the view lists {shown:?}, Byron's comparison and the database give {expected:?}"))?;
+    Ok(format!("{} delivered segments listed; {undelivered} changed but undelivered left out", shown.len()))
+}
+
+const NOTE_ON_FACT: &str = "Is she a cadet or an ensign here? The kit says both.";
+const NOTE_ON_SEGMENT: &str = "\"Before dawn\": the ship's clock or the sky?";
+const NOTE_ON_CHUNK: &str = "Who is the rumour about, the Accord or Mira?";
+
+fn note_on_a_fact(app: &App, _dir: &Path) -> Result<String, String> {
+    let fact = app
+        .kits_state()
+        .records
+        .iter()
+        .position(|(kind, _)| kind == "fact")
+        .ok_or("the view lists no fact")?;
+    let fact_id = app.kits_state().records[fact].1.clone();
+    kits_tab_to(app, "records", 30)?;
+    press(app, Key::Home);
+    for _ in 0..fact {
+        press(app, Key::DownArrow);
+    }
+    check(app.window.get_current_kit_record() == fact as i32, "the fact is not chosen")?;
+    press(app, Key::Return);
+    check(kits_focus(app) == "note", format!("Enter on the fact left the keyboard on {:?}", kits_focus(app)))?;
+    check(app.window.get_kit_note_about() == 2, "the note is not about the fact")?;
+    type_text(app, NOTE_ON_FACT);
+    press(app, Key::Return);
+    let said = app.window.get_kit_note_result().to_string();
+    check(!app.window.get_kit_note_failed(), format!("the note was refused: {said}"))?;
+    let notes = stored_notes(app)?;
+    check(notes.len() == 1, format!("{} notes are stored", notes.len()))?;
+    check(
+        notes[0].target_kind == "fact" && notes[0].target_id == fact_id && notes[0].note == NOTE_ON_FACT,
+        format!("the stored note is {} {}: {:?}", notes[0].target_kind, notes[0].target_id, notes[0].note),
+    )?;
+    check(app.window.get_kit_note_text().is_empty(), "the note field was not cleared")?;
+    Ok(format!("note {} on fact {fact_id}", notes[0].id))
+}
+
+fn note_on_a_segment(app: &App, _dir: &Path) -> Result<String, String> {
+    let segment = stored_kit_segments(app)?.first().cloned().ok_or("no kit segment")?;
+    kits_tab_to(app, "segments", 30)?;
+    press(app, Key::Home);
+    check(app.window.get_kit_note_about() == 0, "choosing a segment did not make the note about it")?;
+    kits_tab_to(app, "note", 30)?;
+    type_text(app, NOTE_ON_SEGMENT);
+    press(app, Key::Return);
+    let said = app.window.get_kit_note_result().to_string();
+    check(!app.window.get_kit_note_failed(), format!("the note was refused: {said}"))?;
+    let note = stored_notes(app)?.into_iter().find(|note| note.note == NOTE_ON_SEGMENT).ok_or("the note is not stored")?;
+    check(
+        note.target_kind == "chunk" && note.target_id == segment.chunk_id && note.segment_id == Some(segment.segment_id),
+        format!("the note is on {} {} (segment {:?})", note.target_kind, note.target_id, note.segment_id),
+    )?;
+    Ok(format!("note {} on the chunk of segment {}", note.id, segment.position))
+}
+
+fn note_on_a_chunk(app: &App, _dir: &Path) -> Result<String, String> {
+    let segment = stored_kit_segments(app)?.get(1).cloned().ok_or("the kit has one segment")?;
+    kits_tab_to(app, "segments", 30)?;
+    press(app, Key::DownArrow);
+    check(app.window.get_current_kit_segment() == 1, "Down did not choose the second segment")?;
+    kits_tab_to(app, "about", 30)?;
+    press(app, Key::RightArrow);
+    check(app.window.get_kit_note_about() == 1, "Right did not choose the chunk")?;
+    press(app, Key::Tab);
+    check(kits_focus(app) == "note", format!("Tab from the choice left the keyboard on {:?}", kits_focus(app)))?;
+    type_text(app, NOTE_ON_CHUNK);
+    press(app, Key::Return);
+    let said = app.window.get_kit_note_result().to_string();
+    check(!app.window.get_kit_note_failed(), format!("the note was refused: {said}"))?;
+    let note = stored_notes(app)?.into_iter().find(|note| note.note == NOTE_ON_CHUNK).ok_or("the note is not stored")?;
+    check(
+        // Core records the segment a chunk came from beside a chunk note, so
+        // a note on a chunk and one on its segment are stored alike.
+        note.target_kind == "chunk" && note.target_id == segment.chunk_id && note.segment_id == Some(segment.segment_id),
+        format!("the note is on {} {} (segment {:?})", note.target_kind, note.target_id, note.segment_id),
+    )?;
+    check(stored_notes(app)?.len() == 3, "three notes are not stored")?;
+    Ok(format!("note {} on chunk {}", note.id, segment.chunk_id))
+}
+
+fn delete_a_note(app: &App, _dir: &Path) -> Result<String, String> {
+    kits_tab_to(app, "notes", 30)?;
+    let chunk_note = stored_notes(app)?.into_iter().find(|note| note.note == NOTE_ON_CHUNK).ok_or("the chunk note is gone already")?;
+    let index = (0..app.window.get_kit_notes().row_count())
+        .find(|index| app.window.get_kit_notes().row_data(*index).is_some_and(|row| row.title == NOTE_ON_CHUNK))
+        .ok_or("the notes list does not show the chunk note")?;
+    press(app, Key::Home);
+    for _ in 0..index {
+        press(app, Key::DownArrow);
+    }
+    press(app, Key::Delete);
+    let notes = stored_notes(app)?;
+    check(notes.len() == 2, format!("{} notes are stored after the delete", notes.len()))?;
+    check(!notes.iter().any(|note| note.id == chunk_note.id), "the deleted note is still stored")?;
+    check(app.window.get_kit_notes().row_count() == 2, "the list still shows three notes")?;
+    Ok(format!("note {} deleted; 2 left", chunk_note.id))
+}
+
+fn returns_inside_the_kit_are_refused(app: &App, dir: &Path) -> Result<String, String> {
+    let inside = author_kit(dir).join("returns.jsonl");
+    kits_tab_to(app, "returns-path", 30)?;
+    replace_and_enter(app, &inside.to_string_lossy());
+    let said = app.window.get_kit_returns_result().to_string();
+    check(app.window.get_kit_returns_failed(), format!("a returns file inside the kit was accepted: {said}"))?;
+    check(said.contains("outside"), format!("the refusal has no next step: {said:?}"))?;
+    check(!inside.exists(), "a file was written inside the kit")?;
+    kits_unchanged(dir)?;
+    Ok(said.chars().take(160).collect())
+}
+
+fn returns_are_written(app: &App, dir: &Path) -> Result<String, String> {
+    let out = dir.join("returns").join("lantern-notes.jsonl");
+    replace_and_enter(app, &out.to_string_lossy());
+    let said = app.window.get_kit_returns_result().to_string();
+    check(!app.window.get_kit_returns_failed(), format!("the export was refused: {said}"))?;
+    let bytes = std::fs::read(&out).map_err(|error| format!("no returns file: {error}"))?;
+    let rows = byron_formats::returns::parse_translator_notes(&bytes).map_err(|error| format!("Byron's parser refuses the file: {error:#}"))?;
+    check(
+        rows.iter().all(|row| row.v == byron_formats::returns::TRANSLATOR_NOTE_FORMAT_VERSION && row.v == 1),
+        "a row is not translator returns v1",
+    )?;
+    let mut written: Vec<(String, String, String, String)> = rows
+        .iter()
+        .map(|row| (row.id.clone(), row.target.kind.as_str().to_string(), row.target.id.clone(), row.note.clone()))
+        .collect();
+    let mut stored: Vec<(String, String, String, String)> = stored_notes(app)?
+        .into_iter()
+        .map(|note| (note.id, note.target_kind, note.target_id, note.note))
+        .collect();
+    written.sort();
+    stored.sort();
+    check(written == stored, format!("the file holds {written:?}, the database {stored:?}"))?;
+    check(written.len() == 2, format!("{} rows written", written.len()))?;
+    kits_unchanged(dir)?;
+    Ok(format!("{} bytes, {} rows of v1 (one on a fact, one on a chunk); nothing written in a kit", bytes.len(), rows.len()))
+}
+
+fn kits_escape_returns(app: &App, _dir: &Path) -> Result<String, String> {
+    if app.window.get_kits_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Escape);
+        }
+        if app.window.get_kits_open() {
+            return Err(format!("{WAIT}the Kits view is still open"));
+        }
+    }
+    app.selftest_flag.set(false);
+    if !app.window.get_grid_focused() {
+        return Err(format!("{WAIT}the segment grid does not have the keyboard"));
+    }
+    Ok("Escape; the grid has the keyboard".into())
+}
+
+fn kits_are_untouched(app: &App, dir: &Path) -> Result<String, String> {
+    let _ = app;
+    let files = kits_unchanged(dir)?;
+    // And no other Byron folder appeared anywhere in the run's data.
+    fn byron_folders(path: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(path) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.extension().is_some_and(|extension| extension == "byron") {
+                    out.push(path.clone());
+                }
+                byron_folders(&path, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    byron_folders(dir, &mut found);
+    found.sort();
+    let mut expected = kit_roots(dir);
+    expected.sort();
+    check(found == expected, format!("Byron folders under the run: {found:?}"))?;
+    Ok(format!("{files} files, every hash as Byron wrote it; no other .byron folder"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2023,6 +3053,11 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
             journey_lines.push(format!("{id} {} {name} ({} steps)", if passed { "pass" } else { "FAIL" }, steps.len()));
         }
         let verdict = format!("{passed_count} of {asked} journeys passed");
+        // How disturbed the desktop was, so a result can be read against it:
+        // in an inactive window keys still arrive but focus and some shortcuts
+        // behave differently (see `foreground`).
+        journey_lines.push(String::new());
+        journey_lines.push(foreground::summary());
         let mut report = run.lines.join("\n");
         report.push_str("\n\n");
         report.push_str(&journey_lines.join("\n"));

@@ -19,7 +19,7 @@ Rules:
 
 | What | Pin |
 |---|---|
-| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `9a42a04b7c337185c5f766d064945de6dbd7fc96` (jethaForge `main` after PR #79: Modal Escape from a focused field, palette Enter, `Modal.content-takes-focus`, shortcuts that survive a removed focus item, and the harness that holds a chord's modifiers under NVDA) |
+| `tools-frontend-slint` | `splatterfacegames/jethaforge` rev `58b0caf3fad36f1cb975acd136c1ed1b8e1c28b2` (jethaForge `main` after PR #82: Enter in the palette and the find and replace fields also in an inactive window; before that PR #79: Modal Escape from a focused field, palette Enter, `Modal.content-takes-focus`, shortcuts that survive a removed focus item, and the harness that holds a chord's modifiers under NVDA) |
 | `slint`, `slint-build` | `jethac/slint` rev `688a805f07940e65d388b21a50f87da6a7700c2b`, the same line and features as in `tools-frontend-slint/Cargo.toml` |
 
 Run the real-input checks with the harness from the same jethaForge commit.
@@ -164,12 +164,18 @@ before the React editor is deleted). Unticked means not done or not checked.
 ### 3. QA
 
 `run_qa_check`, `run_batch_qa`, `get_default_qa_profile` (`services::qa`).
-Marks in the editor are limited to underline and colour. Not started.
+Marks in the editor are limited to underline and colour. Started with
+journey H-16: see "QA (H-16)" below. `run_batch_qa` and
+`get_default_qa_profile` are not mapped; editing the profile is not built.
 
 ### 4. Glossary
 
 The eleven `glossary` commands (`GlossaryRepository`,
-`services::glossary_io`). Not started.
+`services::glossary_io`). Started with journey H-15: see "Glossary (H-15)"
+below. Creating, importing, linking and matching are mapped through the
+registry (`glossary_create`, `glossary_import_tbx`, `project_glossary_link`,
+`glossary_match`); editing or deleting an entry from the window is not
+built.
 
 ### 5. Characters and voice
 
@@ -450,6 +456,227 @@ journeys passed. The first run, before H-04: 10 steps, 2 of 2 journeys passed;
 `h-31` alone: 1 of 1; the three refusals (non-empty folder, unknown journey,
 a folder under `%APPDATA%\housecat`) exit 2 and the last creates nothing. It
 has not run on the Linux runner yet.
+
+### Byron kits (H-35, H-36, H-37)
+
+**Ctrl+Shift+B**, "Byron kits: open a kit, compare a newer one, send notes
+back" in the palette, or the Kits menu shows the Kits view over the
+translation (`ui/kits.slint`; the glue is `src/kits.rs`). Escape goes back.
+Opening it closes the Characters view (refused while a card has unsaved
+edits), and Ctrl+Shift+C closes the Kits view. Four columns:
+
+- **The project's kits**, then **Import a kit folder**: the path is typed and
+  Enter runs `kit_import` on the open project. A refusal (an Author archive, a
+  folder that is not a kit, a private lane) is shown as the core's
+  `{error, next}` under the field. Importing the same folder again says it is
+  already imported and writes nothing.
+- **Segments and chunk ids** (`kit_segment_list`, which now also returns each
+  segment's `source`), then **Facts and entities** (`kit_record_list`). Enter
+  on a segment opens it in the translation with the target editor ready, so
+  a kit line is translated and confirmed like any other.
+- **Notes for the author**: what the note is about (the segment, its chunk,
+  or the fact; Left and Right change it, choosing a segment or a fact sets
+  it), the note (Enter adds it with `kit_note_add`), the kit's notes
+  (`kit_note_list`; Delete runs `kit_note_delete`), and **Send the notes back
+  to**: a path, and Enter runs `returns_export`. Core refuses a path inside
+  any `.byron` folder.
+- **A newer kit**: a folder, and Enter runs `kit_diff`. The list is every
+  affected segment that is delivered (translated, reviewed or approved), each
+  with its chunk id, position, status and Byron's reasons; the summary counts
+  the affected lines that are not delivered and the newer kit's chunks with
+  no segment, and states how Byron matches.
+
+Every read and write in the view is a registry action; the view reads no kit
+file and holds no kit logic. The registry's own palette entries for the kit
+actions (the action form) still work, and a kit imported from there is shown
+in the view if it is open.
+
+Not built: choosing a kit folder with a native dialog (paths are typed),
+showing a fact's full row, editing a note (delete and add again), the glossary
+and voice panels a kit brings, and a reimport of the newer kit after a
+compare (that is a fresh `kit_import`).
+
+**H-35, H-36 and H-37** are self-test journeys, driven by keys only. The kits
+are written by Byron's own fixture exporter (`byron_formats::fixture`), and an
+Author archive by `byron_formats::export_series` at Author scope; every file
+of the three folders is hashed (SHA-256) before the view sees them.
+
+- H-35: Ctrl+Shift+B opens an empty view; the archive typed as the kit folder
+  is refused with Byron's reason ("not a kit") and the core's next step, and
+  the database is unchanged; the kit folder is imported (one kit in the
+  database, one file per scene); the segment list equals both the database's
+  and `read_kit`'s chunk ids in order; the facts listed equal `read_kit`'s;
+  Enter again writes nothing. Its last step runs after H-37: every file of
+  the three Byron folders hashes as before, none added or removed, and no
+  other `.byron` folder exists in the run.
+- H-36: Enter on the kit's first segment opens it in the translation, where
+  it is typed and confirmed with Ctrl+Enter (reviewed in the database); after
+  Ctrl+Shift+B, Tab, End and Enter the last segment is typed and left a draft
+  (not delivered). The newer folder is compared by keys; the database and both
+  kits are unchanged. The list is exactly the chunk ids of
+  `byron_formats::affected_chunks(old, new)` whose segment is delivered, and
+  the step also requires at least one affected line that is not delivered, so
+  the filter is shown to work. (The fixture kit has two segments, one per
+  scene, and the revision touches both.)
+- H-37: Enter on a fact goes to the note; the stored note is on that fact.
+  A note typed after choosing a segment is sent as `segment_id` and stored on
+  its chunk; Right on the choice sends the next one as `chunk`. Core stores
+  both alike (target the chunk, with the segment it came from), so the two
+  differ only in how the window addresses them. Delete in the
+  notes list removes one. A returns path inside the kit is refused and
+  nothing is written there; a path outside writes a file that Byron's
+  `parse_translator_notes` accepts, every row `v` 1, with exactly the
+  database's note ids, targets and texts.
+
+### Glossary (H-15)
+
+**One matcher.** Highlight, QA and the MT hint all go through
+`services::terminology::recognize_project_text` (or the snapshot it builds),
+which is `core::terminology::TerminologyRecognizer`. That was already true
+in core before this slice (the React app's three disagreeing matchers are
+the React app's: its `find_matching_terms` command, the CLI and the MCP
+tool were moved onto the service earlier). What was missing was a test that
+holds all three to the same answer on the same text:
+`services::qa_review::qa_review_tests::highlight_qa_and_the_mt_hint_recognise_the_same_terms`
+runs seven source/target pairs through the highlight (`recognize_project_text`,
+which is also the `glossary_match` action the Slint window calls), the QA run
+on the stored segment, and `glossary_hints_for_source`, and requires the same
+terms, the same spans for a missing term, and the same forbidden-term
+verdict.
+
+**Whole tokens, decided and kept.** Recognition is by whole token, case-folded
+(NFC, full case folding; Japanese by UniDic tokens). So `cats` in a source is
+not the term `cat`, `Concatenate` does not contain it, and a target that says
+`chats` does **not** satisfy the preferred `chat`: QA reports the term as
+missing. That is the behaviour the test pins. It is a choice in favour of
+never matching inside another word; the cost is that an inflected target
+needs the inflected form as an admitted synonym in the glossary. Nothing in
+core was changed for this.
+
+In the window: the source pane underlines each glossary hit in the success
+colour beside the tag marks, and the **Glossary** pane of the review column
+(right of the editor, `ui/review.slint`, glue in `src/review.rs`) lists each
+entry the source activates as "提灯 → lantern", with whether the target has it
+("in the target", "not in the target yet", or the forbidden form it uses),
+and "Terms 1 of 2" in its title. **F8** inserts, at the caret, the preferred
+target of the first entry the target lacks, as one undo step (the editor's
+`replace-selection`, as F9 does for tags). Recognition runs on every row
+change and every keystroke through the `glossary_match` action. Glossaries
+are created, filled from TBX and linked to the project through the action
+form (`glossary_create`, `glossary_import_tbx`, `project_glossary_link`);
+the glossary id is typed, as everywhere a name alone does not identify an
+entity.
+
+Not built: editing, adding or deleting an entry; the term's notes,
+definition and synonyms in the panel; choosing which term F8 inserts when
+several are missing (it takes the first in precedence order); marks in the
+grid rows (only tags are marked there, because recognising every visible row
+on scroll was not measured); a glossary picker instead of a typed id.
+
+### QA (H-16)
+
+**Findings, overrides and blocking live in core**, in the new
+`services::qa_review` over `services::qa`:
+
+- A `Finding` is a `QaIssue` with its segment, its position, a **key**
+  (`qa1:` and a SHA-256 over rule, message, spans, source and target text),
+  `blocking` and `ignored`.
+- **Overrides are persisted** in a new table, `qa_overrides` (in
+  `SCHEMA_SQL` only; no version bump), keyed by segment and finding key, with
+  the reason, the actor and the time. Because the key covers the target text,
+  an override applies to the text it was made on: edit the target and the
+  finding is a new one. An ignored finding is still listed, with its reason,
+  and does not block.
+- **Blocking** follows the project's `QaProfile`: `block_on_error` (on in the
+  default profile) and `block_on_warning`. `confirm_blockers(segment, text)`
+  is the check a confirm makes on the text it is about to store.
+- Registry: `qa_findings` (read; a segment, optionally with a `target` to
+  check instead of the stored one, or a file), `qa_finding_ignore` and
+  `qa_finding_restore` (writes with `dry_run` by rolled-back transaction,
+  `changed`, the natural key for repeats, `{error, next}` refusals). The two
+  writes are for programs, not the palette: the window reaches them from the
+  QA list.
+- `services::qa::run_segment_qa_with_target` and `project_profile` were added
+  for that.
+
+**What this changes outside the Slint window:** the new actions are MCP
+tools and `do` subcommands too. The project archive (`services::archive`)
+refuses, by name, a project that has ignored findings, as it does for a
+Byron kit, because its pinned content tables cannot carry them; the
+whole-database backup keeps them. The registry's `segment_confirm`, the
+Tauri commands and the CLI's confirm are **not** gated on QA: only the Slint
+window refuses a blocked confirm. The React app's "blocking does nothing"
+is unchanged.
+
+In the window, the **QA** pane of the review column:
+
+- **F7** checks the open file (`qa_findings` on the file, one project run so
+  the batch checks are included) and puts the keyboard on the list. A confirm
+  checks its line again and puts that line's findings in the list (the batch
+  checks, such as inconsistent translations, only on F7). Opening another
+  file empties the list until it is checked.
+- **Up/Down/Home/End** move through the findings, **Enter** goes to the
+  finding's line with the keyboard in the editor, **I** asks for a reason
+  (a field under the list; Enter ignores, Escape cancels) or, on an ignored
+  finding, restores it. Escape goes back to the grid.
+- **Ctrl+Enter with a blocking finding is refused**: nothing is confirmed,
+  the typed text is kept in the editor and saved as a draft, the toast names
+  what blocks it, and the list shows the finding as "Blocks a confirm".
+- **Ctrl+Shift+O** ("Close and reopen the project") reads the project, its
+  files and the open file again from the database, which is how the
+  self-test shows an override surviving a reopen.
+
+**Spell check is on, cheaply:** jethaForge's `spell::SpellSession` (the
+Windows spell checker, or a Hunspell dictionary elsewhere) for the project's
+target language marks misspelled words in the target editor as squiggles,
+leaving out anything inside a tag or placeholder (`HOUSECAT_SPELL=off` turns
+it off). That is all: there are no suggestions (the editor's context menu is
+not wired), spelling is not a QA finding, does not block, and cannot be
+ignored with a reason. Languages without word spaces (Japanese, Chinese) are
+never checked by the shell. For a bare language code the checker is asked
+for that code first, then the usual regions (`en`, then `en-US`, `en-GB`);
+on the Windows machine the self-test ran on, `en` gave a US checker, which
+underlines "harbour". A project whose target is `en-GB` gets the British one.
+
+Closing the action form outside the Characters view now puts the keyboard
+back on the segment grid. Before, nothing had it, and the window's shortcuts
+(Ctrl+K) did not answer until something was clicked or focused.
+
+Not built: the storyboard's "Insert {count}" fix button, editing the QA
+profile (which rules, which severities block), a project-wide list, a filter
+by severity, exporting a QA report, and the batch checks on a confirm.
+
+**H-15** (19 steps) and **H-16** (7 steps) are the eighth and ninth
+self-test journeys, appended after H-19. H-15: a three-line file and the
+client's TBX file are seeded; "Create a glossary" from the palette, its name
+and two languages typed with Tab between the fields; "Import a TBX file into
+a glossary" with the typed glossary id and path, and the database then holds
+提灯 → lantern with `lamp` forbidden; "Link a glossary to a project" with the
+typed id, checked in `project_glossary_links`; Ctrl+G and Home show 提灯
+marked in the source at exactly the span core's recogniser reports and
+"提灯 → lantern" in the panel; "I lit the " and Ctrl+S give a stored line QA
+flags with `missing_terminology`; F8 inserts "lantern", Ctrl+Z removes it in
+one step, F8 again; Ctrl+Enter stores it reviewed and QA has no terminology
+finding. H-16: "The lamp went out." and Ctrl+Enter is refused (the row does
+not move, the database line is not reviewed, the list's only blocking
+finding is `forbidden_terminology`); Ctrl+A and the preferred term confirm
+it; a third line without its full stop confirms (a warning does not block)
+and its finding is listed; F7, Home, Down and Enter go to that line; F7, I,
+a typed reason and Enter store the override with the reason and
+`desktop:local`; Ctrl+Shift+O and F7 list the finding as still ignored;
+and a misspelling typed into the target is a squiggle where the system has
+an English checker, gone after Backspace.
+
+Run on 2026-11-25, Windows 11, debug build, while other lanes were building
+and running their own self-tests: on the final binary, five runs started and
+five passed, 90 steps and 9 of 9 journeys each (two more attempts waited ten
+minutes for the UI harness lock, held by another lane, and did not start).
+The three runs before them, on earlier code, failed in H-15 for faults in
+the new steps (typing before the form's first field had the keyboard, and
+Ctrl+K unanswered after a form closed with nothing focused, which the
+window now fixes); every earlier journey passed in all of them. The
+real-key harness, the IME check and the NVDA check have not been run on the
+review column.
 
 ## IME check (automated)
 

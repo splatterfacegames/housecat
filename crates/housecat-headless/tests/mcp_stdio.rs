@@ -55,6 +55,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "project_glossary_unlink",
     "project_glossary_reprioritise",
     "qa_check",
+    "qa_findings",
+    "qa_finding_ignore",
+    "qa_finding_restore",
     "character_list",
     "character_get",
     "prompt_list",
@@ -130,6 +133,11 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_search",
     "segment_resume_v2",
     "card_migrate_files",
+    // Schema 11: speaker mapping through aliases (H-20) and the upgrade report.
+    "speaker_list",
+    "speaker_map",
+    "speaker_unmap",
+    "schema_report",
 ];
 
 /// One untranslated unit, so the V2 edit below starts from an absent target.

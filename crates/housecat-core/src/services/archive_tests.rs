@@ -265,11 +265,9 @@ pub(crate) fn seed(workspace: &Workspace) -> Seed {
             rusqlite::params![prompt.to_string(), serde_json::json!([card.to_string()]).to_string(), parent_prompt.to_string(), now(), now()],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO speaker_card_links (project_id, speaker, card_id) VALUES (?, 'Miyako', ?)",
-            rusqlite::params![p.to_string(), card.to_string()],
-        )
-        .unwrap();
+        // Schema 11: the speaker is mapped through an alias of the card's
+        // narrative character.
+        crate::db::CharacterCardRepository::set_speaker_link_on(&conn, &p, "Miyako", Some(&card)).unwrap();
         conn.execute(
             "INSERT INTO rework_requests (id, project_id, segment_id, card_id, card_revision, status, assignee, note, created_at) VALUES (?, ?, ?, ?, 2, 'pending', 'human', 'fix', ?)",
             rusqlite::params![Uuid::new_v4().to_string(), p.to_string(), segments[2].to_string(), card.to_string(), now()],
@@ -592,7 +590,7 @@ fn backup_then_restore_into_a_fresh_database_is_row_for_row_and_member_for_membe
     assert_eq!(peek_format(&archive).unwrap(), 3);
     let read = read_archive(&archive, &ARCHIVE_LIMITS).unwrap();
     assert_eq!(read.manifest.project_id, seed.p);
-    assert_eq!(read.manifest.source_database_schema, 10);
+    assert_eq!(read.manifest.source_database_schema, 11);
     assert_eq!(read.manifest.dispatch_lineage.installed_schema, 9);
 
     // Member listing, computed independently from the seed.
@@ -1022,7 +1020,11 @@ fn a_master_tm_or_foreign_style_dependency_is_archive_dependency_unavailable() {
     conn.execute("DELETE FROM style_references WHERE id=?", [style.to_string()]).unwrap();
     // A foreign-owned card named by P history with no live P link.
     conn.execute("DELETE FROM project_character_cards WHERE project_id=? AND character_card_id=?", rusqlite::params![seed.p.to_string(), seed.shared_card.to_string()]).unwrap();
-    conn.execute("INSERT INTO speaker_card_links (project_id, speaker, card_id) VALUES (?, 'Ghost', ?)", rusqlite::params![seed.p.to_string(), seed.shared_card.to_string()]).unwrap();
+    conn.execute(
+        "INSERT INTO rework_requests (id, project_id, segment_id, card_id, card_revision) VALUES (?, ?, (SELECT id FROM segments WHERE project_id = ? ORDER BY id LIMIT 1), ?, 1)",
+        rusqlite::params![Uuid::new_v4().to_string(), seed.p.to_string(), seed.p.to_string(), seed.shared_card.to_string()],
+    )
+    .unwrap();
     let error = err_string(backup_project_v3(&source.db, &source.store, seed.p, &destination));
     assert!(error.contains("archive_dependency_unavailable") && error.contains(&seed.shared_card.to_string()), "{error}");
     assert!(!destination.exists());

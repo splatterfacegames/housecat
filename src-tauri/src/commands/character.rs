@@ -241,6 +241,7 @@ pub async fn set_speaker_card(
     let card_id = card_id.as_deref().map(parse_id).transpose()?;
     CharacterCardRepository::new(&state.db)
         .set_speaker_link(&project_id, &speaker, card_id.as_ref())
+        .map(|_| ())
         .map_err(|e| e.to_string())
 }
 

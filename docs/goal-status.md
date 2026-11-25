@@ -1155,6 +1155,60 @@ Not run for this branch: the jethaForge UI harness, the IME check, the NVDA
 check, `cargo clippy`, `npm run lint`, the vitest suite, and anything on
 Linux.
 
+## Resumed 2026-11-25 (new lane session after the usage-limit pause)
+
+A new Housecat lane session took over from the previous lane agent and its
+two helpers, which all stopped on the usage limit.
+
+### PR #58 (H-29) merged
+
+- `master` at `4d01a41` merged into `core/archive-byron-tables` (no conflict).
+- Gates on `985fcce`, Windows: `cargo test --workspace --no-fail-fast` exit
+  0, 1624 passed, 0 failed, 24 binaries (log
+  `D:\build\housecat\logs\h29-final-ws.out`); Slint crate tests 13 passed;
+  Slint release build exit 0; the self-test on that release build 7 of 7
+  journeys.
+- Merged as `6ef597a`. Deleted branch `core/archive-byron-tables`, tip
+  `985fcce0d62aca2e107ae5f6bd3e8346cfd96c46`.
+
+### The lost-Ctrl investigation (with the jethaForge lane)
+
+- `housecat-slint` re-pinned to jethaForge `58b0caf` (PR #79's NVDA chord
+  timing, #76, #77 and #82). Same Slint rev `688a805`.
+- The self-test now watches the foreground and logs every Control chord (see
+  `docs/slint-port.md`, "The foreground watch in the self-test"). Branch
+  `slint/ctrl-loss-log`.
+- What it showed: in four full runs, no Control chord ever reached the
+  editor or grid with Control unset. The jethaForge lane showed with real
+  input (`focus-modifiers.ps1`) and with dispatched whole chords that the
+  shell does not lose a held Control across a foreground change. The one
+  failure seen was different: in a run started without the harness lock the
+  window lost the foreground, typing still reached the palette, and Enter in
+  the palette did nothing. Cause (jethaForge lane): the palette ran Enter only
+  when its field `has-focus`, which is false in an inactive window although
+  the field still receives keys; the same in the editor's find and replace
+  fields. Fixed in jethaForge PR #82 (a `SearchInput` `accepted` callback);
+  `housecat-slint` is pinned to that, jethaForge `58b0caf`. HouseCat's own `.slint`
+  has no key handler gated on `has-focus`.
+- `checks/selftest.sh` now holds the UI harness lock for the run, so another
+  lane's real-input check cannot take the foreground in the middle of it.
+  Three runs under the lock: 7 of 7 journeys each.
+
+### Decision: one character model (approved 2026-11-25)
+
+Approved by the coordinator for Jetha: a card is the editable sheet of a
+character's phase. The narrative character (key, aliases, phases,
+boundaries, segment speaker, TM voice keys) is the identity.
+`character_cards` gains `character_id` and `phase_id`; `speaker_card_links`
+is retired and a speaker tag resolves only through `character_aliases`.
+Conditions: a timestamped `.pre-v11` copy of the database file before the
+data step changes anything; the step is transactional and idempotent and
+reports what it did (logged, and readable by an agent); never matched by
+name; a test fails if anything still reads `speaker_card_links`.
+
+**One-way step:** this takes the database to schema 11. A database a build
+with it has opened cannot be opened by an earlier build, as with 10. The
+`.pre-v11` copy is the way back. This belongs in the release notes.
 ## The voice tools and machine translation on the registry; the card files brought into the database
 
 Branch `agent/registry-migration-3`.
@@ -1227,15 +1281,103 @@ Gates, Windows 11, at this branch with `slint/tm-mt` (PR #61) merged in
 | Slint release build | finished |
 | `housecat-slint --selftest` (debug) | 9 of 9 journeys |
 
+## Schema 11: a card is a character phase's sheet; speaker tags resolve through aliases; client TMs
+
+Branch `core/schema-v11` (from `agent/registry-migration-3`).
+
+**Schema 11 is a one-way step.** A database opened by this build is at
+schema 11 and cannot be opened by an older build (it refuses a newer
+version). Before the step changes anything, a file-backed database is copied
+to `<db>.pre-v11`; that copy is the way back. The first copy is kept: an
+existing `.pre-v11` is never overwritten.
+
+- **The two character models are one.** `character_cards` gains
+  `character_id` and `phase_id` (both `ON DELETE SET NULL`: deleting a
+  character or phase never destroys a card, its revisions or its asset
+  chain; a card left without a character is given a sheet again when it is
+  next mapped). A phase has at most one card (a partial unique index). Every
+  card is the sheet of a phase: a new card gets a character and phase of its
+  own, keyed from the card's id (`card-sheet/<card id>`, ids derived from the
+  card id), never matched to an existing character by name.
+- **The speaker-link table is gone.** A tag reaches a card only as tag ->
+  `character_aliases` -> character -> phase (the line's phase, else the
+  project's or the character's default, else the earliest phase with a card)
+  -> that phase's card: `db::card_sheet::card_for_speaker_on`.
+  `CharacterCardRepository::list_speakers`, `set_speaker_link` (now an alias
+  write, IMMEDIATE), `card_for_segment`, the stale-segment queries, the
+  rework check and the unlink path all go through it. H-20 (the mapping
+  persists; the voice check never edits) and H-21 (stale lines; rework once
+  per line) are unchanged in behaviour and keep their tests.
+- **The v11 step** (`db/migration_v11.rs`), in the open's single
+  transaction: a sheet for every card without a character; every old link a
+  project alias of its card's character, unless the tag already resolves to
+  another character (a *conflict*: the existing alias is kept and the link
+  is recorded); the link table dropped; `translation_memories` rebuilt from
+  its own stored definition with `'client'` added to the `tm_type` CHECK
+  (every row, index, trigger and foreign key kept; foreign keys are off for
+  that one transaction, the step counts violations before and after and
+  refuses to commit any it caused). Its report is stored in
+  `schema_migration_reports` (JSON and text) and written beside an upgraded
+  database as `<db>.v11-report.txt`; `schema_report` returns it. A second
+  open does nothing and reports nothing new. A v10 database that needs the
+  older compatibility repairs (both burned card lineages) opens at 11; the
+  dispatch-ledger and presence validation that used to run only at the
+  current version now run for every version from 10 up.
+- **Client TMs.** `TmType::Client` (`'client'`), quarantined: a confirm
+  refuses it (`ProtectedResource`, as master and reference), it is never
+  merged into or exported with the master, and every match now carries
+  `tm_source` (the memory's type), so a client match reads `client`
+  ("Client TM (quarantined)"); pretranslation's `from_client_tm` is set from
+  it. `tm_create` takes `tm_type: client`; `tm_import_tmx` fills it.
+- **Archives.** New format-3 archives are written from schema 11: 34 tables
+  (38 with kits), the card columns, the sheet characters with their cards,
+  no link table. An archive written from schema 10 (35/39 tables, the old
+  card codec) is read by the old-archive reader (`db/legacy_archive.rs`) and
+  converted in memory with the migration's own functions
+  (`card_sheet::sheet_for_card`, `card_sheet::plan_link_aliases`) before
+  semantics, collisions, insertion, the journal and rollback see it; the
+  restore receipt carries what it converted. The link rows are refused as
+  before when they leave the project or name a card the archive lacks.
+  Format 2 keeps its fixed member set (the retired member is written empty)
+  and its restore converts the same way.
+- **New actions:** `speaker_list` (read), `speaker_map` and `speaker_unmap`
+  (writes, dry run by rollback, `changed`, idempotent), `schema_report`
+  (read). 87 actions, 91 MCP tools.
+- **A test fails if anything else names the retired table:**
+  `migration_v11_tests::nothing_else_names_the_retired_speaker_link_table`
+  scans `crates/` and `src-tauri/src`; only `db/migration_v11.rs`,
+  `db/legacy_archive.rs` and their two test files may.
+
+Gates, run from the worktree root with `CARGO_TARGET_DIR=D:\build\housecat\target-v11`
+and `-j 6` (a `dist/index.html` stub for the Tauri crate):
+
+- `cargo test --workspace --locked --no-fail-fast`, before merging master:
+  **1652 passed, 0 failed** (`housecat-core` lib 1356, its integration tests
+  102, `housecat-headless` 111 including `mcp_stdio`, `housecat` (Tauri) 83).
+  After merging master (fdd6821, registry-3 and slint/tm-mt): **1657 passed,
+  1 failed**: `services::assets::tests::a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves`,
+  a timing test (a 100 ms head start between two threads that each open the
+  database) that lost its race while another lane was building; run alone
+  it passed 3 times out of 3.
+- `cargo clippy --workspace --locked` (before the merge): no warning on a line
+  this branch adds or changes (the 94 reported are all on lines that predate
+  it). The merge's only code change from this branch is one line in
+  `tm_match::label_origins` (`TmType::match_origin`, so master's new
+  exhaustive match covers `Client`).
+- `cargo check --manifest-path crates/housecat-slint/Cargo.toml --locked`
+  (`target-v11-slint`): passes, before and after the merge; nothing needed
+  changing there.
+- `src/types/generated/*.ts` and `src-tauri/gen/schemas/*.json` were line-ending
+  noise only after the test run and were restored.
+
 ## Open items
 
-- Open design question: Housecat has two character models (SillyTavern cards
-  with revisions, used by H-19 to H-21; and narrative characters with voice
-  phases, used by H-22 to H-24). H-19 sits on the card model; the two are
-  linked through speaker mapping (H-20) rather than merged. Whether to unify
-  them is undecided. (There is a third store as well: the older cards kept
-  as files under a project's `.housecat/characters`, which `character_list`
-  and `character_get` read.)
+- Resolved by schema 11: the two character models are unified (a card is
+  the sheet of a narrative character's phase). Still open: attaching an
+  existing card to another character's phase (today a card keeps the sheet
+  character it was made with); the speaker mapping UI on Slint. (The third
+  store, the card files under `.housecat/characters`, was brought into the
+  database earlier.)
 - H-19 keeps a JSON card's imported text inside the card
   (`extensions.housecat.import`) because the card model has no column for
   it. Decide whether that stays or becomes a column carried by the archive.
@@ -1287,3 +1429,43 @@ Self-test history on this branch today: runs failed in H-12 three times
 updated on an unchanged re-confirm) before the final pass. One run had every
 journey after H-31 fail because it ran against a binary that did not
 compile (the build step's failure was not checked); not counted.
+
+## H-15, H-16, H-35..37 and the lost-Ctrl log, landed together (2026-11-25, Opus lane)
+
+`slint/qa-glossary` (H-15, H-16), `slint/kit-screens` (H-35, H-36, H-37) and
+`slint/ctrl-loss-log` (the self-test logs a Ctrl chord that lost Control and
+watches the foreground; jethaForge pinned at 58b0caf) were each merged
+forward onto the one before (tm-mt, then registry-3), and the whole stack was
+gated once, on `slint/ctrl-loss-log`, so the single CI runner is not run three
+times. Each branch has its own PR; merging the last merges the others.
+
+Merge decisions:
+- The TM pane (H-11/H-12) and the review column (H-15/H-16) share the
+  right-hand column, one above the other.
+- A confirm checks QA blockers first, then goes through `services::confirm`
+  (so a blocked confirm writes and learns nothing).
+- The archive keeps master's Byron kit tables and refuses `qa_overrides` by
+  name, as the QA branch did.
+- The action form's readiness comes from the field's `took-focus`
+  (jethaForge 58b0caf); the kits branch's `has-focus` flag was dropped.
+- One merge slip (an unclosed step function where the H-16 and kit sections
+  meet) was caught by the Slint build and fixed on `slint/kit-screens`.
+- **A defect the stack exposed:** with the kit journeys after the QA ones,
+  every confirm on a kit line was refused ("Not saved: QA could not check the
+  line: empty TargetTerm in approved glossary entry"). A Byron kit's
+  glossary holds the author's terms without translations, the TBX import
+  made them approved, and the terminology snapshot refuses an approved entry
+  without both forms, so QA failed for the whole project. A TBX term with no
+  translation now comes in `pending` (`glossary_io::imported_entry`, with a
+  test).
+
+Gates, Windows 11, on `slint/ctrl-loss-log` with all three merged
+(targets `D:uild\housecat	arget-registry`, `target-qa-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1641 passed, 0 failed (before the glossary fix) |
+| `cargo test -p housecat-core --lib glossary_io` | 6 passed (after the fix, with its new test) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | first run 11 of 14 (the kit defect above); after the fix 14 of 14, 116 steps |

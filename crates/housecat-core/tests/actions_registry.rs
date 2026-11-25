@@ -338,9 +338,9 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
     assert_eq!(
         nothing,
         [
-            "project_list", "tm_list", "glossary_list", "qa_check", "prompt_list",
+            "project_list", "tm_list", "glossary_list", "qa_check", "qa_findings", "prompt_list",
             "voice_list_characters", "voice_import_card", "voice_list_boundaries",
-            "voice_unattributed_speakers",
+            "voice_unattributed_speakers", "schema_report",
         ]
     );
 
@@ -352,10 +352,10 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "kit_list", "kit_note_list", "project_list", "project_get", "project_stats",
             "project_files", "segment_list", "file_pretranslate", "batch_history", "batch_undo", "work_recovered",
             "checkpoint_list", "tm_list", "pretranslate", "glossary_list",
-            "project_tm_links", "project_glossary_links", "qa_check", "prompt_list",
+            "project_tm_links", "project_glossary_links", "qa_check", "qa_findings", "prompt_list",
             "voice_list_characters", "voice_import_card",
             "voice_list_boundaries", "voice_unattributed_speakers", "voice_few_shot",
-            "card_migrate_files",
+            "schema_report", "card_migrate_files", "speaker_list",
         ]
     );
 
@@ -370,9 +370,10 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "project_files", "file_reimport", "file_set_aside", "file_restore_removed",
             "segment_list", "file_pretranslate", "batch_history", "batch_undo", "work_recovered",
             "checkpoint_list", "tm_list", "pretranslate", "glossary_list", "project_tm_links",
-            "project_glossary_links", "qa_check", "prompt_list",
+            "project_glossary_links", "qa_check", "qa_findings", "prompt_list",
             "voice_list_characters", "voice_import_card", "voice_list_boundaries",
-            "voice_unattributed_speakers", "voice_few_shot", "card_migrate_files",
+            "voice_unattributed_speakers", "voice_few_shot", "schema_report",
+            "card_migrate_files", "speaker_list",
         ]
     );
     // An edit that carries an operation id and an expected revision is a
@@ -433,7 +434,12 @@ fn tm_and_glossary_create_have_dry_runs_and_are_safe_to_repeat() {
         json!({ "name": "t", "source_lang": "ja", "target_lang": "en", "tm_type": "reference" }),
     )
     .unwrap_err();
-    assert!(refused.next.contains("`project` or `master`"), "{refused}");
+    assert!(refused.next.contains("`project`, `master` or `client`"), "{refused}");
+    // A client TM: quarantined, but a memory this action makes.
+    let client = run(&w, "tm_create", json!({ "name": "c", "source_lang": "ja", "target_lang": "en", "tm_type": "client" })).unwrap();
+    assert_eq!(client["tm"]["tm_type"], "client", "{client}");
+    let again = run(&w, "tm_create", json!({ "name": "c", "source_lang": "ja", "target_lang": "en", "tm_type": "client" })).unwrap();
+    assert_eq!(again["changed"], false);
 }
 
 /// The kit's segments and records, so a note can be aimed without the CLI.
@@ -448,6 +454,11 @@ fn kit_segments_and_records_can_be_listed() {
     let first = &segments["segments"][0];
     assert!(first["chunk_id"].as_str().is_some_and(|id| !id.is_empty()), "{first}");
     assert!(first["segment_id"].as_str().is_some(), "{first}");
+    // Each row carries its line, as the segment holds it, for a screen to show.
+    let segment_id = Uuid::parse_str(first["segment_id"].as_str().unwrap()).unwrap();
+    let stored = housecat_core::db::SegmentRepository::new(&w.db).get_segment(&segment_id).unwrap().unwrap();
+    assert!(!stored.source.is_empty());
+    assert_eq!(first["source"], json!(stored.source), "{first}");
 
     let records = run(&w, "kit_record_list", json!({ "kit_id": kit_id })).unwrap();
     let fact = records["records"]
@@ -653,6 +664,7 @@ const MOVED: &[(&str, bool)] = &[
 const FOR_PROGRAMS: &[&str] = &[
     "segment_update", "segment_edit_v2", "segment_confirm", "segment_variant_edit",
     "segment_batch_v2", "segment_grid_v2", "segment_undo_v2", "segment_resume_v2",
+    "qa_finding_ignore", "qa_finding_restore",
     "mt_translate", "character_list", "character_get",
 ];
 
@@ -2051,6 +2063,59 @@ fn a_workspace_snapshot_and_its_restore_have_dry_runs() {
     .unwrap_err();
     assert!(not_a_snapshot.next.contains("workspace_snapshot"), "{not_a_snapshot}");
     assert!(!w.dir.path().join("other").exists());
+}
+
+/// H-16: ignoring a QA finding through the registry. A dry run writes
+/// nothing, a repeat changes nothing, a key that is not a finding and an
+/// empty reason are refused with what to do, and the override is reported by
+/// `qa_findings` until it is restored.
+#[test]
+fn a_qa_finding_ignore_has_a_dry_run_and_is_safe_to_repeat() {
+    let scene = scene();
+    let w = &scene.w;
+    let segment = &scene.segments[0];
+    translate(w, segment, "テスト  テスト");
+    let listed = run(w, "qa_findings", json!({ "segment_id": segment })).unwrap();
+    let finding = listed["findings"].as_array().unwrap().first().cloned().expect("a finding");
+    let key = finding["key"].as_str().unwrap().to_string();
+    assert!(finding["ignored"].is_null(), "{finding}");
+    let by_file = run(w, "qa_findings", json!({ "file_id": scene.file_id })).unwrap();
+    assert!(by_file["findings"].as_array().unwrap().iter().any(|f| f["key"] == json!(key)));
+
+    let before = dump(&w.db);
+    let args = json!({ "segment_id": segment, "finding_key": key, "reason": "Deliberate", "dry_run": true });
+    let preview = run(w, "qa_finding_ignore", args).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["changed"], false);
+    assert_eq!(dump(&w.db), before);
+    let count = |w: &World| -> i64 {
+        w.db.get().unwrap().query_row("SELECT COUNT(*) FROM qa_overrides", [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(count(w), 0, "a dry run wrote an override");
+
+    let args = json!({ "segment_id": segment, "finding_key": key, "reason": "Deliberate" });
+    assert_eq!(run(w, "qa_finding_ignore", args.clone()).unwrap()["changed"], true);
+    assert_eq!(run(w, "qa_finding_ignore", args).unwrap()["changed"], false);
+    assert_eq!(count(w), 1);
+    let listed = run(w, "qa_findings", json!({ "segment_id": segment })).unwrap();
+    let again = listed["findings"].as_array().unwrap().iter().find(|f| f["key"] == json!(key)).unwrap().clone();
+    assert_eq!(again["ignored"]["reason"], "Deliberate");
+    assert_eq!(again["ignored"]["actor_id"], "test:local");
+    assert_eq!(again["blocking"], false);
+
+    let refused = run(w, "qa_finding_ignore", json!({ "segment_id": segment, "finding_key": "qa1:none", "reason": "x" }))
+        .unwrap_err();
+    assert!(refused.next.contains("qa_findings"), "{refused}");
+    let empty = run(w, "qa_finding_ignore", json!({ "segment_id": segment, "finding_key": key, "reason": "" }))
+        .unwrap_err();
+    assert!(!empty.next.is_empty(), "{empty}");
+    let neither = run(w, "qa_findings", json!({})).unwrap_err();
+    assert!(neither.next.contains("file_id"), "{neither}");
+
+    let restore = json!({ "segment_id": segment, "finding_key": key });
+    assert_eq!(run(w, "qa_finding_restore", restore.clone()).unwrap()["changed"], true);
+    assert_eq!(run(w, "qa_finding_restore", restore).unwrap()["changed"], false);
+    assert_eq!(count(w), 0);
 }
 
 // ============================================================

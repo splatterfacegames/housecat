@@ -17,6 +17,8 @@ use housecat_core::models::{
 use housecat_core::models::TmMatch;
 use housecat_core::services::confirm::{self, ConfirmError, ConfirmReceipt, ConfirmRequest};
 use housecat_core::services::edit;
+use housecat_core::services::qa_review;
+use housecat_core::services::terminology::SegmentTerminology;
 use housecat_core::services::tm_match::{self, TmMatchQuery};
 use uuid::Uuid;
 
@@ -59,6 +61,9 @@ pub enum EditProblem {
     Rejected { code: String, message: String },
     /// A database or service failure.
     Failed(String),
+    /// QA found something the project's profile blocks a confirm on (H-16).
+    /// Nothing was written; the messages say what to fix.
+    Blocked(Vec<String>),
 }
 
 impl std::fmt::Display for EditProblem {
@@ -71,6 +76,11 @@ impl std::fmt::Display for EditProblem {
             ),
             Self::Rejected { message, .. } => write!(f, "Not saved: {message}"),
             Self::Failed(message) => write!(f, "Not saved: {message}"),
+            Self::Blocked(messages) => write!(
+                f,
+                "Not confirmed: QA blocks this line. {} Fix it, or ignore the finding with a reason in the QA panel (F7).",
+                messages.join(" ")
+            ),
         }
     }
 }
@@ -136,6 +146,10 @@ pub struct Workspace {
     pub files: Vec<ProjectFile>,
     pub file: Option<usize>,
     pub segments: Vec<Segment>,
+    /// The open file's QA findings as last checked (H-16), in segment order.
+    pub findings: Vec<qa_review::Finding>,
+    /// Whether the open file has been checked since it was opened.
+    pub findings_checked: bool,
     /// What the last confirm did, for the status line: whether the project
     /// memory learned the line, and why not when it did not.
     pub last_confirm: Option<ConfirmReceipt>,
@@ -153,6 +167,8 @@ impl Workspace {
             files: Vec::new(),
             file: None,
             segments: Vec::new(),
+            findings: Vec::new(),
+            findings_checked: false,
             last_confirm: None,
             last_confirm_unchanged: false,
         };
@@ -387,10 +403,18 @@ impl Workspace {
             .files
             .get(index)
             .ok_or_else(|| "No such file.".to_string())?;
+        let same_file = self.current_file().map(|open| open.id) == Some(file.id);
+        let file_id = file.id;
         self.segments = SegmentRepository::new(&self.db)
-            .list_segments_by_file(&file.id)
+            .list_segments_by_file(&file_id)
             .map_err(|error| error.to_string())?;
         self.file = Some(index);
+        // Another file's findings are not this one's; the same file read
+        // again (after an action) keeps its list.
+        if !same_file {
+            self.findings.clear();
+            self.findings_checked = false;
+        }
         Ok(())
     }
 
@@ -449,6 +473,10 @@ impl Workspace {
         if segment.target == text && segment.target_present && segment.status == SegmentStatus::Reviewed {
             self.last_confirm_unchanged = true;
             return Ok(false);
+        }
+        let blockers = self.confirm_blockers(row, text)?;
+        if !blockers.is_empty() {
+            return Err(EditProblem::Blocked(blockers.into_iter().map(|finding| finding.message).collect()));
         }
         self.last_confirm_unchanged = false;
         let segment_id = segment.id;
@@ -549,6 +577,110 @@ impl Workspace {
                 Err(EditProblem::Rejected { code, message })
             }
         }
+    }
+
+    // -- Glossary and QA (H-15, H-16) --------------------------------------
+    //
+    // Every read and write here is a registry action; the window only
+    // decides when to ask.
+
+    /// The open project's glossary terms recognised in `source` (and, with
+    /// `target`, which of them the target uses): `glossary_match`, the same
+    /// recognition QA and the MT hint use. `None` when no project is open.
+    pub fn terms(&self, source: &str, target: Option<&str>) -> Result<Option<SegmentTerminology>, String> {
+        let Some(project) = self.current_project().map(|project| project.id) else {
+            return Ok(None);
+        };
+        if source.is_empty() {
+            return Ok(None);
+        }
+        let mut arguments = serde_json::json!({ "project_id": project, "text": source });
+        if let Some(target) = target.filter(|target| !target.is_empty()) {
+            arguments["target"] = serde_json::Value::String(target.to_string());
+        }
+        let value = self.action("glossary_match", arguments)?;
+        serde_json::from_value(value).map(Some).map_err(|error| error.to_string())
+    }
+
+    /// The findings that stop confirming `row` with `text`: `qa_findings`
+    /// with that target, those marked blocking.
+    pub fn confirm_blockers(&self, row: usize, text: &str) -> Result<Vec<qa_review::Finding>, EditProblem> {
+        let segment = self.segments.get(row).ok_or(EditProblem::NoSuchRow)?;
+        let value = self
+            .action("qa_findings", serde_json::json!({ "segment_id": segment.id, "target": text }))
+            .map_err(|message| EditProblem::Failed(format!("QA could not check the line: {message}")))?;
+        let findings: Vec<qa_review::Finding> = serde_json::from_value(value["findings"].clone())
+            .map_err(|error| EditProblem::Failed(error.to_string()))?;
+        Ok(findings.into_iter().filter(|finding| finding.blocking).collect())
+    }
+
+    /// Check the whole open file (`qa_findings` on the file) and keep the
+    /// findings. Returns how many there are.
+    pub fn check_file(&mut self) -> Result<usize, String> {
+        let file = self.current_file().map(|file| file.id).ok_or("Open a file first.")?;
+        let value = self.action("qa_findings", serde_json::json!({ "file_id": file }))?;
+        self.findings = serde_json::from_value(value["findings"].clone()).map_err(|error| error.to_string())?;
+        self.findings_checked = true;
+        Ok(self.findings.len())
+    }
+
+    /// Check one row again (after a confirm) and put its findings in the
+    /// list in place of the old ones. The batch checks (inconsistent
+    /// translations) are run only by [`Self::check_file`].
+    pub fn check_row(&mut self, row: usize) -> Result<(), String> {
+        let segment = self.segments.get(row).ok_or("No segment is selected.")?;
+        let (id, index) = (segment.id, segment.index);
+        let value = self.action("qa_findings", serde_json::json!({ "segment_id": id }))?;
+        let fresh: Vec<qa_review::Finding> =
+            serde_json::from_value(value["findings"].clone()).map_err(|error| error.to_string())?;
+        self.findings.retain(|finding| finding.segment_id != id);
+        let at = self.findings.iter().position(|finding| finding.segment_index > index).unwrap_or(self.findings.len());
+        self.findings.splice(at..at, fresh);
+        self.findings_checked = true;
+        Ok(())
+    }
+
+    /// The row of the segment a finding is on.
+    pub fn row_of(&self, finding: &qa_review::Finding) -> Option<usize> {
+        self.segments.iter().position(|segment| segment.id == finding.segment_id)
+    }
+
+    /// Ignore finding `index` of the list with `reason` (`qa_finding_ignore`),
+    /// or, when it is already ignored, stop ignoring it
+    /// (`qa_finding_restore`). The file is checked again either way.
+    pub fn toggle_finding(&mut self, index: usize, reason: &str) -> Result<serde_json::Value, String> {
+        let finding = self.findings.get(index).cloned().ok_or("There is no such finding.")?;
+        let arguments = serde_json::json!({ "segment_id": finding.segment_id, "finding_key": finding.key });
+        let result = if finding.ignored.is_some() {
+            self.action("qa_finding_restore", arguments)?
+        } else {
+            let mut arguments = arguments;
+            arguments["reason"] = serde_json::Value::String(reason.to_string());
+            self.action("qa_finding_ignore", arguments)?
+        };
+        self.check_file()?;
+        Ok(result)
+    }
+
+    /// Close the current project and open it again, reading everything from
+    /// the database: the project list, its files, the open file's segments.
+    /// The QA list starts unchecked, as after any open.
+    pub fn reopen_project(&mut self) -> Result<(), String> {
+        let project = self.current_project().map(|project| project.id).ok_or("Open a project first.")?;
+        let file = self.current_file().map(|file| file.id);
+        self.project = None;
+        self.files.clear();
+        self.file = None;
+        self.segments.clear();
+        self.findings.clear();
+        self.findings_checked = false;
+        self.refresh_projects()?;
+        let index = self.projects.iter().position(|p| p.id == project).ok_or("The project is no longer there.")?;
+        self.open_project(index)?;
+        if let Some(index) = file.and_then(|id| self.files.iter().position(|f| f.id == id)) {
+            self.open_file(index)?;
+        }
+        Ok(())
     }
 
     fn reload_row(&mut self, row: usize, segment_id: Uuid) -> Result<(), EditProblem> {
@@ -888,6 +1020,52 @@ mod tests {
             "{problem:?}"
         );
         assert_eq!(workspace.segments[0].target, "");
+    }
+
+    /// H-15 and H-16 through the workspace: the glossary's terms, a confirm
+    /// refused on a blocking finding, and an ignored finding still ignored by
+    /// a workspace opened afresh on the same database.
+    #[test]
+    fn a_blocking_finding_refuses_the_confirm_and_an_override_outlives_the_workspace() {
+        use housecat_core::db::GlossaryRepository;
+        use housecat_core::models::{Glossary, GlossaryEntry};
+
+        let fixture = fixture(&["提灯を灯した。", "港は静かだった。"]);
+        let glossary = Glossary::new("Client".into(), LanguageCode::new_unchecked("ja"), LanguageCode::new_unchecked("en"));
+        GlossaryRepository::new(&fixture.db).create_glossary(&glossary).unwrap();
+        let mut entry = GlossaryEntry::new(glossary.id, "提灯".into(), "lantern".into());
+        entry.forbidden_terms = vec!["lamp".into()];
+        GlossaryRepository::new(&fixture.db).add_entry(&entry).unwrap();
+        housecat_core::services::project_resources::link_glossary(&fixture.db, &fixture.project_id, &glossary.id, None)
+            .unwrap();
+
+        let mut workspace = opened(&fixture);
+        let terms = workspace.terms("提灯を灯した。", Some("I lit the lamp.")).unwrap().unwrap();
+        assert_eq!(terms.source_hits.len(), 1);
+        assert_eq!(terms.entries[0].target_term, "lantern");
+
+        let refused = workspace.confirm(0, "I lit the lamp.").unwrap_err();
+        assert!(matches!(&refused, EditProblem::Blocked(messages) if messages.iter().any(|m| m.contains("lamp"))), "{refused:?}");
+        assert_eq!(workspace.segments[0].status, SegmentStatus::Draft);
+        assert_eq!(workspace.segments[0].revision, 0, "a refused confirm writes nothing");
+        assert_eq!(workspace.confirm(0, "I lit the lantern."), Ok(true));
+
+        // A warning (no closing full stop) does not block; ignore it.
+        assert_eq!(workspace.confirm(1, "The harbour was quiet"), Ok(true));
+        workspace.check_file().unwrap();
+        let index = workspace
+            .findings
+            .iter()
+            .position(|finding| finding.rule_id == "ending_punctuation")
+            .expect("the missing full stop is found");
+        workspace.toggle_finding(index, "House style for captions").unwrap();
+
+        let mut reopened = opened(&fixture);
+        reopened.check_file().unwrap();
+        let finding = reopened.findings.iter().find(|finding| finding.rule_id == "ending_punctuation").unwrap();
+        assert_eq!(finding.ignored.as_ref().map(|o| o.reason.as_str()), Some("House style for captions"));
+        assert_eq!(finding.ignored.as_ref().map(|o| o.actor_id.as_str()), Some(ACTOR));
+        assert_eq!(reopened.row_of(finding), Some(1));
     }
 
     #[test]

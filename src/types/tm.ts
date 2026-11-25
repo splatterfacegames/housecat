@@ -12,7 +12,8 @@ export interface TranslationMemory {
   modified_at: string;
 }
 
-export type TmType = 'master' | 'project';
+/** Stored `translation_memories.tm_type`. A `client` TM is quarantined (never confirmed into, merged or exported with the master). */
+export type TmType = 'master' | 'project' | 'reference' | 'client';
 
 export interface TranslationUnit {
   id: string;

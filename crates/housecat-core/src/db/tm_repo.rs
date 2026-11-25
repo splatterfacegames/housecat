@@ -826,20 +826,13 @@ pub fn find_confirmed_tu(
 }
 
 fn tm_type_to_str(tm_type: &TmType) -> &'static str {
-    match tm_type {
-        TmType::Master => "master",
-        TmType::Project => "project",
-        TmType::Reference => "reference",
-    }
+    tm_type.as_str()
 }
 
 fn str_to_tm_type(s: &str) -> TmType {
-    match s {
-        "master" => TmType::Master,
-        "project" => TmType::Project,
-        "reference" => TmType::Reference,
-        _ => TmType::Reference,
-    }
+    // An unknown value reads as a reference memory: read-only, never a
+    // confirm destination, never exported as a master.
+    TmType::parse(s).unwrap_or(TmType::Reference)
 }
 
 #[cfg(test)]

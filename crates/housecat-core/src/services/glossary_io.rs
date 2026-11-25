@@ -9,7 +9,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 use crate::db::{glossary_repo, Commit, Database, DbError, GlossaryRepository};
-use crate::models::{GlossaryEntry, PartOfSpeech};
+use crate::models::{GlossaryEntry, PartOfSpeech, TermStatus};
 use crate::parser::{ParsedTermEntry, ParsedTermbase, ParserError, TermbaseParser, TbxParser};
 
 /// Errors that can occur during TBX import or export.
@@ -51,6 +51,13 @@ fn imported_entry(glossary_id: Uuid, parsed: &ParsedTermEntry) -> GlossaryEntry 
     entry.source_synonyms = non_empty(parsed.source_synonyms.clone());
     entry.target_synonyms = non_empty(parsed.target_synonyms.clone());
     entry.forbidden_terms = non_empty(parsed.forbidden_terms.clone());
+    // A term with no translation yet (an author's source-only termbase, a
+    // Byron kit's glossary) is kept, but is not approved: an approved entry
+    // must have both forms, and one without would stop terminology
+    // recognition, and so QA, for the whole project.
+    if entry.source_term.trim().is_empty() || entry.target_term.trim().is_empty() {
+        entry.status = TermStatus::Pending;
+    }
     entry
 }
 
@@ -294,6 +301,27 @@ mod tests {
             .expect("the import waits for the other writer");
         writer.join().unwrap();
         assert_eq!((report.read, report.imported, report.skipped), (2, 1, 1));
+    }
+
+    /// A source-only term comes in pending, so the glossary still loads into
+    /// the recognizer and the term with a translation is still found.
+    #[test]
+    fn a_term_with_no_translation_comes_in_pending_and_does_not_stop_recognition() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("glossary.db")).unwrap();
+        let glossary = new_glossary(&db);
+        let path = write_tbx(
+            &dir,
+            r#"    <termEntry><langSet xml:lang="en"><tig><term>Halcyon</term></tig></langSet></termEntry>
+    <termEntry><langSet xml:lang="en"><tig><term>lantern</term></tig></langSet><langSet xml:lang="ja"><tig><term>提灯</term></tig></langSet></termEntry>"#,
+        );
+        import_tbx(&db, glossary.id, &path).unwrap();
+        let entries = GlossaryRepository::new(&db).list_entries(&glossary.id).unwrap();
+        let status = |term: &str| entries.iter().find(|entry| entry.source_term == term).unwrap().status;
+        assert_eq!(status("Halcyon"), TermStatus::Pending);
+        assert_eq!(status("lantern"), TermStatus::Approved);
+        let snapshot = crate::core::terminology::GlossarySnapshot::new("test", entries).expect("the glossary loads");
+        assert_eq!(snapshot.entries().len(), 1);
     }
 
     #[test]

@@ -448,6 +448,9 @@ mod tests {
         "glossary_import_tbx",
         "glossary_export_tbx",
         "qa_check",
+        "qa_findings",
+        "qa_finding_ignore",
+        "qa_finding_restore",
         // L09-02: the segmentation engine, reachable at last.
         "segmentation_preview",
         "character_list",
@@ -539,6 +542,11 @@ mod tests {
         "project_glossary_reprioritise",
         // The old file-based card store, brought into the database.
         "card_migrate_files",
+        // Schema 11: speaker mapping through aliases (H-20) and the upgrade report.
+        "speaker_list",
+        "speaker_map",
+        "speaker_unmap",
+        "schema_report",
     ];
 
     /// The catalogue count is recorded here on purpose so a tool added or
@@ -563,15 +571,18 @@ mod tests {
     /// `voice_*` tools and `mt_translate`) left four written by hand:
     /// `project_open`, `file_export_preserved`, `project_backup` and
     /// `project_restore`. `card_migrate_files` (the card files of the old
-    /// project-folder store, brought into the database): 87. The fifteen batch,
+    /// project-folder store, brought into the database): 87. The three QA
+    /// review actions of journey H-16 (`qa_findings`, `qa_finding_ignore`,
+    /// `qa_finding_restore`) and schema 11's `speaker_list`, `speaker_map`,
+    /// `speaker_unmap` and `schema_report`: 94; the fifteen batch,
     /// checkpoint, recovery and project-start actions of H-01, H-02, H-13,
-    /// H-14, H-26 and H-30: 102.
+    /// H-14, H-26 and H-30: 109.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 102);
-        assert_eq!(EXPECTED.len(), 102);
+        assert_eq!(tools().len(), 109);
+        assert_eq!(EXPECTED.len(), 109);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 98);
+        assert_eq!(housecat_core::services::actions::all().len(), 105);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

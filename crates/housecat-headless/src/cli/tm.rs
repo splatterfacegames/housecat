@@ -156,12 +156,8 @@ impl TmArgs {
         match &self.cmd {
             TmCommand::List { tm_type } => {
                 let tms = if let Some(tt) = tm_type {
-                    let tm_type = match tt.as_str() {
-                        "master" => TmType::Master,
-                        "project" => TmType::Project,
-                        "reference" => TmType::Reference,
-                        _ => return Err(anyhow::anyhow!("Unknown TM type: {}", tt)),
-                    };
+                    let tm_type = TmType::parse(tt.as_str())
+                        .ok_or_else(|| anyhow::anyhow!("Unknown TM type: {}", tt))?;
                     repo.list_tms_by_type(tm_type).map_err(|e| anyhow::anyhow!("{}", e))?
                 } else {
                     repo.list_tms().map_err(|e| anyhow::anyhow!("{}", e))?
@@ -180,6 +176,11 @@ impl TmArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 let tm = match tm_type.as_str() {
                     "master" => TranslationMemory::new_master(name.clone(), source, target),
+                    "client" => {
+                        let mut tm = TranslationMemory::new_master(name.clone(), source, target);
+                        tm.tm_type = TmType::Client;
+                        tm
+                    }
                     _ => {
                         let mut tm = TranslationMemory::new_master(name.clone(), source, target);
                         tm.tm_type = TmType::Project;
