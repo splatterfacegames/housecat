@@ -176,6 +176,18 @@ const STEPS: &[Step] = &[
     step("H-35", "after the whole session every file of the three Byron folders is byte-identical, none added or removed", kits_are_untouched),
 ];
 
+/// Wait until the action form's first field has the keyboard: it takes it a
+/// timer tick after the form opens, and on a loaded machine that tick can
+/// come after the next step's keys, which then go nowhere. Call before
+/// pressing anything, so a retry presses nothing twice.
+fn form_field_ready(app: &App) -> Result<(), String> {
+    if app.window.get_action_form_field_focused() {
+        Ok(())
+    } else {
+        Err(format!("{WAIT}no field of the action form has the keyboard yet"))
+    }
+}
+
 fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(what.into()) }
 }
@@ -663,6 +675,7 @@ fn open_export_form(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn preview_export(app: &App, dir: &Path) -> Result<String, String> {
+    form_field_ready(app)?;
     let out = delivered_path(dir);
     // The first field has the keyboard when the form opens.
     type_text(app, &out.to_string_lossy());
@@ -925,6 +938,7 @@ fn open_import_form(app: &App, dir: &Path) -> Result<String, String> {
 /// Replace the form's field with `path` by keys and press Enter; the form
 /// must say it is done and the file must hold exactly `expected`.
 fn import_by_form(app: &App, dir: &Path, name: &str, expected: &[&str]) -> Result<String, String> {
+    form_field_ready(app)?;
     chord(app, Key::Control, "a");
     type_text(app, &incoming(dir, name).to_string_lossy());
     press(app, Key::Return);
@@ -1266,6 +1280,7 @@ fn open_card_import_form(app: &App, dir: &Path) -> Result<String, String> {
 }
 
 fn import_json_card(app: &App, dir: &Path) -> Result<String, String> {
+    form_field_ready(app)?;
     type_text(app, &cards_dir(dir).join("mika.json").to_string_lossy());
     press(app, Key::Return);
     let said = app.window.get_action_form_result().to_string();
@@ -1564,6 +1579,7 @@ fn open_import_from_the_button(app: &App, dir: &Path) -> Result<String, String> 
 }
 
 fn import_png_card(app: &App, dir: &Path) -> Result<String, String> {
+    form_field_ready(app)?;
     let source = cards_dir(dir).join("sora.png");
     type_text(app, &source.to_string_lossy());
     press(app, Key::Return);

@@ -96,6 +96,9 @@ export component AppWindow inherits WorkspaceShell {
     /// What the last preview or run said.
     in property <string> action-form-result;
     in property <bool> action-form-failed;
+    /// For the self-test: a field of the action form has the keyboard (the
+    /// first one takes it a timer tick after the form opens).
+    out property <bool> action-form-field-focused;
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
@@ -487,6 +490,7 @@ export component AppWindow inherits WorkspaceShell {
                         root.action-form-submitted(false);
                     }
                     grab-focus: index == 0;
+                    changed has-focus => { root.action-form-field-focused = self.has-focus; }
                 }
                 if root.action-form-result != "": Rectangle {
                     accessible-role: text;
