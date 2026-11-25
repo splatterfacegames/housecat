@@ -15,6 +15,25 @@ use crate::services::workspace_snapshot;
 
 pub(super) const ACTIONS: &[Action] = &[
     Action {
+        spec: super::read(
+            "schema_report",
+            "Show the schema upgrade report",
+            "Read what the one-way upgrade to schema 11 did to this database: the narrative \
+             character and phase each character card was made the sheet of (keyed from the \
+             card's id, never matched by name), the aliases its speaker links became, and \
+             every link not converted with why (`conflict`: the tag already resolved to \
+             another character, and the existing alias was kept). Returns `schema_version`, \
+             `ran` (false when no migration to 11 ran on this database, as for an in-memory \
+             one), `from_version`, `created_at`, `conflicts` (how many), `report` \
+             (structured), `text` (the same, readable), `one_way: true`, and the absolute \
+             `report_file` and `pre_v11_backup` paths when those files exist beside the \
+             database. Read-only.",
+            "H-29",
+            &[],
+        ),
+        run: schema_report,
+    },
+    Action {
         spec: write(
             "workspace_snapshot",
             "Snapshot the whole workspace",
@@ -177,4 +196,31 @@ fn git_checkpoint_create(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     }
     let commit = repo.create_checkpoint(message).map_err(failure)?;
     Ok(json!({ "commit": commit, "path": path, "changed": true }))
+}
+
+fn schema_report(db: &Db, _args: &Args<'_>) -> Result<Value, Failure> {
+    use crate::db::migrations;
+    let conn = db.get().map_err(super::storage_failure)?;
+    let stored = migrations::stored_v11_report(&conn).map_err(super::storage_failure)?;
+    let path = db.path();
+    let file_backed = path.as_os_str() != ":memory:";
+    let existing = |candidate: PathBuf| (file_backed && candidate.is_file()).then_some(candidate);
+    let report_file = existing(migrations::v11_report_path(path));
+    let backup = existing(migrations::pre_v11_path(path));
+    let version = migrations::get_version(&conn).map_err(super::storage_failure)?;
+    let mut out = json!({
+        "schema_version": version,
+        "one_way": true,
+        "ran": stored.is_some(),
+        "report_file": report_file,
+        "pre_v11_backup": backup,
+    });
+    if let Some(stored) = stored {
+        out["from_version"] = json!(stored.from_version);
+        out["created_at"] = json!(stored.created_at);
+        out["conflicts"] = json!(stored.report.conflicts().count());
+        out["text"] = json!(stored.report.to_text(backup.as_deref()));
+        out["report"] = super::to_value(&stored.report)?;
+    }
+    Ok(out)
 }

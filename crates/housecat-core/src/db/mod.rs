@@ -4,11 +4,13 @@
 
 pub mod archive_store;
 pub mod backup;
+pub mod card_sheet;
 pub mod character_card_repo;
 pub mod character_repo;
 pub mod connection;
 pub mod datetime;
 pub mod glossary_repo;
+pub mod legacy_archive;
 pub mod migrations;
 pub mod project_archive_v3;
 pub mod project_backup;

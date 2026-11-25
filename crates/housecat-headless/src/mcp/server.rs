@@ -524,6 +524,11 @@ mod tests {
         "project_glossary_reprioritise",
         // The old file-based card store, brought into the database.
         "card_migrate_files",
+        // Schema 11: speaker mapping through aliases (H-20) and the upgrade report.
+        "speaker_list",
+        "speaker_map",
+        "speaker_unmap",
+        "schema_report",
     ];
 
     /// The catalogue count is recorded here on purpose so a tool added or
@@ -548,13 +553,14 @@ mod tests {
     /// `voice_*` tools and `mt_translate`) left four written by hand:
     /// `project_open`, `file_export_preserved`, `project_backup` and
     /// `project_restore`. `card_migrate_files` (the card files of the old
-    /// project-folder store, brought into the database): 87.
+    /// project-folder store, brought into the database): 87. Schema 11's
+    /// `speaker_list`, `speaker_map`, `speaker_unmap` and `schema_report`: 91.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 87);
-        assert_eq!(EXPECTED.len(), 87);
+        assert_eq!(tools().len(), 91);
+        assert_eq!(EXPECTED.len(), 91);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 83);
+        assert_eq!(housecat_core::services::actions::all().len(), 87);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

@@ -206,8 +206,8 @@ fn assert_same_shape(label: &str, actual: &Shape, expected: &Shape) {
 }
 
 #[test]
-fn schema_version_is_ten_and_there_is_no_arm_eleven() {
-    assert_eq!(SCHEMA_VERSION, 10);
+fn schema_version_is_eleven_and_there_is_no_arm_twelve() {
+    assert_eq!(SCHEMA_VERSION, 11);
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("CREATE TABLE schema_version(version INTEGER PRIMARY KEY);")
         .unwrap();
@@ -234,8 +234,32 @@ fn every_historical_fixture_converges_to_the_fresh_shape_without_touching_its_ro
         assert_same_shape(fixture, &actual, &expected);
 
         let after = row_counts(&conn);
+        // The v11 step (and only it) adds a character and a phase per card
+        // that had none, an alias per converted speaker link, and drops the
+        // link table; its report says exactly how many.
+        let v11 = v11::stored_v11_report(&conn).unwrap().expect("the v11 step ran");
+        let cards = before.get("character_cards").copied().unwrap_or(0);
+        assert_eq!(v11.report.sheets.len() as i64, cards, "{fixture}: one sheet per card");
+        for (table, delta) in [
+            ("characters", v11.report.sheets.len() as i64),
+            ("character_phases", v11.report.sheets.len() as i64),
+            ("character_aliases", v11.report.aliases.len() as i64),
+        ] {
+            assert_eq!(
+                after.get(table).copied().unwrap_or(0),
+                before.get(table).copied().unwrap_or(0) + delta,
+                "{fixture}: {table} changed by other than the v11 report"
+            );
+        }
         for (table, count) in &before {
-            if table == "schema_version" {
+            if matches!(
+                table.as_str(),
+                "schema_version" | "characters" | "character_phases" | "character_aliases" | "project_characters"
+            ) {
+                continue;
+            }
+            // The one table the v11 step removes (the retired speaker links).
+            if !after.contains_key(table) && v11.report.link_table_dropped {
                 continue;
             }
             let expected_delta = expected_deltas
@@ -340,8 +364,9 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
         );
         // The fixture predates the archive successor relations (L14-04), the
         // admission record (L14-05), the draft source contexts (L14-06) and
-        // the editable document variants (L08-04) and the Byron kit tables, so convergence has
-        // exactly those thirteen tables and their indexes to create, and no
+        // the editable document variants (L08-04), the Byron kit tables and
+        // schema 11's migration reports, so convergence has exactly those
+        // fourteen tables and their indexes to create, and no
         // column to add; the unconvergeable column is still reported by name
         // rather than hidden behind that work.
         let mut created_tables = report.created_tables.clone();
@@ -361,12 +386,14 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
                 "draft_source_contexts".to_string(),
                 "operation_project_provenance".to_string(),
                 "preserved_documents".to_string(),
+                "schema_migration_reports".to_string(),
                 "workspace_admission".to_string(),
             ]
         );
         assert!(
             report.created_indexes.iter().all(|index| {
                 index.starts_with("idx_byron_")
+                    || index.starts_with("idx_cards_")
                     || index.starts_with("idx_asset_owner_events_")
                     || index.starts_with("idx_asset_versions_")
                     || index.starts_with("idx_draft_source_contexts_")
@@ -378,7 +405,14 @@ fn a_missing_column_sqlite_cannot_add_is_reported_by_name_and_reason() {
             "{:?}",
             report.created_indexes
         );
-        assert!(report.added_columns.is_empty(), "{:?}", report.added_columns);
+        // Schema 11's card columns are the only ones it adds.
+        assert_eq!(
+            report.added_columns,
+            vec![
+                ("character_cards".to_string(), "character_id".to_string()),
+                ("character_cards".to_string(), "phase_id".to_string()),
+            ]
+        );
         assert!(report.created_triggers.is_empty(), "{:?}", report.created_triggers);
     }
     let db = Database::new(path.clone()).unwrap();

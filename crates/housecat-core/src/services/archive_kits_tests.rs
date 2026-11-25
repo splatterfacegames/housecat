@@ -1,7 +1,7 @@
 //! Byron kits in the project archive (journey H-29, "back up and restore on
 //! another machine"). A project that holds an imported kit is archived with
 //! the four kit tables and restored with every kit row; a project without one
-//! is still the 35-table archive it always was. The kit under test is a real one,
+//! is still the 34-table archive (35 before schema 11). The kit under test is a real one,
 //! written by Byron's own fixture exporter, and "another machine" is a fresh
 //! database in another directory. Assertions read `SELECT *` dumps, member
 //! listings and the kit service's own reports, never the archive code's view
@@ -25,10 +25,10 @@ use crate::services::byron_kit::{self, ByronKitError, NoteTarget};
 
 type Dump = Vec<BTreeMap<String, String>>;
 
-/// The 35 tables, written out here rather than read from the codec: these
-/// are the member names an archive without kits had before kits were
-/// carried, and must go on having.
-const FORMAT_3_TABLES: [&str; 35] = [
+/// The 34 tables, written out here rather than read from the codec: these
+/// are the member names a schema-11 archive without kits has (schema 10's
+/// had the retired speaker-link table as well), and must go on having.
+const FORMAT_3_TABLES: [&str; 34] = [
     "translation_memories",
     "translation_units",
     "glossaries",
@@ -41,7 +41,6 @@ const FORMAT_3_TABLES: [&str; 35] = [
     "character_cards",
     "project_character_cards",
     "character_card_revisions",
-    "speaker_card_links",
     "rework_requests",
     "style_references",
     "project_tm_links",
@@ -225,7 +224,7 @@ fn a_project_with_a_kit_notes_and_a_delivered_segment_round_trips_every_kit_row(
     assert!(!before.rows["byron_kit_records"].is_empty());
     let kit_hash = byron_kit::tree_sha256(&source.kit).unwrap();
 
-    // The 35 tables in their order, then the four kit tables, each with
+    // The 34 tables in their order, then the four kit tables, each with
     // exactly the rows the database holds.
     let archive = backup_kit_project(&source, "kit.housecat");
     assert_eq!(peek_format(&archive).unwrap(), 3);
@@ -334,11 +333,11 @@ fn restore_needs_no_kit_folder_and_only_the_diff_says_it_is_missing() {
 }
 
 // ---------------------------------------------------------------------------
-// Compatibility: no kits, the 35 tables; a newer format, refused by number
+// Compatibility: no kits, the 34 tables; a newer format, refused by number
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_project_without_kits_is_still_the_archive_with_its_35_tables() {
+fn a_project_without_kits_is_still_the_archive_with_its_34_tables() {
     // The same database holds another project that does have a kit.
     let world = kit_world();
     let plain = create_project(&world.ws, "plain-project");
@@ -375,7 +374,7 @@ fn a_project_without_kits_is_still_the_archive_with_its_35_tables() {
     // The kit project's archive is the same format with four more tables.
     let kit_archive = backup_kit_project(&world, "kit.housecat");
     assert_eq!(peek_format(&kit_archive).unwrap(), 3);
-    assert_eq!(read_archive(&kit_archive, &ARCHIVE_LIMITS).unwrap().manifest.tables.len(), 39);
+    assert_eq!(read_archive(&kit_archive, &ARCHIVE_LIMITS).unwrap().manifest.tables.len(), 38);
 }
 
 fn set_manifest(members: &mut [(String, Vec<u8>)], edit: impl FnOnce(&mut serde_json::Value)) {
@@ -657,16 +656,16 @@ fn a_tampered_kit_archive_is_refused_with_zero_published_result() {
         ),
         (
             "a manifest that lists only some of the kit tables",
-            "manifest lists 37 tables, the codec has 35 (or 39 with the Byron kit tables)",
+            "manifest lists 36 tables, the codec has 34 (or 38 with the Byron kit tables)",
             Box::new(|_, members| {
                 members.retain(|(name, _)| !matches!(name.as_str(), "byron_kit_records.json" | "byron_notes.json"));
-                set_manifest(members, |manifest| manifest["tables"].as_array_mut().unwrap().truncate(37));
+                set_manifest(members, |manifest| manifest["tables"].as_array_mut().unwrap().truncate(36));
             }),
         ),
         (
             "kit members in another order",
             "fixed order",
-            Box::new(|_, members| set_manifest(members, |manifest| manifest["tables"].as_array_mut().unwrap().swap(35, 36))),
+            Box::new(|_, members| set_manifest(members, |manifest| manifest["tables"].as_array_mut().unwrap().swap(34, 35))),
         ),
     ];
     for (label, expected, edit) in &cases {
@@ -681,7 +680,7 @@ fn a_tampered_kit_archive_is_refused_with_zero_published_result() {
         assert!(!root.exists(), "{label}");
     }
 
-    // An archive with the 35 tables has no member for a kit table.
+    // An archive with the 34 tables has no member for a kit table.
     let plain = create_project(&world.ws, "plain-project");
     let plain_archive = world.ws.dir.path().join("plain.housecat");
     backup_project_v3(&world.ws.db, &world.ws.store, plain, &plain_archive).unwrap();
