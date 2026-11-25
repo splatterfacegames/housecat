@@ -615,6 +615,110 @@ impl Workspace {
         }
     }
 
+    // -- Glossary and QA (H-15, H-16) --------------------------------------
+    //
+    // Every read and write here is a registry action; the window only
+    // decides when to ask.
+
+    /// The open project's glossary terms recognised in `source` (and, with
+    /// `target`, which of them the target uses): `glossary_match`, the same
+    /// recognition QA and the MT hint use. `None` when no project is open.
+    pub fn terms(&self, source: &str, target: Option<&str>) -> Result<Option<SegmentTerminology>, String> {
+        let Some(project) = self.current_project().map(|project| project.id) else {
+            return Ok(None);
+        };
+        if source.is_empty() {
+            return Ok(None);
+        }
+        let mut arguments = serde_json::json!({ "project_id": project, "text": source });
+        if let Some(target) = target.filter(|target| !target.is_empty()) {
+            arguments["target"] = serde_json::Value::String(target.to_string());
+        }
+        let value = self.action("glossary_match", arguments)?;
+        serde_json::from_value(value).map(Some).map_err(|error| error.to_string())
+    }
+
+    /// The findings that stop confirming `row` with `text`: `qa_findings`
+    /// with that target, those marked blocking.
+    pub fn confirm_blockers(&self, row: usize, text: &str) -> Result<Vec<qa_review::Finding>, EditProblem> {
+        let segment = self.segments.get(row).ok_or(EditProblem::NoSuchRow)?;
+        let value = self
+            .action("qa_findings", serde_json::json!({ "segment_id": segment.id, "target": text }))
+            .map_err(|message| EditProblem::Failed(format!("QA could not check the line: {message}")))?;
+        let findings: Vec<qa_review::Finding> = serde_json::from_value(value["findings"].clone())
+            .map_err(|error| EditProblem::Failed(error.to_string()))?;
+        Ok(findings.into_iter().filter(|finding| finding.blocking).collect())
+    }
+
+    /// Check the whole open file (`qa_findings` on the file) and keep the
+    /// findings. Returns how many there are.
+    pub fn check_file(&mut self) -> Result<usize, String> {
+        let file = self.current_file().map(|file| file.id).ok_or("Open a file first.")?;
+        let value = self.action("qa_findings", serde_json::json!({ "file_id": file }))?;
+        self.findings = serde_json::from_value(value["findings"].clone()).map_err(|error| error.to_string())?;
+        self.findings_checked = true;
+        Ok(self.findings.len())
+    }
+
+    /// Check one row again (after a confirm) and put its findings in the
+    /// list in place of the old ones. The batch checks (inconsistent
+    /// translations) are run only by [`Self::check_file`].
+    pub fn check_row(&mut self, row: usize) -> Result<(), String> {
+        let segment = self.segments.get(row).ok_or("No segment is selected.")?;
+        let (id, index) = (segment.id, segment.index);
+        let value = self.action("qa_findings", serde_json::json!({ "segment_id": id }))?;
+        let fresh: Vec<qa_review::Finding> =
+            serde_json::from_value(value["findings"].clone()).map_err(|error| error.to_string())?;
+        self.findings.retain(|finding| finding.segment_id != id);
+        let at = self.findings.iter().position(|finding| finding.segment_index > index).unwrap_or(self.findings.len());
+        self.findings.splice(at..at, fresh);
+        self.findings_checked = true;
+        Ok(())
+    }
+
+    /// The row of the segment a finding is on.
+    pub fn row_of(&self, finding: &qa_review::Finding) -> Option<usize> {
+        self.segments.iter().position(|segment| segment.id == finding.segment_id)
+    }
+
+    /// Ignore finding `index` of the list with `reason` (`qa_finding_ignore`),
+    /// or, when it is already ignored, stop ignoring it
+    /// (`qa_finding_restore`). The file is checked again either way.
+    pub fn toggle_finding(&mut self, index: usize, reason: &str) -> Result<serde_json::Value, String> {
+        let finding = self.findings.get(index).cloned().ok_or("There is no such finding.")?;
+        let arguments = serde_json::json!({ "segment_id": finding.segment_id, "finding_key": finding.key });
+        let result = if finding.ignored.is_some() {
+            self.action("qa_finding_restore", arguments)?
+        } else {
+            let mut arguments = arguments;
+            arguments["reason"] = serde_json::Value::String(reason.to_string());
+            self.action("qa_finding_ignore", arguments)?
+        };
+        self.check_file()?;
+        Ok(result)
+    }
+
+    /// Close the current project and open it again, reading everything from
+    /// the database: the project list, its files, the open file's segments.
+    /// The QA list starts unchecked, as after any open.
+    pub fn reopen_project(&mut self) -> Result<(), String> {
+        let project = self.current_project().map(|project| project.id).ok_or("Open a project first.")?;
+        let file = self.current_file().map(|file| file.id);
+        self.project = None;
+        self.files.clear();
+        self.file = None;
+        self.segments.clear();
+        self.findings.clear();
+        self.findings_checked = false;
+        self.refresh_projects()?;
+        let index = self.projects.iter().position(|p| p.id == project).ok_or("The project is no longer there.")?;
+        self.open_project(index)?;
+        if let Some(index) = file.and_then(|id| self.files.iter().position(|f| f.id == id)) {
+            self.open_file(index)?;
+        }
+        Ok(())
+    }
+
     pub fn reload_row(&mut self, row: usize, segment_id: Uuid) -> Result<(), EditProblem> {
         let fresh = SegmentRepository::new(&self.db)
             .get_segment(&segment_id)
