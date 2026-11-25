@@ -1,7 +1,7 @@
 # HouseCat
 
 A local-first Computer-Assisted Translation (CAT) tool for independent translators and
-localizers, built with Tauri 2, React 19 and Rust.
+localizers, built in Rust on jethaForge's Slint shell.
 
 Projects, translation memories and glossaries live in SQLite databases on your own disk.
 Local project data is not uploaded unless you invoke an external MT provider; then only the selected translation, context, and terminology needed for that request are sent. Master TMs are never written into client deliverables, and
@@ -26,91 +26,74 @@ projects can be versioned with the embedded git implementation.
 
 HouseCat currently ships without an automatic updater. Check the project's
 release page manually for new versions. The desktop app writes rolling logs to
-the platform application data directory (`logs/` beside `housecat.db`); use
-Settings > Open log folder to retrieve them for bug reports.
+the platform application data directory (`logs/` beside `housecat.db`); attach
+them to bug reports.
 
 ## Requirements
 
-- Node.js 24.15+
-- Rust 1.88+ (the minimum supported Rust version; stable)
-- Platform dependencies for Tauri 2 — see the
-  [Tauri prerequisites](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
-
-  ```bash
-  sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-      librsvg2-dev build-essential curl wget file libssl-dev pkg-config
-  ```
+- Rust 1.95+ for the desktop app (`crates/housecat-slint`), 1.88+ for the core
+  and the command line
+- On Debian/Ubuntu, the desktop app needs `libfontconfig1-dev libxkbcommon-dev pkg-config`
 
 ## Development
 
 ```bash
-npm install
-npm run tauri:dev      # desktop app with hot reload
-npm run dev            # frontend only, in a browser (see "Browser mode" below)
+cargo run --manifest-path crates/housecat-slint/Cargo.toml          # the desktop app
+cargo run -p housecat-headless -- --help                            # the CLI and MCP server
 ```
 
 Checks (all of these run in CI):
 
 ```bash
-npm run typecheck
-npm run lint
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo test --manifest-path crates/housecat-slint/Cargo.toml
+housecat-slint --selftest <an empty folder>     # every journey, on the real window
 ```
 
-### Browser mode
-
-`npm run dev` serves the UI without a Rust backend, so API calls fall back to in-memory
-fixtures. This exists for styling and layout work only: the fallbacks are compiled out of
-production builds and throw instead of returning fabricated data, so a shipped build can
-never quietly show mock projects or TM matches.
+The desktop app is its own cargo workspace; see
+[docs/slint-port.md](docs/slint-port.md) for why, and for the self-test.
 
 ### First project walkthrough (LocJAM game)
 
 HouseCat works well for game localization. To try a complete small project, download the
 external LocJAM example kit first, then:
 
-1. Start HouseCat and choose **Create project** on the empty Projects screen. Use the source and
-   target languages for the game (for example, English → Japanese).
-2. Open the project, choose **Import file**, and select the LocJAM `.lua` string table from your
-   game kit. HouseCat creates segments while preserving the source file structure.
-3. Open **Translation Memory** and create or import a **Project TM** for this job. If you have a
-   personal corpus, create a **Master TM** separately; it is read-only during projects and is
-   never included in client deliverables.
-4. Translate in the editor. TM matches appear beside each segment, QA panels flag issues, and
-   **Ctrl/Cmd + Enter** confirms a segment and moves to the next one.
-5. Use **Ctrl/Cmd + Shift + S** to create a checkpoint as you work. The built-in version control
-   lets you review changes and return to a known point before exporting.
-6. When the game is ready, choose **Export** from the project. Only the project work is exported;
-   your Master TM remains protected. The format-specific LocJAM details are in
+1. Start HouseCat, press **Ctrl+K** and run **Start a project for this game**: a name, the
+   source and target languages (for example `en` and `ja`), a folder, and optionally your
+   career master memory. The project gets its own memory and a first checkpoint.
+2. **Ctrl+K**, **Import a file**: the LocJAM `.lua` string table from your game kit. HouseCat
+   creates segments while preserving the source file structure.
+3. Your career corpus goes into a **master** memory (**Ctrl+K**, **Create a translation
+   memory**, then **Import a TMX file into a memory**); it is read-only in projects and never
+   included in client deliverables.
+4. Translate in the editor. Memory matches appear beside each segment, QA flags issues
+   (**F7**), and **Ctrl+Enter** confirms a segment and moves to the next one.
+5. **Ctrl+K**, **Save a checkpoint** before a big change; **Compare** and **Roll back** return
+   to it.
+6. **Ctrl+K**, **Export this file** when the game is ready. Only project work is exported; your
+   master memory remains protected. The format-specific LocJAM details are in
    [the game localization guide](docs/game-localization.md).
 
-Press **Ctrl/Cmd + K** and search for “Keyboard Shortcuts” at any time, or use the Help button in
-the header for the in-app reference.
+Every command is in the **Ctrl+K** palette and the menus, with its shortcut.
 
 ## Building a release
 
 ```bash
-npm run tauri:build
+cargo build --release --manifest-path crates/housecat-slint/Cargo.toml
+cargo build --release -p housecat-headless
 ```
 
-Bundles are written to `target/release/bundle/` (`.msi`/`.exe` on Windows,
-`.dmg`/`.app` on macOS, `.deb`/`.AppImage`/`.rpm` on Linux). Bundles are unsigned by
-default. See [docs/releasing.md](docs/releasing.md) for the tagged release workflow,
-clean-machine checklist, and signing/notarization policy.
+Tagged releases build both on Linux, Windows and macOS and attach them to a draft release
+with SHA-256 checksums; see [docs/releasing.md](docs/releasing.md).
 
 ## Layout
 
 ```
-src/               React frontend (components, Zustand stores, lib/api.ts IPC bindings)
-src-tauri/src/     Rust backend
-  commands/        Tauri IPC handlers
-  core/            TM engine, fuzzy matching, segmentation, QA
-  db/              SQLite repositories (FTS5-backed search)
-  parser/          File format parsers
-  git/             Version control
-  mt/              Machine translation providers
+crates/housecat-core/      the logic: models, SQLite repositories, TM engine, QA, parsers,
+                           git, MT providers, and services/actions (the action registry)
+crates/housecat-headless/  the CLI and the MCP server, generated from the registry
+crates/housecat-slint/     the desktop app on jethaForge's Slint shell
 ```
 
 See [CLAUDE.md](CLAUDE.md) for conventions when extending any of these.

@@ -373,8 +373,8 @@ fn a_database_that_has_archived_and_restored_reopens() {
 
 /// Gate 7 — every adapter reaches the same services.
 ///
-/// The whole point of the three-crate split is that the desktop shell, the CLI
-/// and the MCP server are thin. The behaviour gates above run the services
+/// The whole point of the split is that the desktop app, the CLI and the MCP
+/// server are thin. The behaviour gates above run the services
 /// directly; this one asserts that each front end is wired to those same
 /// entries rather than to a private copy — the duplication that had already
 /// silently diverged once in this codebase.
@@ -382,7 +382,6 @@ fn a_database_that_has_archived_and_restored_reopens() {
 fn every_adapter_reaches_the_shared_archive_services() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let adapters = [
-        "src-tauri/src/commands/project.rs",
         "crates/housecat-headless/src/cli/project.rs",
         "crates/housecat-headless/src/mcp/server.rs",
     ];
@@ -426,7 +425,6 @@ fn every_adapter_reaches_the_shared_archive_services() {
 fn every_adapter_reaches_the_shared_confirm_service() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let adapters = [
-        "src-tauri/src/commands/segment.rs",
         "crates/housecat-headless/src/cli/segment.rs",
         // The MCP tool `segment_confirm` is an action in the registry: the
         // server writes nothing for it, so the registry's function is the
@@ -457,7 +455,6 @@ fn every_adapter_reaches_the_shared_confirm_service() {
 fn every_adapter_reaches_the_shared_bilingual_import() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let adapters = [
-        "src-tauri/src/commands/file.rs",
         "crates/housecat-headless/src/cli/tm.rs",
         // The MCP tool `tm_import_bilingual` is an action in the registry.
         "crates/housecat-core/src/services/actions/tm.rs",
@@ -470,16 +467,6 @@ fn every_adapter_reaches_the_shared_bilingual_import() {
             "{adapter} does not reach services::bilingual_import",
         );
     }
-
-    // The desktop shell is where the private copy lived; it must not contain
-    // an insert loop of its own any more. (The MCP crate is excluded because
-    // its *tests* seed memories directly, which is not an adapter path.)
-    let desktop = std::fs::read_to_string(repo.join("src-tauri/src/commands/file.rs"))
-        .expect("the desktop file commands are readable");
-    assert!(
-        !desktop.contains("bulk_insert_tus"),
-        "the desktop shell still inserts units itself; the import loop belongs to the service",
-    );
 }
 
 /// Gate 7d — every adapter reaches the one reconciliation service (L02-11).
@@ -494,7 +481,6 @@ fn every_adapter_reaches_the_shared_bilingual_import() {
 fn every_adapter_reaches_the_shared_reconciliation_service() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let adapters = [
-        "src-tauri/src/commands/file.rs",
         "crates/housecat-headless/src/cli/file.rs",
         // The MCP tool `file_reimport` is an action in the registry.
         "crates/housecat-core/src/services/actions/file.rs",
@@ -508,22 +494,6 @@ fn every_adapter_reaches_the_shared_reconciliation_service() {
              service has a copy of it",
         );
     }
-
-    // The desktop shell is where the destructive copy lived. It must not
-    // delete a file's segments any more: reconciliation updates rows in
-    // place, which is the only reason a surviving segment keeps its history.
-    let desktop = std::fs::read_to_string(repo.join("src-tauri/src/commands/file.rs"))
-        .expect("the desktop file commands are readable");
-    assert!(
-        !desktop.contains("delete_segments_by_file"),
-        "the desktop shell still deletes a file's segments; reimport belongs to the service",
-    );
-    // And the message that named reconciliation as a path which does not
-    // exist must be gone, because it does exist.
-    assert!(
-        !desktop.contains("does not exist yet"),
-        "the DOCX refusal still names reconciliation as nonexistent",
-    );
 }
 
 /// Gate 7e — every adapter reaches the one variant service (L08-04).
@@ -540,7 +510,6 @@ fn every_adapter_reaches_the_shared_variant_service() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     // The edit and the listing.
     let editors = [
-        "src-tauri/src/commands/variant.rs",
         "crates/housecat-headless/src/cli/segment.rs",
         // The MCP tools `segment_variants` and `segment_variant_edit` are
         // actions in the registry.
@@ -567,7 +536,6 @@ fn every_adapter_reaches_the_shared_variant_service() {
     // Import must make the forms real, and export must render what the rows
     // say. A file adapter that does neither still hides a form as metadata.
     let file_adapters = [
-        "src-tauri/src/commands/file.rs",
         "crates/housecat-headless/src/cli/file.rs",
         "crates/housecat-headless/src/mcp/server.rs",
     ];

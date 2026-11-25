@@ -12,7 +12,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_NET_GIT_FETCH_WITH_CLI: true
-  # Workspace tests, headless builds and desktop packaging share a small runner.
+  # Workspace tests, headless builds and the Slint app share a small runner.
   # Keep debug artifacts compact; release packaging keeps its production profile.
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -41,27 +41,6 @@ env:
 # The MSRV and target-gated compile jobs do not run on pull requests: with one
 # runner they tripled the queue. They run on master, nightly and on demand.
 jobs:
-  frontend:
-    runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Authenticate private shared-stack dependency
-        shell: bash
-        env:
-          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
-          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
-        run: bash scripts/configure-shared-stack-auth.sh
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 24.15.0
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run test:release
-      - run: npm test
-      - run: npm run build
-
   backend:
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 180
@@ -89,36 +68,13 @@ jobs:
         env:
           HOUSECAT_BYRON_DEPLOY_KEY: ${{ secrets.HOUSECAT_BYRON_DEPLOY_KEY }}
         run: bash scripts/configure-byron-auth.sh
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 24.15.0
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: stable
           components: clippy, rustfmt
-      - name: Install Tauri system dependencies
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo -n apt-get update
-          sudo -n apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            file \
-            build-essential
-      # The Tauri build script validates frontendDist, so dist must exist.
-      - run: npm ci
-      - run: npm run build
       - run: cargo test --workspace --locked
-      - name: Check generated TypeScript bindings are fresh
-        run: npm run types:check
       - run: cargo build --locked -p housecat-headless
-      - run: npm run test:e2e
       - run: cargo clippy --workspace --locked --all-targets
-      # Exercise the same production bundler used by tagged releases.
-      - run: npm run tauri:build
 
   msrv:
     name: Rust MSRV (1.88.0)
@@ -151,22 +107,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.88.0
-      - name: Install Tauri system dependencies
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo -n apt-get update
-          sudo -n apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            file \
-            build-essential
       - name: Check the locked dependency graph at the MSRV
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
+        run: cargo check -p housecat-core -p housecat-headless --locked
       - name: Build the locked dependency graph at the MSRV
-        run: cargo build --manifest-path src-tauri/Cargo.toml --locked --lib
+        run: cargo build -p housecat-core -p housecat-headless --locked
 
   platform-compile:
     name: Compile target-gated Rust (${{ matrix.name }})
@@ -207,20 +151,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.88.0
-      - name: Install Linux system dependencies
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        run: |
-          sudo -n apt-get update
-          sudo -n apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            file \
-            build-essential
       - name: Compile target-gated backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
+        run: cargo check -p housecat-core -p housecat-headless --locked
 
   # Journeys A-05 and X-01 to X-03: Byron's own two-server scenario, run
   # against the housecat-headless this commit builds. The test lives in Byron

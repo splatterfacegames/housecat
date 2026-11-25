@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn serialized_shape_matches_shared_typescript_fixture() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../src/types/segment.contract.json"))
+            serde_json::from_str(include_str!("../../tests/fixtures/segment.contract.json"))
                 .unwrap();
         let mut segment = Segment::new(Uuid::nil(), Uuid::nil(), 1, "Hello".to_string());
         segment.set_target("Bonjour".to_string());

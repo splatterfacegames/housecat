@@ -1622,8 +1622,7 @@ mod tests {
 
     // -- L05-03: one recognizer, reached by every adapter -------------------
 
-    /// The shared fixture corpus. The desktop adapter runs the same strings in
-    /// `src-tauri/src/commands/glossary/glossary_tests.rs`.
+    /// The shared fixture corpus.
     const LATIN_CORPUS: &[&str] = &[
         "the cat sleeps",
         "the feline sleeps",
@@ -2182,8 +2181,8 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
 
     /// The shared script — link A appended, link B read-only at priority 0,
     /// move A to priority 5, unlink B — run identically in
-    /// `src-tauri/src/commands/tm.rs` and `crates/housecat-headless/src/cli/tm.rs`.
-    /// All three assert these same rows and this same mirror.
+    /// `crates/housecat-headless/src/cli/tm.rs`. Both assert these same rows and
+    /// this same mirror.
     #[tokio::test]
     async fn mcp_link_unlink_and_relink_write_the_links_and_the_mirror() {
         use housecat_core::db::TmRepository;
@@ -2308,9 +2307,8 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
 
     /// The shared script — link A appended, link B at priority 0, move A to
     /// priority 5, unlink B — run identically in
-    /// `src-tauri/src/commands/glossary.rs` and
-    /// `crates/housecat-headless/src/cli/glossary.rs`. All three assert these
-    /// same rows and this same mirror.
+    /// `crates/housecat-headless/src/cli/glossary.rs`. Both assert these same
+    /// rows and this same mirror.
     #[tokio::test]
     async fn mcp_glossary_link_unlink_and_reprioritise_write_the_links_and_the_mirror() {
         use housecat_core::db::GlossaryRepository;

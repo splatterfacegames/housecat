@@ -289,4 +289,20 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap().to_ascii_lowercase();
         assert!(!json.contains("key\"") && !json.contains("secret") && !json.contains("token"), "{json}");
     }
+
+    // Ported from the Tauri shell's settings command tests when it was removed.
+    #[test]
+    fn a_row_written_by_an_older_build_loads_with_defaults_for_what_it_lacks() {
+        let legacy = r#"{"theme":"light","language":"en","auto_save":true,
+            "auto_save_interval":60,"show_source_preview":true,
+            "show_target_preview":true,"font_size":14,
+            "editor_font_family":"JetBrains Mono"}"#;
+
+        let loaded: AppSettings = serde_json::from_str(legacy).unwrap();
+
+        assert_eq!(loaded.theme, "light");
+        assert_eq!(loaded.editor_font_family, "JetBrains Mono");
+        assert_eq!(loaded.go_to_next_untranslated_after_confirm, AppSettings::default().go_to_next_untranslated_after_confirm);
+        assert_eq!(loaded.source_font_family, AppSettings::default().source_font_family);
+    }
 }

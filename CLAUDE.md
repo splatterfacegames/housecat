@@ -4,76 +4,55 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-HouseCat is a desktop Computer-Assisted Translation (CAT) tool built with Tauri 2.0. It prioritizes translator sovereignty through local-first data storage and protection of proprietary translation memories.
+HouseCat is a desktop Computer-Assisted Translation (CAT) tool built on jethaForge's Slint shell. It prioritizes translator sovereignty through local-first data storage and protection of proprietary translation memories.
 
 **Tech Stack:**
-- Frontend: React 19 + TypeScript 5 + TailwindCSS 4 + Zustand 5 + React Query 5
-- Desktop: Tauri 2.0 (Rust backend, system webview)
+- Desktop: Slint (jethaForge's shell, `crates/housecat-slint`), Rust
 - Backend: Rust with Tokio async runtime
 - Database: SQLite with FTS5 full-text search
 - Version Control: Embedded libgit2 (git2-rs)
 
+The React + Tauri app was removed on 2026-11-25 once every Ship journey had
+its Slint screen; see docs/slint-port.md.
+
 ## Development Commands
 
 ```bash
-npm run dev          # Start Vite dev server
-npm run build        # TypeScript compile + Vite build
-npm run tauri:dev    # Launch Tauri development environment
-npm run tauri:build  # Create production bundle
-npm run lint         # ESLint over src and tests/e2e
-npm run lint:fix     # Auto-fix linting issues
-npm run typecheck    # TypeScript validation (no emit)
-
-cargo check --workspace --all-targets   # Rust build (run from repo root)
-cargo test --workspace                  # Rust test suite
+cargo test --workspace                  # core and headless (run from repo root)
+cargo clippy --workspace --all-targets
 cargo build --release -p housecat-headless   # CLI / MCP binary
-```
 
-`tauri.conf.json` has an intentionally empty `beforeDevCommand`, so `tauri dev`
-does **not** start Vite. Run `npm run dev` first, wait for port 1420, then
-`npm run tauri:dev`.
+# The desktop app is its own cargo workspace (see docs/slint-port.md):
+cargo test  --manifest-path crates/housecat-slint/Cargo.toml
+cargo build --manifest-path crates/housecat-slint/Cargo.toml
+housecat-slint --selftest <empty dir> [journey ids]   # the journey self-test
+```
 
 ## Architecture
 
 ### High-Level Structure
 
-The repo is a **cargo workspace with three members**. All logic lives in
-`housecat-core`; the desktop shell and the headless binary are both thin
-front ends over it.
+The repo is a **cargo workspace with two members**, plus the desktop app in
+its own workspace. All logic lives in `housecat-core`; the desktop app and the
+headless binary are both thin front ends over it.
 
 ```
-crates/housecat-core        (lib, no tauri dependency) — THE LOGIC
-    ├── models/     Data structures
-    ├── db/         SQLite repository pattern
-    ├── core/       TM engine, fuzzy matching, QA, segmentation
-    ├── parser/     XLIFF, TMX, DOCX, PO, SRT, ...
-    ├── git/        Version control via libgit2
-    ├── mt/         DeepL, OpenAI, Ollama, LM Studio / OpenAI-compatible
-    ├── crypto/     ChaCha20-Poly1305 encryption
-    ├── services/   Orchestration shared by BOTH front ends
-    ├── secrets.rs  OS credential store
-    ├── events.rs   WatchEvent, emitted over a channel
-    ├── watcher/    Filesystem + git watching
-    ├── state.rs    AppState
-    └── init.rs     initialize_database(Option<PathBuf>)
+crates/housecat-core        (lib) - THE LOGIC
+    models/ db/ core/ parser/ git/ mt/ crypto/
+    services/   Orchestration shared by every front end
+    services/actions/   The action registry: MCP tools, `do` subcommands
+                        and the palette are generated from it
+    secrets.rs  OS credential store
 
-src-tauri                   (bin+lib "housecat") — DESKTOP SHELL
-    ├── commands/   Tauri IPC handlers: thin wrappers over core
-    └── watcher/    Forwards core WatchEvents to app_handle.emit
-        └── FRONTEND (React in WebView) ←→ IPC Bridge
-            ├── React Components (Views, Panels, Modals)
-            ├── Zustand Stores (project, editor, tm, ui, settings)
-            └── TailwindCSS (Google Blue theme)
-
-crates/housecat-headless    (bin) — CLI + MCP SERVER
-    ├── cli/        clap subcommands, JSON to stdout
-    ├── mcp/        rmcp MCP server over stdio (26 tools)
-    └── keys.rs     API key resolution: flag → env → credential store
+crates/housecat-headless    (bin) - CLI + MCP SERVER
+crates/housecat-slint       (bin, own workspace) - DESKTOP APP on jethaForge's
+                            Slint shell; `--selftest` drives it through the
+                            journeys
 ```
 
 **The rule that keeps this honest:** anything that coordinates more than one
 repository or engine belongs in `core::services`, called identically by the
-Tauri command, the CLI, and the MCP tool. Do not reimplement an operation in a
+desktop app, the CLI, and the MCP tool. Do not reimplement an operation in a
 front end — that duplication previously existed and the copies had silently
 diverged into different behavior.
 
@@ -113,42 +92,6 @@ Voice is inert unless `ProjectSettings.voice.enabled` is set, and rows
 predating it are all NULL, so existing projects match exactly as before. See
 [MILESTONE-B-PLAN.md](MILESTONE-B-PLAN.md).
 
-### Frontend Organization
-
-```
-src/
-├── components/      Organized by feature (editor, tm, glossary, git, qa, characters)
-├── stores/          Zustand stores with devtools
-├── hooks/           Custom hooks (useKeyboardShortcuts, useAutoSave, useTmLookup)
-├── lib/             API bindings calling Tauri IPC (projectApi, segmentApi, tmApi)
-├── contexts/        React contexts
-├── styles/          Global CSS
-├── test/            Test setup and helpers
-└── types/           Centralized TypeScript definitions
-```
-
-**TypeScript Path Aliases:**
-- `@/*` → `src/*`
-- `@components/*`, `@hooks/*`, `@stores/*`, `@lib/*`, `@types/*`
-
-### Backend Organization
-
-See the workspace layout above. Note that `core/` (the TM engine and friends)
-and `db/`, `parser/`, `git/`, `mt/`, `crypto/`, `models/` all live under
-`crates/housecat-core/src/` — not under `src-tauri/src/`, which now contains
-only `commands/` and `watcher/`.
-
-### Data Flow Example (Segment Translation)
-
-```
-User types in TargetEditor
-→ editorStore updated (optimistic)
-→ Debounced IPC: update_segment_target()
-→ Rust: segment_repo.update()
-→ SQLite transaction
-→ Response to frontend
-```
-
 ## Extending the Codebase
 
 **Adding an operation:** new operations go in the action registry,
@@ -158,19 +101,9 @@ description, parameters, a function over a service) and the MCP tool, the
 `housecat-headless do <action>` subcommand and the Slint palette entry are
 generated from it. A write must honour `dry_run`, report `changed`, be safe to
 repeat, and fail with an error and a `next` instruction; see `docs/agents.md`.
-The steps below are the older, hand-written route, still used by everything
-that predates the registry and by the React app's Tauri commands.
-
-1. Put the logic in `crates/housecat-core/src/services/<name>.rs` if it
-   orchestrates anything; otherwise the relevant core module
-2. Add a thin handler in `src-tauri/src/commands/<module>.rs` that parses args,
-   calls the service, and maps the error with `.map_err(|e| e.to_string())`
-3. Register it in `src-tauri/src/main.rs` invoke_handler
-4. Add a TypeScript binding in `src/lib/<module>Api.ts` (payloads are
-   **snake_case** — the Rust structs have no `rename_all`)
-5. Update the Zustand store if needed
-6. Expose it headlessly too: a subcommand in `crates/housecat-headless/src/cli/`
-   and, if an LLM should reach it, a tool in `src/mcp/server.rs`
+A screen in `crates/housecat-slint` calls actions (`Workspace::action`) or
+core services; it holds no logic of its own. Add self-test steps for every
+journey a screen serves (`src/selftest.rs`).
 
 **Adding a File Format Parser:**
 1. Create parser in `crates/housecat-core/src/parser/`
@@ -210,9 +143,10 @@ presence backfill). Do not add a version number for DDL. Do not add an arm
 for anything that is not a one-shot data change. (Decision: Jetha,
 2026-09-08; implemented in L00-01.)
 
-`master` is at schema 10 (target presence) since `integration/attack-plan`
-was merged into it on 2026-11-24. A database opened by a current build cannot
-be reopened by a build from before that merge.
+`master` is at schema 11 (one character model: a card is the sheet of a
+character phase; `speaker_card_links` retired) since 2026-11-25. The step is
+one-way: it leaves `<db>.pre-v11` beside the database and a readable report in
+`<db>.v11-report.txt`, and a build from before it cannot reopen the database.
 
 The headless binary defaults to the **same database the desktop app uses**.
 Pass `--db` when experimenting so you don't touch real user data.
@@ -232,16 +166,6 @@ abandoned worktree.
 zero bytes mid-commit. Workers use a private `CARGO_TARGET_DIR`
 (`B:\housecat\target-<slice>`). `debug/incremental` under any target is
 always safe to delete; nothing else is, without checking what holds it.
-
-**Worktree junctions:** a fresh worker worktree has no `node_modules`, and the
-cheap fix is a directory junction into another worktree's. Removing that
-worktree then **follows the junction and empties the target** — this has
-already wiped the integration worktree's `node_modules` once, turning the next
-`tsc`/`vitest` run into a wall of phantom "cannot find module" errors that look
-like a code fault and are not. Delete the junction before removing the
-worktree, or run `npm ci` afterwards. Note `cargo test -p housecat` also needs
-`dist/` to exist at all, because `tauri::generate_context!` reads
-`frontendDist` at compile time.
 
 ## Key Documentation
 

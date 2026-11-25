@@ -1,7 +1,13 @@
 # Porting HouseCat to the Slint shell
 
 Decision (2026-11-23): HouseCat moves from Tauri + React to jethaForge's Slint
-shell. This file is the plan and the running record. The Slint shell is the
+shell.
+
+**Done (2026-11-25):** every Ship journey has its Slint screen and self-test
+journey, and the React app, its npm toolchain and the Tauri shell are removed.
+The root workspace is `housecat-core` and `housecat-headless`; this crate stays
+its own workspace (the reasons below came from Tauri's lockfile, so merging
+the two lockfiles is now possible, and not yet done). This file is the plan and the running record. The Slint shell is the
 crate `crates/housecat-slint` (binary `housecat-slint`).
 
 Rules:

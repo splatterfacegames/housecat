@@ -1,5 +1,14 @@
 # Releasing HouseCat
 
+> **2026-11-25:** the React + Tauri app is gone. A tagged release now builds
+> `housecat-slint` (the desktop app) and `housecat-headless` (the CLI and MCP
+> server) on Linux, Windows and macOS and attaches them, as archives with
+> SHA-256 checksums, to a draft release (`.github/workflows/release.yml`).
+> There are no installers yet: the sections below about Tauri bundles,
+> updater signing and macOS notarization describe the old workflow and apply
+> again only once installers are built for the Slint app. The deploy-key and
+> token sections still apply.
+
 ## Tagged release
 
 CI and installer builds fetch the private `splatterfacegames/jethaforge`
