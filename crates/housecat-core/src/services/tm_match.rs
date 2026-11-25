@@ -333,11 +333,8 @@ fn label_origins(db: &Arc<Database>, matches: &mut [TmMatch]) -> Result<(), TmMa
         };
         let Some(tm_type) = tm_type else { continue };
         if found.tm_source.is_none() {
-            found.tm_source = Some(match tm_type {
-                TmType::Master => TmSourceType::Master,
-                TmType::Project => TmSourceType::Project,
-                TmType::Reference => TmSourceType::Reference,
-            });
+            // A client TM's match reads `client`: quarantined.
+            found.tm_source = Some(tm_type.match_origin());
         }
         found.from_project_tm = tm_type == TmType::Project;
     }
