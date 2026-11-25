@@ -246,7 +246,8 @@ pub fn test_provider(provider: &str, settings: &AppSettings) -> Result<String, S
     });
     match answered {
         Ok(Ok(true)) => Ok(format!("{label} answered. The connection works.")),
-        Ok(Ok(false)) => Err(format!("{label} answered but refused the connection. Check the key or the endpoint.")),
+        // A provider reports an unreachable server and a refused key alike.
+        Ok(Ok(false)) => Err(format!("{label} did not answer, or refused the connection. Check the key and the endpoint.")),
         Ok(Err(error)) => Err(format!("{label} did not answer: {error}")),
         Err(_) => Err(format!("{label} did not answer within 15 seconds.")),
     }
