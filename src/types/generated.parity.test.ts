@@ -112,7 +112,7 @@ const expectedRecordKeys: Record<string, string[]> = {
   AppSettings: [
     'allow_translation_equal_source', 'auto_save', 'auto_save_interval', 'editor_font_family',
     'font_size', 'go_to_next_untranslated_after_confirm', 'insert_source_on_empty', 'language',
-    'show_bidi_chars', 'show_non_breaking_spaces', 'show_paragraph_markers', 'show_source_preview',
+    'ollama_endpoint', 'openai_compatible_endpoint', 'openai_compatible_model', 'show_bidi_chars', 'show_non_breaking_spaces', 'show_paragraph_markers', 'show_source_preview',
     'show_target_preview', 'show_whitespace', 'source_font_family', 'source_font_size',
     'target_font_family', 'target_font_size', 'theme',
   ],
