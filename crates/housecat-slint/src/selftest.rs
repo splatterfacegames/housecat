@@ -40,7 +40,7 @@ use crate::App;
 /// A step that fails with this prefix is tried again on the next tick, up to
 /// [`MAX_WAITS`] times, before it counts as failed. Such a step must only
 /// read: a step that presses keys and then waits would press them again.
-const WAIT: &str = "WAIT: ";
+pub(crate) const WAIT: &str = "WAIT: ";
 const MAX_WAITS: usize = 12;
 const TICK: Duration = Duration::from_millis(450);
 
@@ -58,10 +58,17 @@ const UI_STRINGS: &str = "{\n  \"hint\": \"Press <b>{key}</b> to light the lante
 /// bytes with that one value replaced.
 const STRINGS_DELIVERED: &str = "{\n    \"menu\": {\n        \"start\": \"Start\",\n        \"quit\": \"やめる\"\n    },\n    \"build\": 3\n}\n";
 
-struct Step {
+#[derive(Clone, Copy)]
+pub(crate) struct Step {
     journey: &'static str,
     name: &'static str,
     run: fn(&App, &Path) -> Result<String, String>,
+}
+
+impl Step {
+    pub(crate) const fn new(journey: &'static str, name: &'static str, run: fn(&App, &Path) -> Result<String, String>) -> Step {
+        Step { journey, name, run }
+    }
 }
 
 const fn step(journey: &'static str, name: &'static str, run: fn(&App, &Path) -> Result<String, String>) -> Step {
@@ -692,7 +699,7 @@ fn first_run_project(app: &App, dir: &Path) -> Result<String, String> {
     Ok(said.lines().last().unwrap_or_default().to_string())
 }
 
-fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
+pub(crate) fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(what.into()) }
 }
 
@@ -705,13 +712,13 @@ fn key_event(app: &App, text: SharedString, pressed: bool) {
     app.window.window().dispatch_event(event);
 }
 
-fn press(app: &App, key: Key) {
+pub(crate) fn press(app: &App, key: Key) {
     let text: SharedString = key.into();
     key_event(app, text.clone(), true);
     key_event(app, text, false);
 }
 
-fn type_text(app: &App, text: &str) {
+pub(crate) fn type_text(app: &App, text: &str) {
     for ch in text.chars() {
         let text: SharedString = ch.to_string().into();
         key_event(app, text.clone(), true);
@@ -727,7 +734,7 @@ fn type_text(app: &App, text: &str) {
 /// on to the shell's shortcuts), whether Control was set on it as they saw
 /// it. Control not set there is the lost-Ctrl defect, and is logged on
 /// stderr at once.
-fn chord(app: &App, modifier: Key, key: impl Into<SharedString>) {
+pub(crate) fn chord(app: &App, modifier: Key, key: impl Into<SharedString>) {
     let is_control = modifier == Key::Control;
     let modifier: SharedString = modifier.into();
     let key: SharedString = key.into();
@@ -1341,14 +1348,14 @@ fn translate_one_string(app: &App, _dir: &Path) -> Result<String, String> {
     Ok("\"はじめる\" confirmed as \"Start\"; \"やめる\" left untranslated".into())
 }
 
-fn open_palette(app: &App, _dir: &Path) -> Result<String, String> {
+pub(crate) fn open_palette(app: &App, _dir: &Path) -> Result<String, String> {
     // Leave the editor first: the palette is a window-level shortcut.
     press(app, Key::Escape);
     chord(app, Key::Control, "k");
     Ok("Ctrl+K".into())
 }
 
-fn find_export_command(app: &App, _dir: &Path) -> Result<String, String> {
+pub(crate) fn find_export_command(app: &App, _dir: &Path) -> Result<String, String> {
     type_text(app, "Export this file");
     Ok("typed the command's name".into())
 }
@@ -1604,7 +1611,7 @@ fn stored_sources(app: &App, filename: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn find_import_command(app: &App, _dir: &Path) -> Result<String, String> {
+pub(crate) fn find_import_command(app: &App, _dir: &Path) -> Result<String, String> {
     type_text(app, "Import a file");
     Ok("typed the command's name".into())
 }
@@ -1615,7 +1622,7 @@ fn find_import_command(app: &App, _dir: &Path) -> Result<String, String> {
 /// field takes it from a timer once the form is on screen, and keys typed
 /// before then go to whatever had the focus before. Reads only, so a step may
 /// call it first and be retried.
-fn form_ready(app: &App) -> Result<(), String> {
+pub(crate) fn form_ready(app: &App) -> Result<(), String> {
     check(app.window.get_action_form_open(), "the form is not open")?;
     if !app.window.get_action_form_ready() {
         return Err(format!("{WAIT}the form's first field does not have the keyboard yet"));
@@ -1623,7 +1630,7 @@ fn form_ready(app: &App) -> Result<(), String> {
     Ok(())
 }
 
-fn form_opens(app: &App, title: &str) -> Result<(), String> {
+pub(crate) fn form_opens(app: &App, title: &str) -> Result<(), String> {
     if !app.window.get_action_form_open() {
         if !app.selftest_flag.replace(true) {
             press(app, Key::Return);
@@ -1717,7 +1724,7 @@ fn close_import_form(app: &App, _dir: &Path) -> Result<String, String> {
 // H-05: update the source without losing my work
 // ---------------------------------------------------------------------------
 
-fn open_named_file(app: &App, name: &str) -> Result<(), String> {
+pub(crate) fn open_named_file(app: &App, name: &str) -> Result<(), String> {
     let index = app
         .window
         .get_files()
@@ -1881,7 +1888,7 @@ fn cards_dir(dir: &Path) -> PathBuf {
 }
 
 /// Hold Control and Shift, press `key`, release all three.
-fn control_shift(app: &App, key: &str) {
+pub(crate) fn control_shift(app: &App, key: &str) {
     let control: SharedString = Key::Control.into();
     let shift: SharedString = Key::Shift.into();
     let seen_before = app.window.get_last_key_count();
@@ -3432,7 +3439,14 @@ struct Run {
 pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>) {
     // Steps stop at the last journey asked for; everything before it still
     // runs, because it builds the state that journey starts from.
-    let last = STEPS.iter().rposition(|step| wanted(&only, step.journey)).map_or(0, |index| index + 1);
+    // The fixed steps, then the real-world corpus when one is given.
+    let steps: Vec<Step> = STEPS
+        .iter()
+        .copied()
+        .chain(crate::selftest_corpus::steps())
+        .chain(crate::selftest_live::steps())
+        .collect();
+    let last = steps.iter().rposition(|step| wanted(&only, step.journey)).map_or(0, |index| index + 1);
     let state = Rc::new(RefCell::new(Run { lines: Vec::new(), results: Vec::new(), next: 0, waits: 0 }));
     // Watch the foreground for the whole run; see `foreground`.
     let watch = Rc::new(Timer::default());
@@ -3445,7 +3459,7 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
         let mut run = state.borrow_mut();
         if run.next < last {
             let index = run.next;
-            let step = &STEPS[index];
+            let step = steps[index];
             let outcome = (step.run)(&app, &dir);
             if let Err(message) = &outcome {
                 if message.starts_with(WAIT) && run.waits < MAX_WAITS {
@@ -3504,7 +3518,7 @@ pub fn run(app: Rc<App>, dir: PathBuf, only: Vec<String>, failed: Rc<Cell<bool>>
             // report them as not run.
             if !passed {
                 run.next = last.max(run.next);
-                for skipped in &STEPS[index + 1..last] {
+                for skipped in &steps[index + 1..last] {
                     run.lines.push(format!("-- skip {} {}", skipped.journey, skipped.name));
                     run.results.push((skipped.journey, false));
                 }
@@ -3567,7 +3581,7 @@ fn cast_project(app: &App) -> Result<String, String> {
 }
 
 /// The picker is open and its list has the keyboard.
-fn picker_ready(app: &App) -> Result<(), String> {
+pub(crate) fn picker_ready(app: &App) -> Result<(), String> {
     if !app.window.get_picker_open() {
         return Err(format!("{WAIT}the picker has not opened"));
     }
@@ -3577,16 +3591,16 @@ fn picker_ready(app: &App) -> Result<(), String> {
     Ok(())
 }
 
-fn picker_titles(app: &App) -> Vec<String> {
+pub(crate) fn picker_titles(app: &App) -> Vec<String> {
     app.window.get_picker_entries().iter().map(|entry| entry.title.to_string()).collect()
 }
 
-fn picker_details(app: &App) -> Vec<String> {
+pub(crate) fn picker_details(app: &App) -> Vec<String> {
     app.window.get_picker_entries().iter().map(|entry| entry.detail.to_string()).collect()
 }
 
 /// Down to the entry whose title starts with `wanted`, by keys.
-fn picker_go_to(app: &App, wanted: &str) -> Result<usize, String> {
+pub(crate) fn picker_go_to(app: &App, wanted: &str) -> Result<usize, String> {
     let titles = picker_titles(app);
     let index = titles.iter().position(|title| title.starts_with(wanted)).ok_or_else(|| format!("no {wanted:?} in {titles:?}"))?;
     let current = app.window.get_picker_current().max(0) as usize;
@@ -3600,7 +3614,7 @@ fn picker_go_to(app: &App, wanted: &str) -> Result<usize, String> {
     Ok(index)
 }
 
-fn cast_segments(app: &App) -> Result<Vec<Segment>, String> {
+pub(crate) fn cast_segments(app: &App) -> Result<Vec<Segment>, String> {
     let file = app
         .workspace
         .borrow()

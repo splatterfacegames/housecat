@@ -22,7 +22,8 @@ static ISOLATED_KEYS: std::sync::Mutex<std::collections::BTreeSet<String>> =
 /// once, before anything touches the credential store; later calls are
 /// ignored. `service` must not be the real service name.
 pub fn use_isolated_service(service: &str) {
-    assert_ne!(service, SERVICE, "an isolated service must not be the real one");
+    // Windows Credential Manager compares names without case.
+    assert!(!service.eq_ignore_ascii_case(SERVICE), "an isolated service must not be the real one");
     let _ = ISOLATED_SERVICE.set(service.to_string());
 }
 

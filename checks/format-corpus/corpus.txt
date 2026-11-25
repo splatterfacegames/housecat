@@ -1,0 +1,16 @@
+# sha256 name url: the real-world corpus for issue #8 (one file per format), pinned to commits.
+796a378ccedfd45fca0f8eea5b0a2f66f5f2e66275da737d20212b10969043b1 en.json https://raw.githubusercontent.com/mastodon/mastodon/6c29cb4b9c1f8b3f9a1be23f0efb9c5ac64155a3/app/javascript/mastodon/locales/en.json
+0bfa3344389ff22c77d000eecd28dcbc377feb09d416fd633e188c6744e881f1 en.yml https://raw.githubusercontent.com/rails/rails/97c3e850a55a14a47be94ba23d94375b74b160d2/activesupport/lib/active_support/locale/en.yml
+0812584223738487907d903f6c64c49b022f5102b32689e1acbfd46707507d00 strings.xml https://raw.githubusercontent.com/TeamNewPipe/NewPipe/62c87aa6b7556e260d5639da1d23240cfba17e6e/app/src/main/res/values/strings.xml
+1dacff6e4b61aa96a8b6b94ba2280eb9a767f0d688775a088b430994c1f9ebb0 index.html https://raw.githubusercontent.com/h5bp/html5-boilerplate/7fa0bd6c9e6818d11a1a7efad56fe715ae56d848/src/index.html
+1099e5b589d9f069d2a306f6a1da5dd78d5b361ed8e1c44e96566adb0faebf92 README.md https://raw.githubusercontent.com/h5bp/html5-boilerplate/7fa0bd6c9e6818d11a1a7efad56fe715ae56d848/README.md
+ea2c517bd7be4628887eb97f630334b93b894f4522d2c0adae263e602d76df92 SampleDoc.docx https://raw.githubusercontent.com/apache/poi/f63b77bb7497d950073969f9d418f2270dd87edd/test-data/document/SampleDoc.docx
+3316362af1a464e6bd1ce62be6503bef8292e239c2af8df187624a54f4038283 django.po https://raw.githubusercontent.com/django/django/baa7a80973d32beaa90beed500bd91b17f7c3172/django/conf/locale/ja/LC_MESSAGES/django.po
+ae1b8462f83989c8af786b4bc1afa144ae5b48e7d03132b09094e744c6e1bc9b validators.ja.xlf https://raw.githubusercontent.com/symfony/symfony/66f06e5e066c95109dd3251cf93d00adbbb82309/src/Symfony/Component/Validator/Resources/translations/validators.ja.xlf
+d8992f9e484b928cb53a826b8003a8f44507fdce9d71c43491c3253647a16a94 messages.properties https://raw.githubusercontent.com/apache/jmeter/6e9cbaf414634e96afa26b5066f4e2dad55ec9d2/src/core/src/main/resources/org/apache/jmeter/resources/messages.properties
+d246722ae00e1cac600338efd72fef99ab4faa0cef7156a47783ae0ac447c076 Resources.resx https://raw.githubusercontent.com/microsoft/PowerToys/99845fc9a8d93f755920fc931697069fda7baa06/src/modules/launcher/Plugins/Microsoft.Plugin.Folder/Properties/Resources.resx
+9df35960b08a689eb4a289c7d0769d4075f48ca1ab07b7a1e1c2dbc041645e0a avatar.vtt https://raw.githubusercontent.com/nbish11/Moovie/2efdbdc2e3c71d81003a8f0d1beeaedfcf96a632/Avatar.vtt
+1103eaf8fd7ebd74c9707bea1f5979b4e6f291ee379e76faa05549ff2b86c148 es.tbx https://raw.githubusercontent.com/WohlSoft/Moondust-Project/fe246974754b09bf5716a93458583467037e8c64/_Misc/glossary/es.tbx
+37c2946d1152915ccb79a1d7e596c2a345407076d9af37d64bb94bf31d075cff text.csv https://raw.githubusercontent.com/godotengine/godot-demo-projects/281a99f02178db944bcddef39aa694e3bfbe354a/gui/translation/translations/csv/text.csv
+1550faa884e8f1204efe679c8b5a1a6fe2f60eec278cb4f22e3ec44f4ccde896 movie.srt https://raw.githubusercontent.com/byroot/pysrt/93f52f6d4f70f4e18dc71deeaae0ec1e9100a50f/tests/static/utf-8.srt
+95a9514d5f5b7e7349639621dedc8bc3a63c75866e6721000fefbeed1800870b quotes.sdlxliff https://raw.githubusercontent.com/RWS/Sdl-Community/70229c412c56253450500f61f39cf434ab1698e5/XLIFF%20Manager%20for%20Trados%20Studio/XLIFF.Manager.UnitTests/TestFiles/Sdlxliff/QuotesSample.docx.sdlxliff

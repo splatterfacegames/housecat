@@ -1587,3 +1587,89 @@ The NVDA failure was the check's step order, not the app. The speakers dialog
 announces "No line in this project has a speaker tag" as it opens, and Down
 in an empty list adds nothing, so the expectation belongs on the open step.
 The psd1 change is on `checks/nvda-speakers-empty`.
+
+## Windows installer, and issues #8, #10, #12 on the Slint build
+
+Branch `slint/windows-installer`.
+
+**Installer.** `installer/housecat.wxs` is a per-user MSI (WiX 5, no admin
+rights), built by `scripts/build-msi.sh` and attached to the Windows leg of
+`release.yml`. `checks/install-check.sh` installed it into a scratch folder,
+checked it and uninstalled it. The installed app was only ever started with
+`HOUSECAT_SELFTEST=1`, a scratch data folder and a test credential service:
+
+| Check | Result |
+|---|---|
+| install: files, Start menu shortcut, registered with Windows Installer | pass |
+| location: the scratch run is isolated; with no override it refuses | pass |
+| default: the folder it refuses is `%APPDATA%\housecat\HouseCat\data`, the Tauri app's | pass |
+| keys: a credential named `deepl_api_key.<service>` is the one the app finds (keyring's `<key>.<service>`, so `deepl_api_key.com.housecat.app` for real) | pass |
+| backups: a second start backs the database up into `<data>\backups` | pass (2 backups) |
+| self-test on the installed binary | 29 of 29 journeys |
+| headless on the scratch database | pass |
+| uninstall: binaries, folder, shortcut and registration gone; data and backups kept | pass |
+
+| upgrade (0.1.0, then 0.1.1 with no folder given, then 0.1.2 with `INSTALLFOLDER`) | stays in the remembered folder, then moves to the given one; registered once |
+
+The first run found two bugs, both fixed: uninstall did not find a custom
+install folder (it is remembered in HKCU now), and an empty `HOUSECAT_DB` was
+taken as a database path. The PR review found five more, all fixed and
+rechecked:
+- a self-test given `HOUSECAT_DATA_DIR` could rotate out a real backup (a
+  self-test now keeps its backups in its own folder);
+- the CLI ignored `HOUSECAT_DATA_DIR` (it resolves data as the desktop app
+  does now);
+- a test credential service differing from the real one only in case was
+  accepted (Credential Manager ignores case);
+- a remembered install folder overrode an explicit `INSTALLFOLDER` on upgrade;
+- the proxy answered any local process (it needs a per-run token now).
+
+The MSI is published for stable tags only, since a prerelease and its release
+would share a Windows Installer version, and its checksum line names the
+file alone.
+
+**#8 (real-world files through the real app).** `checks/format-corpus/` holds
+15 public files, one per format, pinned by commit and SHA-256. With
+`HOUSECAT_FORMAT_CORPUS` set, the self-test takes each one through the
+window. It imports it with Ctrl+K, exports it untouched, types and confirms
+two lines in the grid, and exports it again. `judge.py` compares the bytes.
+
+| Result | Formats |
+|---|---|
+| untouched export byte-identical; translated export differs only on the two marked lines | md, resx, vtt, po, json, yml, html, properties, srt, android xml, csv, xliff |
+| all terms come back through the glossary import and TBX export | tbx |
+| untouched export byte-identical; **translated export refused** | docx, sdlxliff |
+
+- **docx:** the preserved engine needs each target as a canonical target graph
+  (`author_docx_plain_target_v1`). The editor stores the display form
+  (`<g id="1">…</g>`), so export refuses with `malformed_target_graph`. Only
+  the legacy conversion and tests author targets today. Still missing: an
+  authoring step in core between the editor and `apply_edit_v2` for
+  DOCX-bound lines.
+- **sdlxliff:** the Trados file carries comment markers
+  (`mrk mtype="x-sdl-comment"`) inside segment markers. The writer refuses
+  the whole export ("unsupported inline construct") rather than lose them.
+
+Along the way, "Export this file" now delivers a Word document through the
+preserved engine (it used to refuse and point at an MCP-only tool). The core
+test `actions_docx_export` checks that an untouched one comes back byte for
+byte.
+
+**#10 and #12 (live MT).** `checks/live-mt/run.sh` puts a logging proxy in
+front of OpenRouter (`openai/gpt-4o-mini`). The proxy holds the key from
+`bws`; the app never does. The self-test then drives the window:
+
+- Ctrl+Shift+T on Hana's line with her card sent `character_context` (card
+  revision 3, 3 examples), and the model drafted "You're late!".
+- Without the card, no context was sent, and the draft was "I'm late!".
+- Neither draft was inserted, and the line was unchanged.
+- Ctrl+Shift+V on her confirmed line went to the proxy's Ollama-shaped
+  endpoint. The real reply was "OFF VOICE \n…a polite phrase that she would
+  not use", and the window showed "Off voice · advice only". The line was
+  unchanged.
+
+The OpenAI-compatible leg runs `OpenAIProvider`, the provider the OpenAI
+option uses, with another base URL. Still not tested live: DeepL (`bws` holds
+no DeepL key) and `api.openai.com` itself (the only OpenAI key in `bws` is
+one this lane must not use). The voice check's own endpoint is Ollama's API;
+no Ollama server runs on these machines, so its leg went through the proxy.

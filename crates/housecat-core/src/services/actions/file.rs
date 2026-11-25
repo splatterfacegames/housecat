@@ -62,8 +62,9 @@ pub(super) const ACTIONS: &[Action] = &[
             about: "Write a project file with its translations to `output_path`, in the file's \
                     own format unless `format` names another. This is the export the desktop \
                     app runs: untranslated strings keep their source and everything that is not \
-                    a translation is written back as it was imported. Returns the absolute \
-                    `path`. Exporting again with nothing new rewrites the same bytes and \
+                    a translation is written back as it was imported. A Word document is \
+                    rebuilt from its imported package by the preserved DOCX engine. Returns the \
+                    absolute `path`. Exporting again with nothing new rewrites the same bytes and \
                     reports `changed: false`.",
             journey: Some("H-04"),
             writes: true,
@@ -133,7 +134,7 @@ fn file_failure(error: FileIoError) -> Failure {
             "List what can be restored with file_set_aside and pass only those segment ids, or leave `segment_ids` out to restore all."
         }
         FileIoError::Parser(_) | FileIoError::Export(_) => {
-            "This file cannot be written that way. Leave `format` out to write the file's own format; a Word document is delivered with file_export_preserved."
+            "This file cannot be written that way. Leave `format` out to write the file's own format (a Word document is rebuilt from its imported package that way)."
         }
         FileIoError::ProjectNotFound => {
             "List projects with project_list and pass one of those ids as `project_id`."
@@ -162,6 +163,13 @@ fn file_export(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             format!("Leave `format` out to write the file's own format (`{own_format}`), or pass a format id or file extension such as `xliff`, `po`, `srt`, `json`."),
         ));
     }
+    // A Word document in its own format is delivered by the preserved DOCX
+    // engine (the package is rebuilt from the imported original), never by
+    // the string writer.
+    let docx = file.format == FileFormat::Docx
+        && (format == own_format
+            || FileFormat::from_id(format) == FileFormat::Docx
+            || FileFormat::from_extension(format) == FileFormat::Docx);
     if args.dry_run {
         let segments = SegmentRepository::new(db)
             .list_segments_by_file(&file_id)
@@ -172,6 +180,33 @@ fn file_export(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             "exists": out.is_file(),
             "format": format,
             "segment_count": segments.len(),
+        }));
+    }
+    if docx {
+        use crate::db::archive_store::AssetStore;
+        use crate::services::docx_delivery::{export_docx_preserved, DocxExportRequest};
+        let store = AssetStore::for_database(db);
+        let before = std::fs::read(&out).ok();
+        let receipt = export_docx_preserved(
+            db,
+            &store,
+            &DocxExportRequest { file_id, destination: &out, expected_revisions: &[] },
+        )
+        .map_err(|error| {
+            let next = if error.code() == "legacy_project" {
+                "A Word document imported before the preserved engine has no original package to rebuild: convert it as the error says, or pass `format: xliff` to export it as XLIFF."
+            } else {
+                "A translated line does not fit the document's structure: check its tags against the source (F9 puts each one back), confirm it, and export again."
+            };
+            Failure::new(format!("{}: {error}", error.code()), next)
+        })?;
+        return Ok(json!({
+            "path": out,
+            "exported": out,
+            "format": "docx",
+            "segment_count": receipt.witnesses.len(),
+            "changed_paragraph_count": receipt.changed_paragraph_count,
+            "changed": before != std::fs::read(&out).ok(),
         }));
     }
     let before = std::fs::read(&out).ok();

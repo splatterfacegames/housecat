@@ -32,13 +32,14 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(database_override: Option<String>) -> anyhow::Result<Self> {
-        // `None` here is load-bearing: it makes core resolve the same
-        // platform data directory the desktop app uses, so headless and the
-        // GUI operate on one database. Building the path here instead would
-        // silently open a different (empty) file.
-        let db_path = database_override.map(PathBuf::from);
-        let db = housecat_core::init::initialize_database(db_path)
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        // Resolved exactly as the desktop app resolves it (`--db` /
+        // `HOUSECAT_DB`, then `HOUSECAT_DATA_DIR`, then the platform data
+        // directory), so headless and the GUI operate on one database.
+        // Building the path here instead would silently open a different
+        // (empty) file.
+        let db_path = database_override.filter(|path| !path.is_empty()).map(PathBuf::from);
+        let location = housecat_core::init::resolve_data_location(db_path).map_err(|e| anyhow::anyhow!("{}", e))?;
+        let db = housecat_core::init::initialize_database_at(&location).map_err(|e| anyhow::anyhow!("{}", e))?;
         let db = Arc::new(db);
         Ok(Self {
             state: AppState { db: Arc::clone(&db) },
