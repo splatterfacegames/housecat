@@ -122,6 +122,10 @@ const EXPECTED_TOOLS: &[&str] = &[
     "checkpoint_list",
     "checkpoint_compare",
     "checkpoint_rollback",
+    "work_recovered",
+    "draft_restore",
+    "draft_discard",
+    "batch_finish",
     "segment_resume_v2",
 ];
 

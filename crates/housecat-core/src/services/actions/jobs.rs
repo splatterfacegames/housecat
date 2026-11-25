@@ -14,6 +14,7 @@ use super::{
 use crate::db::Commit;
 use crate::models::ApplyOutcome;
 use crate::services::batch_jobs::{self, BatchJobError, JobReport};
+use crate::services::drafts::{self, DraftError, DESKTOP_CLIENT};
 use crate::services::find_replace;
 use crate::services::pretranslate::PreTranslationSettings;
 
@@ -107,6 +108,59 @@ pub(super) const ACTIONS: &[Action] = &[
             ],
         ),
         run: batch_undo,
+    },
+    Action {
+        spec: read(
+            "work_recovered",
+            "Show work kept after a crash",
+            "What was kept for this project after the app stopped: `drafts` (text typed into a line and not saved, with what the line holds now) and `batches` (started and not finished). Restore or discard each draft (draft_restore, draft_discard) and finish each batch (batch_finish).",
+            "H-30",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                optional("client_id", ParamKind::Text, "Whose drafts: `desktop:local` (default), the window's"),
+            ],
+        ),
+        run: work_recovered,
+    },
+    Action {
+        spec: write(
+            "draft_restore",
+            "Restore a kept draft",
+            "Put the kept draft of a line into it, as one edit against the line as it is now, and forget the draft. Returns the edit's outcome.",
+            "H-30",
+            &[
+                from_context("segment_id", Context::Segment, "The line whose draft to restore"),
+                optional("client_id", ParamKind::Text, "Whose draft: `desktop:local` (default)"),
+                optional("request_key", ParamKind::Text, REQUEST_KEY),
+            ],
+        ),
+        run: draft_restore,
+    },
+    Action {
+        spec: write(
+            "draft_discard",
+            "Discard a kept draft",
+            "Forget the kept draft of a line; the line keeps what it holds. Repeating it changes nothing.",
+            "H-30",
+            &[
+                from_context("segment_id", Context::Segment, "The line whose draft to discard"),
+                optional("client_id", ParamKind::Text, "Whose draft: `desktop:local` (default)"),
+            ],
+        ),
+        run: draft_discard,
+    },
+    Action {
+        spec: write(
+            "batch_finish",
+            "Finish a batch that did not finish",
+            "Finish a batch work_recovered lists, exactly as it was asked for; it then appears in batch_history with its own undo. A finished batch returns what it did.",
+            "H-30",
+            &[
+                from_context("project_id", Context::Project, PROJECT),
+                required("operation_id", ParamKind::Uuid, "The batch, from work_recovered"),
+            ],
+        ),
+        run: batch_finish,
     },
 ];
 
@@ -272,5 +326,84 @@ fn batch_undo(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             "Read batch_history: an undone batch cannot be undone twice.",
         )
         .with("code", code)),
+    }
+}
+
+fn draft_failure(error: DraftError) -> Failure {
+    match error {
+        DraftError::NoDraft(id) => Failure::new(
+            format!("There is no kept draft for line {id}."),
+            "Call work_recovered to see which lines have one.",
+        ),
+        DraftError::NoSegment(id) => {
+            Failure::new(format!("There is no segment {id}."), "Pass a `segment_id` from work_recovered.")
+        }
+        other => storage_failure(other),
+    }
+}
+
+fn client(args: &Args<'_>) -> String {
+    args.text("client_id").unwrap_or(DESKTOP_CLIENT).to_string()
+}
+
+fn work_recovered(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    require_project(db, project_id)?;
+    let kept = drafts::recovered(db, &client(args), &args.actor_id(), project_id).map_err(draft_failure)?;
+    to_value(&kept)
+}
+
+fn draft_restore(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let segment_id = args.uuid("segment_id");
+    let operation_id = batch_jobs::operation_id_for(segment_id, "draft_restore", args.text("request_key"));
+    let outcome = drafts::restore(db, &client(args), &args.actor_id(), segment_id, operation_id, commit(args))
+        .map_err(draft_failure)?;
+    match outcome {
+        ApplyOutcome::Applied { value, .. } => Ok(json!({
+            "operation_id": operation_id,
+            "segment": to_value(&value.segment)?,
+            "changed": true,
+        })),
+        ApplyOutcome::Conflict { .. } => Err(Failure::new(
+            "The line changed while the draft was being restored; nothing was written.",
+            "Call draft_restore again: it reads the line afresh.",
+        )),
+        ApplyOutcome::Rejected { code, message } => Err(Failure::new(
+            format!("The draft was not restored ({code}): {message}."),
+            "Read the line with segment_get; a locked line must be unlocked first.",
+        )),
+    }
+}
+
+fn draft_discard(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let segment_id = args.uuid("segment_id");
+    let changed = if args.dry_run {
+        false
+    } else {
+        drafts::clear(db, &client(args), segment_id).map_err(draft_failure)?
+    };
+    Ok(json!({ "segment_id": segment_id, "changed": changed }))
+}
+
+fn batch_finish(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let project_id = args.uuid("project_id");
+    require_project(db, project_id)?;
+    let operation_id = crate::models::OperationId(args.uuid("operation_id"));
+    let outcome = drafts::finish_batch(db, &args.actor_id(), project_id, operation_id, commit(args))
+        .map_err(draft_failure)?;
+    match outcome {
+        ApplyOutcome::Applied { value, .. } => {
+            let lines = value.changes.iter().filter(|change| change.changed).count();
+            Ok(json!({ "operation_id": operation_id, "lines": lines, "changed": lines > 0 }))
+        }
+        ApplyOutcome::Conflict { entity_ids } => Err(Failure::new(
+            format!("{} line(s) changed since the batch was started; it was not finished.", entity_ids.len()),
+            "Undo nothing: the batch wrote nothing. Run the job again to read the lines afresh.",
+        )
+        .with("conflicts", entity_ids)),
+        ApplyOutcome::Rejected { code, message } => Err(Failure::new(
+            format!("The batch was not finished ({code}): {message}."),
+            "Call work_recovered to see which batches can be finished.",
+        )),
     }
 }

@@ -205,3 +205,40 @@ fn a_checkpoint_compares_with_now_and_a_rollback_loses_nothing() {
     let history = run(&w, "batch_history", json!({ "project_id": w.project_id })).unwrap();
     assert_eq!(history["batches"][0]["label"], "Roll back to \"Before rollback, ".to_string() + rolled["saved_before"]["note"].as_str().unwrap().trim_start_matches("Before rollback, ") + "\"");
 }
+
+#[test]
+fn a_kept_draft_comes_back_and_can_be_restored_or_discarded() {
+    use housecat_core::services::drafts;
+    let w = world();
+    let first = Uuid::parse_str(&w.segments[0]).unwrap();
+    let second = Uuid::parse_str(&w.segments[1]).unwrap();
+    // The window recorded what was typed; the app stopped before it saved.
+    drafts::record(&w.db, drafts::DESKTOP_CLIENT, first, "The lantern").unwrap();
+    drafts::record(&w.db, drafts::DESKTOP_CLIENT, first, "The lantern went out.").unwrap();
+    drafts::record(&w.db, drafts::DESKTOP_CLIENT, second, "Wait,").unwrap();
+
+    let kept = run(&w, "work_recovered", json!({ "project_id": w.project_id })).unwrap();
+    let drafts_kept = kept["drafts"].as_array().unwrap();
+    assert_eq!(drafts_kept.len(), 2, "{kept}");
+    assert_eq!(drafts_kept[0]["draft"], "The lantern went out.");
+    assert_eq!(drafts_kept[0]["saved_present"], false);
+
+    let preview = run(&w, "draft_restore", json!({ "segment_id": first, "dry_run": true })).unwrap();
+    assert_eq!(preview["changed"], false, "{preview}");
+    assert_eq!(segment(&w, 0)["target_present"], false, "a dry run wrote");
+    run(&w, "draft_restore", json!({ "segment_id": first })).unwrap();
+    assert_eq!(segment(&w, 0)["target"], "The lantern went out.");
+    let gone = run(&w, "draft_restore", json!({ "segment_id": first })).unwrap_err();
+    assert!(gone.error.contains("no kept draft"), "{gone:?}");
+
+    assert_eq!(run(&w, "draft_discard", json!({ "segment_id": second })).unwrap()["changed"], true);
+    assert_eq!(run(&w, "draft_discard", json!({ "segment_id": second })).unwrap()["changed"], false);
+    assert_eq!(segment(&w, 1)["target_present"], false);
+    let kept = run(&w, "work_recovered", json!({ "project_id": w.project_id })).unwrap();
+    assert!(kept["drafts"].as_array().unwrap().is_empty(), "{kept}");
+
+    // A draft whose text the line already holds is not offered.
+    drafts::record(&w.db, drafts::DESKTOP_CLIENT, first, "The lantern went out.").unwrap();
+    let kept = run(&w, "work_recovered", json!({ "project_id": w.project_id })).unwrap();
+    assert!(kept["drafts"].as_array().unwrap().is_empty(), "{kept}");
+}
