@@ -115,6 +115,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_undo_v2",
     "settings_get",
     "settings_set",
+    "settings_test_provider",
     "segment_resume_v2",
     "card_migrate_files",
 ];
