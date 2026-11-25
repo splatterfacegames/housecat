@@ -151,6 +151,17 @@ pub fn missing_key_error(provider: &str) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    /// H-42: a key saved in the window's Settings is found here, because
+    /// both read the credential store under the same names.
+    #[test]
+    fn credential_names_match_the_ones_the_window_writes() {
+        for (provider, entry) in housecat_core::services::settings::KEY_NAMES {
+            let sources = sources_for(provider).expect("every provider the window keys is known here");
+            assert_eq!(sources.credential_key, *entry, "{provider}");
+        }
+        assert_eq!(PROVIDERS.len(), housecat_core::services::settings::KEY_NAMES.len());
+    }
+
     use super::*;
     use std::sync::{Mutex, OnceLock};
 

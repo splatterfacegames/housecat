@@ -1,0 +1,108 @@
+// Settings (journey H-42): the editor settings, and the MT keys. A key is
+// typed into a password field and goes to the OS credential store on Save;
+// it is never shown again, only whether one is stored. Cancel discards
+// whatever was typed. Plain stock controls; no layout work.
+import { Theme, Modal, ModalSize, TextField, Paragraph, Label, DialogButtonKind } from "@jethaforge";
+
+component GrabField inherits TextField {
+    in property <bool> grab-focus;
+    private property <bool> grabbed;
+    Timer {
+        interval: 30ms;
+        running: root.grab-focus && !root.grabbed;
+        triggered => {
+            root.grabbed = true;
+            root.focus-input();
+        }
+    }
+}
+
+export component SettingsDialog inherits Modal {
+    in-out property <string> theme;
+    in-out property <string> font-size;
+    in-out property <string> ollama-endpoint;
+    in-out property <string> deepl-key;
+    in-out property <string> openai-key;
+    in-out property <string> compatible-key;
+    in-out property <string> compatible-endpoint;
+    /// "stored" or "not stored", per key.
+    in property <string> deepl-state;
+    in property <string> openai-state;
+    in property <string> compatible-state;
+    /// What Save or Test did.
+    in property <string> result;
+    in property <bool> failed;
+    callback save();
+    callback test(provider: string);
+    callback cancel();
+
+    size: ModalSize.xl;
+    close-on-overlay-click: false;
+    footer-actions: [
+        { id: "cancel", label: "Cancel", kind: DialogButtonKind.default, enabled: true, loading: false },
+        { id: "test-deepl", label: "Test DeepL", kind: DialogButtonKind.default, enabled: true, loading: false },
+        { id: "test-compatible", label: "Test OpenAI-compatible", kind: DialogButtonKind.default, enabled: true, loading: false },
+        { id: "test-ollama", label: "Test Ollama", kind: DialogButtonKind.default, enabled: true, loading: false },
+        { id: "save", label: "Save", kind: DialogButtonKind.confirm, enabled: true, loading: false },
+    ];
+    close-requested => { root.cancel(); }
+    footer-action(id) => {
+        if (id == "save") { root.save(); }
+        else if (id == "test-deepl") { root.test("deepl"); }
+        else if (id == "test-compatible") { root.test("openai_compatible"); }
+        else if (id == "test-ollama") { root.test("ollama"); }
+        else { root.cancel(); }
+    }
+
+    FocusScope {
+        VerticalLayout {
+            spacing: 8px;
+            Label { text: "Editor"; font-weight: 650; }
+            GrabField {
+                label: "Theme (dark or light)";
+                text <=> root.theme;
+                grab-focus: root.open;
+                accepted => { root.save(); }
+            }
+            TextField { label: "Font size"; text <=> root.font-size; accepted => { root.save(); } }
+            Label { text: "Machine translation"; font-weight: 650; }
+            Paragraph {
+                text: "Keys go to the OS credential store, never to a settings file. A field left empty keeps the stored key; type a single space to delete it.";
+                font-size: 11px;
+                color: Theme.color.text-muted;
+            }
+            TextField {
+                label: "DeepL key (" + root.deepl-state + ")";
+                input-type: InputType.password;
+                text <=> root.deepl-key;
+                accepted => { root.save(); }
+            }
+            TextField {
+                label: "OpenAI key (" + root.openai-state + ")";
+                input-type: InputType.password;
+                text <=> root.openai-key;
+                accepted => { root.save(); }
+            }
+            TextField {
+                label: "OpenAI-compatible key (" + root.compatible-state + ")";
+                input-type: InputType.password;
+                text <=> root.compatible-key;
+                accepted => { root.save(); }
+            }
+            TextField { label: "OpenAI-compatible endpoint"; text <=> root.compatible-endpoint; accepted => { root.save(); } }
+            TextField { label: "Ollama endpoint"; text <=> root.ollama-endpoint; accepted => { root.save(); } }
+            if root.result != "": Rectangle {
+                accessible-role: text;
+                accessible-label: (root.failed ? "Not done: " : "") + root.result;
+                background: Theme.color.surface-raised;
+                border-width: 1px;
+                border-radius: 4px;
+                border-color: root.failed ? Theme.color.danger : Theme.color.border;
+                VerticalLayout {
+                    padding: 8px;
+                    Paragraph { text: root.result; font-size: 12px; accessible-role: none; }
+                }
+            }
+        }
+    }
+}

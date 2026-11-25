@@ -13,6 +13,7 @@ mod kits;
 mod review;
 mod plurals;
 mod selftest;
+mod settings;
 mod tm;
 mod workspace;
 
@@ -193,6 +194,8 @@ struct App {
     pick: RefCell<cast::Pick>,
     /// The open segment's plural forms (H-10).
     plurals: RefCell<plurals::Plurals>,
+    /// The settings as the Settings dialog last read them (H-42).
+    settings: RefCell<settings::Loaded>,
 }
 
 impl App {
@@ -206,6 +209,93 @@ impl App {
         } else {
             ThemeName::Light
         }
+    }
+
+    /// Open the Settings dialog on the settings as they are now (H-42).
+    pub fn open_settings(&self) {
+        let loaded = settings::load(&self.workspace.borrow());
+        match loaded {
+            Ok(loaded) => {
+                let value = |index: usize| SharedString::from(loaded.values[index].as_str());
+                self.window.set_settings_theme(value(0));
+                self.window.set_settings_font_size(value(1));
+                self.window.set_settings_ollama_endpoint(value(2));
+                self.window.set_settings_compatible_endpoint(value(3));
+                self.clear_typed_keys();
+                self.show_key_states(&loaded);
+                self.window.set_settings_result(SharedString::default());
+                self.window.set_settings_failed(false);
+                *self.settings.borrow_mut() = loaded;
+                self.window.set_settings_open(true);
+            }
+            Err(error) => drop(self.toasts.error(error)),
+        }
+    }
+
+    fn clear_typed_keys(&self) {
+        self.window.set_settings_deepl_key(SharedString::default());
+        self.window.set_settings_openai_key(SharedString::default());
+        self.window.set_settings_compatible_key(SharedString::default());
+    }
+
+    fn show_key_states(&self, loaded: &settings::Loaded) {
+        self.window.set_settings_deepl_state(settings::state(loaded, "deepl").into());
+        self.window.set_settings_openai_state(settings::state(loaded, "openai").into());
+        self.window.set_settings_compatible_state(settings::state(loaded, "openai_compatible").into());
+    }
+
+    /// Save the Settings dialog: settings through the registry, keys into
+    /// the OS credential store. The typed keys are cleared from the window
+    /// whatever happens.
+    pub fn save_settings(&self) {
+        let w = &self.window;
+        let values: Vec<String> = [
+            w.get_settings_theme(),
+            w.get_settings_font_size(),
+            w.get_settings_ollama_endpoint(),
+            w.get_settings_compatible_endpoint(),
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+        let keys = [
+            ("deepl", w.get_settings_deepl_key().to_string()),
+            ("openai", w.get_settings_openai_key().to_string()),
+            ("openai_compatible", w.get_settings_compatible_key().to_string()),
+        ];
+        self.clear_typed_keys();
+        let before = self.settings.borrow().clone();
+        let saved = settings::save(&self.workspace.borrow(), &before, &values, &keys);
+        let reread = settings::load(&self.workspace.borrow());
+        if let Ok(loaded) = &reread {
+            self.show_key_states(loaded);
+            self.set_theme(loaded.values[0] == "dark");
+            *self.settings.borrow_mut() = loaded.clone();
+        }
+        match saved {
+            Ok(said) => {
+                w.set_settings_failed(false);
+                w.set_settings_result(said.into());
+            }
+            Err(error) => {
+                w.set_settings_failed(true);
+                w.set_settings_result(error.into());
+            }
+        }
+    }
+
+    /// The Test buttons: ask a provider whether it answers.
+    pub fn test_settings(&self, provider: &str) {
+        let said = settings::test(&self.workspace.borrow(), provider);
+        self.window.set_settings_failed(said.is_err());
+        self.window.set_settings_result(said.unwrap_or_else(|error| error).into());
+    }
+
+    /// Cancel: nothing typed is applied, and the typed keys are dropped.
+    pub fn cancel_settings(&self) {
+        self.clear_typed_keys();
+        self.window.set_settings_open(false);
+        self.window.set_settings_result(SharedString::default());
     }
 
     fn set_theme(&self, dark: bool) {
@@ -772,6 +862,13 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             }),
         ),
         action(
+            "file.settings",
+            "Settings: editor, machine translation and keys",
+            "Ctrl ,",
+            "File",
+            Box::new(App::open_settings),
+        ),
+        action(
             "view.theme",
             "Toggle theme",
             "Ctrl Shift D",
@@ -1060,6 +1157,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         options.open_project = None;
         options.hold = None;
         options.confirm_with = None;
+        // Scratch data gets a scratch credential service, so a self-test can
+        // neither read nor overwrite the real API keys. Its entries are
+        // deleted on exit.
+        housecat_core::secrets::use_isolated_service(&format!("com.housecat.selftest.{}", std::process::id()));
     }
     let db = housecat_core::init::initialize_database(options.db.clone())
         .map_err(|error| format!("opening the database: {error}"))?;
@@ -1068,6 +1169,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = AppWindow::new()?;
     window.install_runtime();
     let toasts = tools_frontend_slint::install_toasts(&window);
+    // The theme saved in Settings, unless --dark asks for the dark one.
+    if !options.dark {
+        options.dark = housecat_core::services::settings::stored_theme(&workspace.borrow().database()).as_deref() == Some("dark");
+    }
     let theme = if options.dark {
         ThemeName::Dark
     } else {
@@ -1094,6 +1199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         matches: RefCell::new(Vec::new()),
         pick: RefCell::new(cast::Pick::None),
         plurals: RefCell::new(plurals::Plurals::default()),
+        settings: RefCell::new(settings::Loaded::default()),
     });
     let window = &app.window;
     window.set_theme(theme);
@@ -1114,6 +1220,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_plural_form_saved(move |index| {
         if let Some(app) = weak.upgrade() {
             app.save_plural_form(index.max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_settings_save(move || {
+        if let Some(app) = weak.upgrade() {
+            app.save_settings();
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_settings_test(move |provider| {
+        if let Some(app) = weak.upgrade() {
+            app.test_settings(&provider);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    window.on_settings_cancel(move || {
+        if let Some(app) = weak.upgrade() {
+            app.cancel_settings();
         }
     });
     let weak = Rc::downgrade(&app);
@@ -1358,6 +1482,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selftest::run(app.clone(), dir, options.journeys.clone(), selftest_failed.clone());
     }
     slint::run_event_loop()?;
+    if housecat_core::secrets::is_isolated() {
+        housecat_core::secrets::delete_isolated_entries();
+    }
     if selftest_failed.get() {
         std::process::exit(1);
     }

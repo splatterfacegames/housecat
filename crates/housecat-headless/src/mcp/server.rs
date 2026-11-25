@@ -491,6 +491,10 @@ mod tests {
         "segment_variant_edit",
         // H-10: the plural check.
         "file_plural_check",
+        // H-42: editor settings; never a key.
+        "settings_get",
+        "settings_set",
+        "settings_test_provider",
         // L07-03: preserved DOCX delivery.
         "file_export_preserved",
         "project_backup",
@@ -584,13 +588,14 @@ mod tests {
     /// `speaker_unmap` and `schema_report`: 94; the four cast-review actions
     /// of H-20, H-21 and H-24: 98; `segment_mt_draft` (H-17): 99; the fifteen
     /// batch, checkpoint, recovery and project-start actions of H-01, H-02,
-    /// H-13, H-14, H-26 and H-30: 114; H-10's `file_plural_check`: 115.
+    /// H-13, H-14, H-26 and H-30: 114; H-10's `file_plural_check`: 115; H-42's
+    /// `settings_get`, `settings_set` and `settings_test_provider`: 118.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 115);
-        assert_eq!(EXPECTED.len(), 115);
+        assert_eq!(tools().len(), 118);
+        assert_eq!(EXPECTED.len(), 118);
         assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 111);
+        assert_eq!(housecat_core::services::actions::all().len(), 114);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
