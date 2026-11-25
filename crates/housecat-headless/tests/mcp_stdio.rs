@@ -116,6 +116,10 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_batch_v2",
     "segment_grid_v2",
     "segment_undo_v2",
+    "card_stale_lines",
+    "card_rework_queue",
+    "segment_voice_check",
+    "project_voice_set",
     "segment_resume_v2",
     "card_migrate_files",
     // Schema 11: speaker mapping through aliases (H-20) and the upgrade report.

@@ -434,20 +434,16 @@ impl<'a> CharacterCardRepository<'a> {
     pub fn list_speakers(&self, project_id: &Uuid) -> DbResult<Vec<SpeakerMapping>> {
         let conn = self.db.get()?;
         let mut stmt =
-            conn.prepare("SELECT metadata FROM segments WHERE project_id = ?")?;
-        let metadata_rows = stmt
+            conn.prepare("SELECT speaker_raw, metadata FROM segments WHERE project_id = ?")?;
+        let rows = stmt
             .query_map([project_id.to_string()], |row| {
-                row.get::<_, Option<String>>("metadata")
+                Ok((row.get::<_, Option<String>>("speaker_raw")?, row.get::<_, Option<String>>("metadata")?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut counts: HashMap<String, u32> = HashMap::new();
-        for raw in metadata_rows.into_iter().flatten() {
-            let metadata: SegmentMetadata = match serde_json::from_str(&raw) {
-                Ok(metadata) => metadata,
-                Err(_) => continue,
-            };
-            if let Some(speaker) = metadata.resname.as_deref().and_then(speaker_from_resname) {
+        for (speaker_raw, metadata) in rows {
+            if let Some(speaker) = Self::speaker_from(speaker_raw, metadata.as_deref()) {
                 *counts.entry(speaker).or_insert(0) += 1;
             }
         }
@@ -573,12 +569,17 @@ impl<'a> CharacterCardRepository<'a> {
     }
 
     /// The speaker tag of a segment's metadata, as the card model reads it.
-    fn speaker_of(metadata: Option<&str>) -> Option<String> {
-        metadata
-            .and_then(|raw| serde_json::from_str::<SegmentMetadata>(raw).ok())
-            .and_then(|metadata| metadata.resname)
-            .as_deref()
-            .and_then(speaker_from_resname)
+    /// A segment's speaker tag: the `speaker_raw` the parser recorded (the
+    /// one the voice model and the window use), or, for rows imported before
+    /// that column, the tag in the resource name.
+    fn speaker_from(speaker_raw: Option<String>, metadata: Option<&str>) -> Option<String> {
+        speaker_raw.map(|tag| tag.trim().to_string()).filter(|tag| !tag.is_empty()).or_else(|| {
+            metadata
+                .and_then(|raw| serde_json::from_str::<SegmentMetadata>(raw).ok())
+                .and_then(|metadata| metadata.resname)
+                .as_deref()
+                .and_then(speaker_from_resname)
+        })
     }
 
     /// The card a segment's line is read against, if any: its speaker tag ->
@@ -587,17 +588,17 @@ impl<'a> CharacterCardRepository<'a> {
     /// check and the rework queue.
     pub fn card_for_segment(&self, segment_id: &Uuid) -> DbResult<Option<CharacterCard>> {
         let conn = self.db.get()?;
-        let segment: Option<(String, Option<String>, Option<String>)> = conn
+        let segment: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
             .query_row(
-                "SELECT project_id, metadata, phase_id FROM segments WHERE id = ?",
+                "SELECT project_id, speaker_raw, metadata, phase_id FROM segments WHERE id = ?",
                 [segment_id.to_string()],
-                |row| Ok((row.get("project_id")?, row.get("metadata")?, row.get("phase_id")?)),
+                |row| Ok((row.get("project_id")?, row.get("speaker_raw")?, row.get("metadata")?, row.get("phase_id")?)),
             )
             .optional()?;
-        let Some((project_id, metadata, phase_id)) = segment else {
+        let Some((project_id, speaker_raw, metadata, phase_id)) = segment else {
             return Ok(None);
         };
-        let Some(speaker) = Self::speaker_of(metadata.as_deref()) else {
+        let Some(speaker) = Self::speaker_from(speaker_raw, metadata.as_deref()) else {
             return Ok(None);
         };
         match super::card_sheet::card_for_speaker_on(&conn, &project_id, &speaker, phase_id.as_deref())? {
@@ -618,7 +619,7 @@ impl<'a> CharacterCardRepository<'a> {
         card: &CharacterCard,
     ) -> DbResult<Vec<StaleSegment>> {
         let mut stmt = conn.prepare(
-            "SELECT id, idx, source, target, metadata, modified_at, phase_id
+            "SELECT id, idx, source, target, speaker_raw, metadata, modified_at, phase_id
              FROM segments
              WHERE project_id = ? AND target != '' AND modified_at < ?
              ORDER BY CAST(idx AS INTEGER)",
@@ -627,7 +628,10 @@ impl<'a> CharacterCardRepository<'a> {
             .query_map(
                 params![project_id.to_string(), card.modified_at.to_rfc3339()],
                 |row| {
-                    let speaker = Self::speaker_of(row.get::<_, Option<String>>("metadata")?.as_deref());
+                    let speaker = Self::speaker_from(
+                        row.get::<_, Option<String>>("speaker_raw")?,
+                        row.get::<_, Option<String>>("metadata")?.as_deref(),
+                    );
                     Ok((
                         StaleSegment {
                             segment_id: parse_uuid(row, "id")?,
@@ -755,15 +759,15 @@ impl<'a> CharacterCardRepository<'a> {
         };
 
         for segment_id in segment_ids {
-            let segment: Option<(Option<String>, String, String, Option<String>)> = tx
+            let segment: Option<(Option<String>, Option<String>, String, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT metadata, target, modified_at, phase_id FROM segments
+                    "SELECT speaker_raw, metadata, target, modified_at, phase_id FROM segments
                      WHERE id = ? AND project_id = ?",
                     params![segment_id.to_string(), project_id.to_string()],
-                    |row| Ok((row.get("metadata")?, row.get("target")?, row.get("modified_at")?, row.get("phase_id")?)),
+                    |row| Ok((row.get("speaker_raw")?, row.get("metadata")?, row.get("target")?, row.get("modified_at")?, row.get("phase_id")?)),
                 )
                 .optional()?;
-            let Some((metadata, target, modified_at, phase_id)) = segment else {
+            let Some((speaker_raw, metadata, target, modified_at, phase_id)) = segment else {
                 return Err(super::DbError::Validation(
                     "Every rework segment must belong to the active project".to_string(),
                 ));
@@ -780,7 +784,7 @@ impl<'a> CharacterCardRepository<'a> {
                     "Every rework segment must have a speaker linked to this card".to_string(),
                 )
             };
-            let speaker = Self::speaker_of(metadata.as_deref()).ok_or_else(not_linked)?;
+            let speaker = Self::speaker_from(speaker_raw, metadata.as_deref()).ok_or_else(not_linked)?;
             let linked = super::card_sheet::card_for_speaker_on(
                 &tx,
                 &project_id.to_string(),
