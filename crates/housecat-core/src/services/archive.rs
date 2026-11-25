@@ -15,6 +15,17 @@
 //!
 //! Nothing here is wired into `backup_project` / `restore_project`; root
 //! wires format 3 into those at the B6 gate.
+//!
+//! Byron kits (journey H-29). A project that holds an imported kit is
+//! archived with the four `byron_*` tables as extra members, selected,
+//! validated, planned, journaled and rolled back through the same code as
+//! every other project-owned table. A project without kit rows is written
+//! with the 35 tables it always had (`codec::table_inventory`). The kit
+//! folder itself is never archived: Byron is its only writer and it is not
+//! HouseCat's to redistribute. `byron_kits.kit_path` is carried as the record
+//! of where the kit was read, and everything except `byron_kit::diff_kit`
+//! works from the rows alone (see `docs/byron-integration.md`, "Backup and
+//! restore").
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
@@ -39,7 +50,7 @@ use crate::db::project_archive_v3::{
     peek_format, read_archive, restored_asset_path, table_codec, validate_portable_path,
     AssetInventory, DispatchLineage, Manifest, ProjectionReason, ReadArchive, Row, RowProjection,
     TableInventory, Value, ARCHIVE_FORMAT, ARCHIVE_KIND_PROJECT, ARCHIVE_LIMITS, CONTENT_TABLES,
-    TABLE_ORDER,
+    KIT_TABLES, TABLE_ORDER, TABLE_ORDER_KITS,
 };
 use crate::db::project_backup::{database_durability_barrier, sync_directory, sync_file, ProjectBackupError};
 use crate::db::schema::{declared_schema, SCHEMA_VERSION};
@@ -52,6 +63,14 @@ pub(crate) mod archive_tests;
 #[cfg(test)]
 #[path = "archive_drafts_tests.rs"]
 mod archive_drafts_tests;
+
+#[cfg(test)]
+#[path = "archive_kits_tests.rs"]
+mod archive_kits_tests;
+
+#[cfg(test)]
+#[path = "archive_sources_tests.rs"]
+mod archive_sources_tests;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -420,8 +439,12 @@ fn is_reconcilable(table: &str) -> bool {
     )
 }
 
-/// Dependency (insertion) order: parents before children.
-const INSERT_ORDER: [&str; 34] = [
+/// Dependency (insertion) order: parents before children. The kit tables
+/// come last: a kit hangs off its project, a chunk binding off its segment
+/// and its kit, records and notes off their kit. They are project-owned and
+/// deliberately absent from [`is_reconcilable`], so a kit, binding, record
+/// or note id that already exists at the destination is a collision.
+const INSERT_ORDER: [&str; 38] = [
     "clients",
     "projects",
     "voice_profiles",
@@ -456,6 +479,10 @@ const INSERT_ORDER: [&str; 34] = [
     "asset_owner_events",
     "operation_project_provenance",
     "draft_source_contexts",
+    "byron_kits",
+    "byron_segment_chunks",
+    "byron_kit_records",
+    "byron_notes",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1145,6 +1172,32 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     let tm_list = in_list(&uuid_set(&tm_ids));
     let translation_units = read_rows(conn, "translation_units", &format!("tm_id IN {tm_list} ORDER BY id"), &[])?;
 
+    // Byron kits: every kit imported into P, with its chunk bindings, the
+    // records it delivered and the translator's notes. Chunk bindings are
+    // hard references (the schema cascades them from the segment and the
+    // kit), so one that names a segment outside P is not archivable.
+    let kits = read_kit_rows(conn, "byron_kits", "project_id = ?1 ORDER BY id", &[&pid])?;
+    let kit_ids: BTreeSet<String> = ids_of(&kits, "id").map(String::from).collect();
+    let kit_list = in_list(&kit_ids);
+    let kit_chunks = read_kit_rows(conn, "byron_segment_chunks", &format!("kit_id IN {kit_list} ORDER BY segment_id"), &[])?;
+    {
+        let segment_ids: BTreeSet<&str> = ids_of(&segments, "id").collect();
+        for chunk in &kit_chunks {
+            let segment = require_text(chunk, "byron_segment_chunks", "segment_id")?;
+            if !segment_ids.contains(segment) {
+                return Err(invalid(format!("kit chunk binding names segment {segment} outside project")));
+            }
+        }
+    }
+    let kit_records = read_kit_rows(conn, "byron_kit_records", &format!("kit_id IN {kit_list} ORDER BY kit_id, kind, record_id"), &[])?;
+    let kit_notes = read_kit_rows(conn, "byron_notes", &format!("(project_id = ?1 OR kit_id IN {kit_list}) ORDER BY id"), &[&pid])?;
+    for note in &kit_notes {
+        let id = require_text(note, "byron_notes", "id")?;
+        if text_of(note, "project_id") != Some(pid.as_str()) || !kit_ids.contains(require_text(note, "byron_notes", "kit_id")?) {
+            return Err(invalid(format!("translator note {id} names a project and a kit that do not belong together")));
+        }
+    }
+
     // Glossaries.
     let glossary_links = read_rows(conn, "project_glossary_links", "project_id = ?1 ORDER BY glossary_id", &[&pid])?;
     let mut glossary_ids: BTreeSet<Uuid> = BTreeSet::new();
@@ -1152,6 +1205,22 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
         glossary_ids.insert(Uuid::parse_str(require_text(link, "project_glossary_links", "glossary_id")?).map_err(|_| invalid("project_glossary_links.glossary_id is not a UUID"))?);
     }
     glossary_ids.extend(settings_uuid_list(&settings, "glossary_ids")?);
+    // A kit's glossary is the kit's TBX as imported, and `kit_snapshot`
+    // reads it through `byron_kits.glossary_id`, so it joins the closure
+    // even when the project has since unlinked it. The column is a soft
+    // reference (the schema declares no foreign key): a glossary that was
+    // deleted outright leaves the id naming nothing, and the kit row is
+    // archived as it stands. `kit_soft_reference_conflict` keeps such an id
+    // from binding to another database's glossary on restore.
+    for kit in &kits {
+        if let Some(Value::Text(glossary)) = kit.get("glossary_id") {
+            let id = parse_canonical_uuid(glossary).ok_or_else(|| invalid("byron_kits.glossary_id is not a canonical UUID"))?;
+            let live: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM glossaries WHERE id = ?1)", [glossary], |r| r.get(0))?;
+            if live {
+                glossary_ids.insert(id);
+            }
+        }
+    }
     let mut glossaries = Vec::new();
     for glossary in &glossary_ids {
         let mut rows = read_rows(conn, "glossaries", "id = ?1", &[&glossary.to_string()])?;
@@ -1403,10 +1472,18 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
         };
         let owner_uuid = parse_canonical_uuid(owner_id).ok_or_else(|| invalid(format!("{table} id {owner_id:?} is not canonical")))?;
         let Some(current) = versions.current(table, owner_uuid, kind)? else {
-            return Err(ArchiveError::AssetSnapshotUnavailable(format!(
-                "{table} {owner_id} has no adopted current {} generation; adopt it before a complete backup",
-                kind.as_str()
-            )));
+            return Err(ArchiveError::AssetSnapshotUnavailable(match owner_kind {
+                OwnerKind::File => format!(
+                    "project file {owner_id} has no recorded source. {}",
+                    missing_source_remedy(
+                        files.iter().find(|file| text_of(file, "id") == Some(owner_id.as_str())).and_then(|file| text_of(file, "format")).unwrap_or_default()
+                    )
+                ),
+                OwnerKind::Card => format!(
+                    "{table} {owner_id} has no adopted current {} generation; adopt it before a complete backup",
+                    kind.as_str()
+                ),
+            }));
         };
         let proved = latest_after.get(&(table.to_string(), owner_id.clone())).cloned().flatten();
         if proved.as_ref() != Some(&current.key()) {
@@ -1676,37 +1753,30 @@ fn select_closure(conn: &Connection, p: Uuid) -> ArchiveResult<Closure> {
     tables.insert("draft_source_contexts", draft_contexts.rows);
     tables.insert("asset_owner_events", events_archived);
     tables.insert("asset_retention_references", retention_rows);
+    tables.insert("byron_kits", kits);
+    tables.insert("byron_segment_chunks", kit_chunks);
+    tables.insert("byron_kit_records", kit_records);
+    tables.insert("byron_notes", kit_notes);
     Ok(Closure { tables, assets, projections, catalog_owners })
 }
 
-/// The Byron kit tables (`services::byron_kit`).
-const BYRON_TABLES: [&str; 4] = ["byron_kits", "byron_segment_chunks", "byron_kit_records", "byron_notes"];
+fn table_exists(conn: &Connection, table: &str) -> ArchiveResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |r| r.get(0),
+    )?)
+}
 
-/// A project that holds an imported Byron kit cannot be claimed complete by
-/// this archive format: the kit bindings and the translator's notes for the
-/// author live in tables the format does not carry, and extending
-/// `CONTENT_TABLES` changes the manifest arity the codec pins. Refused by
-/// name, with what to do instead, rather than archived without them.
-fn refuse_byron_kit_content(conn: &Connection, project_id: Uuid) -> ArchiveResult<()> {
-    let has_table: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'byron_kits')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_table {
-        return Ok(());
+/// [`read_rows`] for a kit table. The four tables are created by replaying
+/// `SCHEMA_SQL` (`IF NOT EXISTS`, no schema version bump), so a connection
+/// to a database no build with kit support has opened may not have them;
+/// such a database holds no kit rows.
+fn read_kit_rows(conn: &Connection, table: &str, where_sql: &str, params: &[&dyn rusqlite::ToSql]) -> ArchiveResult<Vec<Row>> {
+    if !table_exists(conn, table)? {
+        return Ok(Vec::new());
     }
-    let kits: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM byron_kits WHERE project_id = ?1",
-        [project_id.to_string()],
-        |r| r.get(0),
-    )?;
-    if kits == 0 {
-        return Ok(());
-    }
-    Err(ArchiveError::DependencyUnavailable(format!(
-        "this project holds {kits} imported Byron kit(s), and a project archive does not carry kit bindings or translator notes yet.          Export the notes first (`housecat-headless byron export-returns`), and use the whole-database backup to keep the kit data"
-    )))
+    read_rows(conn, table, where_sql, params)
 }
 
 /// A project where a QA finding was ignored (`qa_overrides`, H-16) is
@@ -1769,11 +1839,11 @@ fn refuse_unknown_tables(conn: &Connection) -> ArchiveResult<()> {
         .chain(["document_units", "document_variants", "document_file_snapshots"])
         .chain(WORKSPACE_TABLES)
         .chain(["project_character_cards_legacy"])
-        // Byron kit data. Classified here so its mere existence does not
-        // block every archive; a project that actually holds kit rows is
-        // refused by name in `refuse_byron_kit_content`, because this format
-        // does not carry them.
-        .chain(BYRON_TABLES)
+        // Byron kit data: project content, selected by `select_closure` and
+        // carried as four extra members when the project holds any. Kept
+        // out of `CONTENT_TABLES` because that list is the 35-table
+        // inventory every archive without kits is still written with.
+        .chain(KIT_TABLES)
         // QA overrides (H-16): refused by name in `refuse_qa_overrides`.
         .chain(["qa_overrides"])
         .collect();
@@ -1908,6 +1978,18 @@ enum OwnerKind {
     Card,
 }
 
+/// What a user can do when a file's source cannot be recorded for a backup.
+/// Importing the file again reconciles it and records its bytes, except for
+/// a preserved Word document, whose reimport is refused: there the only
+/// remedy is the original file back where the project expects it.
+fn missing_source_remedy(format: &str) -> &'static str {
+    if format == "docx" {
+        "Put the original document back at that path, then run the backup again; a Word document cannot be imported over itself, so there is no other way to supply it"
+    } else {
+        "Put the file back at that path, or import it into the project again, then run the backup again"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupReceipt {
     pub snapshot_id: Uuid,
@@ -1922,6 +2004,28 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
         return Err(invalid("archive destination already exists"));
     }
     let _admission = shared_admission(db, store)?;
+    // Files imported before imports recorded their source have no chain.
+    // They are adopted here, from the project's own copy on disk, before the
+    // read snapshot opens: adoption is a producer write with its own
+    // transaction and lease, and it is idempotent, so it is the one thing a
+    // backup may write. It runs here and not when the database is opened
+    // because only a backup needs it, and because it reads every file of
+    // the project, which an open must not depend on. A file whose bytes
+    // cannot be read is named, with what to do about it.
+    let backfill = crate::services::assets::adopt_unrecorded_file_sources(db, store, project_id).map_err(|error| match error {
+        ArchiveStoreError::LeaseHeld { .. } => ArchiveError::Lease(format!("asset catalog lease for {project_id} is held by a producer; settle it and retry")),
+        other => ArchiveError::Store(other),
+    })?;
+    if let Some(missing) = backfill.unrecorded.first() {
+        return Err(ArchiveError::AssetSnapshotUnavailable(format!(
+            "the source of project file {:?} ({}) was never recorded and cannot be recorded now from {} ({}). {}",
+            missing.filename,
+            missing.file_id,
+            missing.path.display(),
+            missing.reason,
+            missing_source_remedy(&missing.format)
+        )));
+    }
     let mut conn = db.get()?;
     // A deferred BEGIN takes its read snapshot at the first read, so the
     // catalog lease (acquired next, inside the transaction as the
@@ -1948,7 +2052,6 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
         return Err(ArchiveError::AdmissionBlocked { restore_id, reason: "an unresolved restore journal names this project".into() });
     }
     refuse_unknown_tables(&tx)?;
-    refuse_byron_kit_content(&tx, project_id)?;
     refuse_qa_overrides(&tx, project_id)?;
     let closure = select_closure(&tx, project_id)?;
     let mut extra_leases = Vec::new();
@@ -1975,10 +2078,17 @@ pub fn backup_project_v3(db: &Database, store: &AssetStore, project_id: Uuid, de
     if asset_members.len() > ARCHIVE_LIMITS.max_members {
         return Err(codec::ArchiveV3Error::Limit { limit: "member count", detail: format!("{} assets", asset_members.len()) }.into());
     }
+    // The inventory follows the content. A project with no kit rows is
+    // written with the 35 tables, exactly as before kits were carried, so a
+    // build that predates them still restores it. Any kit row adds all four
+    // kit members, and such a build refuses the archive by its table count
+    // instead of restoring the project without its kits.
+    let carries_kits = KIT_TABLES.iter().any(|table| closure.tables.get(*table).is_some_and(|rows| !rows.is_empty()));
+    let order: &[&str] = if carries_kits { &TABLE_ORDER_KITS } else { &TABLE_ORDER };
     // Serialize rows once to staged members.
     let mut table_members: Vec<(String, Vec<u8>)> = Vec::new();
     let mut inventories = Vec::new();
-    for table in TABLE_ORDER {
+    for table in order.iter().copied() {
         let rows = closure.tables.get(table).map(Vec::as_slice).unwrap_or_default();
         if rows.len() > ARCHIVE_LIMITS.max_table_rows {
             return Err(codec::ArchiveV3Error::Limit { limit: "table rows", detail: format!("{table} has {} rows", rows.len()) }.into());
@@ -2114,7 +2224,12 @@ fn validate_destination_triggers(conn: &Connection) -> ArchiveResult<()> {
         }
     }
     let registered: HashSet<&str> = REGISTERED_TRIGGERS.into_iter().collect();
-    let tables: HashSet<&str> = CONTENT_TABLES.into_iter().chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance", "draft_source_contexts"]).collect();
+    let tables: HashSet<&str> = CONTENT_TABLES
+        .into_iter()
+        .chain(["preserved_documents", "asset_versions", "asset_owner_events", "operation_project_provenance", "draft_source_contexts"])
+        // The kit tables register no trigger, so any trigger on one is unknown.
+        .chain(KIT_TABLES)
+        .collect();
     let triggers: Vec<(String, String)> = conn
         .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger'")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -2148,7 +2263,7 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
     let p = read.manifest.project_id;
     let pid = p.to_string();
     let table = |name: &str| rows_of(read, name);
-    for name in ["project_files", "segments", "project_tm_links", "project_glossary_links", "project_character_cards", "speaker_card_links", "rework_requests", "project_characters", "character_phase_boundaries", "edit_drafts", "operation_dispatches"] {
+    for name in ["project_files", "segments", "project_tm_links", "project_glossary_links", "project_character_cards", "speaker_card_links", "rework_requests", "project_characters", "character_phase_boundaries", "edit_drafts", "operation_dispatches", "byron_kits", "byron_notes"] {
         for row in table(name) {
             if text_of(row, "project_id") != Some(pid.as_str()) {
                 return Err(invalid(format!("{name} row {} is outside the project", key_display(&key_values(name, row)))));
@@ -2280,6 +2395,54 @@ fn validate_archive_semantics(read: &ReadArchive) -> ArchiveResult<()> {
             if !prompt_ids.contains(prompt.as_str()) {
                 return Err(invalid("segment revision prompt is outside the archive"));
             }
+        }
+    }
+    // Byron kits (no rows unless the archive carries the kit tables). The
+    // schema's foreign keys are closed inside the archive: a chunk binding
+    // names an archived segment and an archived kit, a record and a note an
+    // archived kit. A note on a fact names a fact the kit delivered, because
+    // the returns export reads that fact's row back. Positions are the ones
+    // Byron can order, since `list_kit_segments` sorts by them.
+    // `byron_kits.glossary_id` and `byron_notes.segment_id` are soft in the
+    // schema and may name nothing; `kit_soft_reference_conflict` checks them
+    // against the destination.
+    let kit_ids: HashSet<&str> = ids_of(table("byron_kits"), "id").collect();
+    for row in table("byron_segment_chunks") {
+        let segment = require_text(row, "byron_segment_chunks", "segment_id")?;
+        if !segment_ids.contains(segment) {
+            return Err(invalid(format!("kit chunk binding references segment {segment} outside the archive")));
+        }
+        if !kit_ids.contains(require_text(row, "byron_segment_chunks", "kit_id")?) {
+            return Err(invalid(format!("kit chunk binding for segment {segment} references a kit outside the archive")));
+        }
+        let position = require_text(row, "byron_segment_chunks", "position")?;
+        if !crate::services::byron_kit::is_story_position(position) {
+            return Err(invalid(format!("kit chunk binding for segment {segment} has position {position:?}, which is not a story position")));
+        }
+    }
+    let mut kit_facts: HashSet<(&str, &str)> = HashSet::new();
+    for row in table("byron_kit_records") {
+        let kit = require_text(row, "byron_kit_records", "kit_id")?;
+        if !kit_ids.contains(kit) {
+            return Err(invalid(format!("kit record {} references a kit outside the archive", key_display(&key_values("byron_kit_records", row)))));
+        }
+        if text_of(row, "kind") == Some("fact") {
+            kit_facts.insert((kit, require_text(row, "byron_kit_records", "record_id")?));
+        }
+    }
+    for row in table("byron_notes") {
+        let id = require_text(row, "byron_notes", "id")?;
+        let kit = require_text(row, "byron_notes", "kit_id")?;
+        if !kit_ids.contains(kit) {
+            return Err(invalid(format!("translator note {id} references a kit outside the archive")));
+        }
+        let target = require_text(row, "byron_notes", "target_id")?;
+        if text_of(row, "target_kind") == Some("fact") && !kit_facts.contains(&(kit, target)) {
+            return Err(invalid(format!("translator note {id} is about fact {target}, which its kit did not deliver")));
+        }
+        let length = require_text(row, "byron_notes", "note")?.len();
+        if length > crate::services::byron_kit::MAX_NOTE_BYTES {
+            return Err(invalid(format!("translator note {id} is {length} bytes, longer than a translator-returns file admits")));
         }
     }
     // History.
@@ -2694,6 +2857,61 @@ fn alternate_key_collision(conn: &Connection, table: &str, row: &Row) -> Archive
     }
 }
 
+/// The two kit references the schema leaves soft: `byron_kits.glossary_id`
+/// and `byron_notes.segment_id` carry no foreign key, so in a live database
+/// either may name a row that has since been deleted (the glossary dropped,
+/// the scene's file set aside), and the archive carries the kit and the note
+/// as they stand. Restored, such an id must go on naming nothing: if the
+/// destination holds a glossary or a segment with that id which the archive
+/// does not carry, inserting the row would bind this project's kit or note
+/// to another project's data. That is a collision, found by the same plan
+/// that finds the others and rechecked under the write transaction.
+fn kit_soft_reference_conflict(conn: &Connection, read: &ReadArchive) -> ArchiveResult<Option<String>> {
+    let live = |table: &str, id: &str| -> ArchiveResult<bool> {
+        Ok(conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE id = ?1)"), [id], |r| r.get(0))?)
+    };
+    let glossaries: HashSet<&str> = ids_of(rows_of(read, "glossaries"), "id").collect();
+    for kit in rows_of(read, "byron_kits") {
+        if let Some(Value::Text(glossary)) = kit.get("glossary_id") {
+            if !glossaries.contains(glossary.as_str()) && live("glossaries", glossary)? {
+                return Ok(Some(format!(
+                    "byron_kits {} names glossary {glossary}, which the archive does not carry and this database holds",
+                    text_of(kit, "id").unwrap_or_default()
+                )));
+            }
+        }
+    }
+    let segments: HashSet<&str> = ids_of(rows_of(read, "segments"), "id").collect();
+    for note in rows_of(read, "byron_notes") {
+        if let Some(Value::Text(segment)) = note.get("segment_id") {
+            if !segments.contains(segment.as_str()) && live("segments", segment)? {
+                return Ok(Some(format!(
+                    "byron_notes {} names segment {segment}, which the archive does not carry and this database holds",
+                    text_of(note, "id").unwrap_or_default()
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// An archive that carries kits needs the four kit tables at the destination. Any
+/// database this build has opened has them; one it has not is told so here,
+/// before anything is staged, rather than by a missing-table error.
+fn validate_destination_kit_tables(conn: &Connection, read: &ReadArchive) -> ArchiveResult<()> {
+    if !read.tables.contains_key(KIT_TABLES[0]) {
+        return Ok(());
+    }
+    for table in KIT_TABLES {
+        if !table_exists(conn, table)? {
+            return Err(invalid(format!(
+                "destination database has no {table} table; open it with this build once before restoring an archive that carries Byron kits"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Which archived rows collide, reconcile, or insert.
 struct Plan {
     /// (table, key) of rows reconciled against identical live rows.
@@ -2731,6 +2949,9 @@ fn plan_collisions(conn: &Connection, read: &ReadArchive) -> ArchiveResult<Plan>
                 return Err(ArchiveError::Collision(format!("{table} {display}: alternate key {conflict}")));
             }
         }
+    }
+    if let Some(conflict) = kit_soft_reference_conflict(conn, read)? {
+        return Err(ArchiveError::Collision(conflict));
     }
     Ok(Plan { reconciled })
 }
@@ -2800,6 +3021,11 @@ fn sync_tree(path: &Path) -> std::io::Result<()> {
 /// claim: a format-3 archive reaches the successor reader, every older one the
 /// reader it was written for. A file that is not a readable archive at all is
 /// reported as such rather than guessed at.
+///
+/// Every format from 3 up counts as the successor's, including numbers this
+/// build cannot read. The successor reader is the one that refuses an
+/// archive from a newer build by its format number; handed to the format-2
+/// reader instead, the same archive is reported as a corrupt manifest.
 pub fn is_successor_archive(archive: &Path) -> ArchiveResult<bool> {
     let file = std::fs::File::open(archive)
         .map_err(|error| ArchiveError::Invalid(format!("cannot open the archive: {error}")))?;
@@ -2818,13 +3044,63 @@ pub fn is_successor_archive(archive: &Path) -> ArchiveResult<bool> {
     }
     let declared: DeclaredFormat = serde_json::from_slice(&bytes)
         .map_err(|_| ArchiveError::Invalid("manifest is corrupt".into()))?;
-    Ok(declared.format == crate::db::project_archive_v3::ARCHIVE_FORMAT)
+    Ok(declared.format >= ARCHIVE_FORMAT)
+}
+
+/// Where a restored project's files go when the caller names the database's
+/// own directory as the destination, or `None` when the caller named a root
+/// of its own.
+///
+/// That directory can never be a project root: it holds the database, the
+/// asset store and the restore staging, and a restore requires a root that
+/// does not exist yet. Every adapter (desktop, CLI, MCP) passes it, meaning
+/// "beside the database", and before this rule each of them was refused with
+/// "restore destination must not exist". The project gets a directory of its
+/// own under `projects/`, named by its id.
+///
+/// The root is absolute whatever the database path was given as, because it
+/// is stored in `projects.path` and in the journal and must mean the same
+/// place from any working directory.
+///
+/// A directory already at that name is never an error and never touched. If
+/// the project is still in the database, the collision plan says so, which
+/// is the real cause. If it is not (the project was deleted; its folder
+/// stays, as a deleted project's folder always does), the restore takes the
+/// next free name, `<id>-2`, `<id>-3`, ... Nothing is deleted to make room:
+/// once a restore is activated its folder is the user's, with whatever they
+/// have since saved in it, and nothing on disk proves otherwise.
+fn derived_restore_root(db: &Database, destination_root: &Path, project_id: Uuid) -> ArchiveResult<Option<PathBuf>> {
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    let Some(data_dir) = db.path().parent().filter(|data_dir| same(data_dir, destination_root)) else {
+        return Ok(None);
+    };
+    // An empty parent is the current directory (`--db name.sqlite3`).
+    let data_dir = if data_dir.as_os_str().is_empty() { Path::new(".") } else { data_dir };
+    let projects = std::path::absolute(data_dir)?.join("projects");
+    let first = projects.join(project_id.to_string());
+    if !first.exists() {
+        return Ok(Some(first));
+    }
+    for n in 2..=9999 {
+        let candidate = projects.join(format!("{project_id}-{n}"));
+        if !candidate.exists() {
+            return Ok(Some(candidate));
+        }
+    }
+    Err(invalid(format!("no free restore directory for {project_id} under {}", projects.display())))
 }
 
 pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, destination_root: &Path) -> ArchiveResult<RestoreReceipt> {
     let read = read_archive(archive, &ARCHIVE_LIMITS)?;
     validate_archive_semantics(&read)?;
     let p = read.manifest.project_id;
+    let destination_root = &match derived_restore_root(db, destination_root, p)? {
+        Some(derived) => derived,
+        None => destination_root.to_path_buf(),
+    };
     if destination_root.exists() {
         return Err(invalid("restore destination must not exist"));
     }
@@ -2852,6 +3128,7 @@ pub fn restore_project_v3(db: &Database, store: &AssetStore, archive: &Path, des
     }
     validate_destination_lineage(&conn)?;
     validate_destination_triggers(&conn)?;
+    validate_destination_kit_tables(&conn, &read)?;
     let plan = plan_collisions(&conn, &read)?;
 
     // Staging: every asset's bytes under an owned directory, verified.

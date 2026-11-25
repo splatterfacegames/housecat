@@ -9,7 +9,8 @@ import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, Mar
 import { ListEntry, PaneTitle, EntryList } from "parts.slint";
 import { CharactersView, CardFields, DifferenceView } from "characters.slint";
 import { ReviewPanel } from "review.slint";
-export { ListEntry, CardFields, DifferenceView }
+import { TmPane, TmMatchView } from "tm.slint";
+export { ListEntry, CardFields, DifferenceView, TmMatchView }
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
 
@@ -99,6 +100,13 @@ export component AppWindow inherits WorkspaceShell {
     callback action-form-edited(index: int, text: string);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
+
+    // The translation memory pane (ui/tm.slint, journeys H-11 and H-12).
+    in property <[TmMatchView]> tm-matches;
+    in property <string> tm-empty-text: "Open a segment to see what the memory holds for it.";
+    in property <string> tm-announcement;
+    in property <string> tm-learned;
+    callback tm-match-chosen(index: int);
 
     // The Characters view (ui/characters.slint, journey H-19). Everything
     // in it is filled from the registry's card actions.
@@ -336,19 +344,31 @@ export component AppWindow inherits WorkspaceShell {
             }
         }
         Rectangle { width: 1px; background: Theme.color.border; }
-        review := ReviewPanel {
-            width: 300px;
-            terms: root.glossary-terms;
-            terms-note: root.glossary-note;
-            terms-complete: root.glossary-complete;
-            findings: root.qa-findings;
-            qa-summary: root.qa-summary;
-            reason-open: root.qa-reason-open;
-            finding-chosen(index) => { root.qa-finding-chosen(index); }
-            finding-toggled(index) => { root.qa-finding-toggled(index); }
-            reason-accepted(text) => { root.qa-reason-accepted(text); }
-            reason-cancelled => { root.qa-reason-cancelled(); }
-            leave => { grid-keys.focus(); }
+        VerticalLayout {
+            width: 320px;
+            TmPane {
+                vertical-stretch: 1;
+                matches: root.tm-matches;
+                empty-text: root.tm-empty-text;
+                announcement: root.tm-announcement;
+                learned: root.tm-learned;
+                chosen(index) => { root.tm-match-chosen(index); }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            review := ReviewPanel {
+                vertical-stretch: 1;
+                terms: root.glossary-terms;
+                terms-note: root.glossary-note;
+                terms-complete: root.glossary-complete;
+                findings: root.qa-findings;
+                qa-summary: root.qa-summary;
+                reason-open: root.qa-reason-open;
+                finding-chosen(index) => { root.qa-finding-chosen(index); }
+                finding-toggled(index) => { root.qa-finding-toggled(index); }
+                reason-accepted(text) => { root.qa-reason-accepted(text); }
+                reason-cancelled => { root.qa-reason-cancelled(); }
+                leave => { grid-keys.focus(); }
+            }
         }
     }
 

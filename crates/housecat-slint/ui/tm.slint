@@ -1,0 +1,84 @@
+// The translation memory pane (journeys H-11, H-12): the current segment's
+// matches, best first, each named with its kind and origin. Filled from
+// `services::tm_match` by src/tm.rs; nothing here ranks them.
+import { ListView } from "std-widgets.slint";
+import { Theme, Label, Paragraph, Announcement } from "@jethaforge";
+import { PaneTitle } from "parts.slint";
+
+export struct TmMatchView {
+    title: string,
+    source: string,
+    target: string,
+    /// Same words, another speaker or phase: shown in the warning colour.
+    out-of-voice: bool,
+}
+
+export component TmPane inherits Rectangle {
+    in property <[TmMatchView]> matches;
+    in property <string> empty-text;
+    /// Said by a screen reader whenever the row's matches change.
+    in property <string> announcement;
+    /// What the last confirm taught the memory, or why it learned nothing.
+    in property <string> learned;
+    callback chosen(index: int);
+
+    VerticalLayout {
+        PaneTitle { text: "Translation memory"; hint: "Ctrl+1–9 insert"; }
+        Rectangle {
+            vertical-stretch: 1;
+            ListView {
+                width: parent.width;
+                height: parent.height;
+                accessible-label: "Translation memory matches, " + root.matches.length;
+                for found[index] in root.matches: Rectangle {
+                    height: 66px;
+                    background: touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: found.title + ". Source: " + found.source + ". Translation: " + found.target;
+                    accessible-item-index: index;
+                    accessible-action-default => { root.chosen(index); }
+                    touch := TouchArea { clicked => { root.chosen(index); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 2px;
+                        Label {
+                            text: found.title;
+                            font-size: 11px;
+                            font-weight: 650;
+                            color: found.out-of-voice ? Theme.color.warning : Theme.color.text;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        Label { text: found.source; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                        Label { text: found.target; font-size: 12px; overflow: elide; accessible-role: none; }
+                    }
+                }
+            }
+            if root.matches.length == 0: Paragraph {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                text: root.empty-text;
+                font-size: 11px;
+                color: Theme.color.text-muted;
+            }
+            Announcement { text: root.announcement; }
+        }
+        if root.learned != "": Rectangle {
+            height: 40px;
+            background: Theme.color.surface;
+            accessible-role: text;
+            accessible-label: root.learned;
+            Rectangle { y: 0; height: 1px; background: Theme.color.border; }
+            Paragraph {
+                x: 10px;
+                width: parent.width - 20px;
+                text: root.learned;
+                font-size: 10px;
+                color: Theme.color.text-muted;
+                accessible-role: none;
+            }
+        }
+    }
+}

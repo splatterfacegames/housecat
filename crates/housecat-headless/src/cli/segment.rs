@@ -477,6 +477,7 @@ impl SegmentArgs {
                 // `segment_confirm` tool call exactly this.
                 let uuid = Uuid::parse_str(id)?;
                 let receipt = confirm_segment(&rt.db, &ConfirmRequest {
+                    target: None,
                     segment_id: uuid,
                     actor_id: ActorId(CLI_ACTOR_ID.to_string()),
                     operation_id: OperationId(operation_id.unwrap_or_else(Uuid::new_v4)),

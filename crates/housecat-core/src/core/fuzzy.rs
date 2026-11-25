@@ -1,7 +1,7 @@
 //! Fuzzy matching algorithms for TM
 
 use rayon::prelude::*;
-use strsim::{jaro_winkler, levenshtein, sorensen_dice};
+use strsim::{jaro_winkler, levenshtein};
 use unicode_normalization::UnicodeNormalization;
 
 /// Result of fuzzy matching
@@ -145,7 +145,7 @@ impl FuzzyMatcher {
 
         // Dice coefficient (word-based)
         if self.config.dice_weight > 0.0 {
-            let dice_score = sorensen_dice(query, candidate);
+            let dice_score = sorensen_dice_chars(query, candidate);
             total_score += dice_score * self.config.dice_weight;
             total_weight += self.config.dice_weight;
         }
@@ -204,10 +204,85 @@ fn levenshtein_similarity(s1: &str, s2: &str) -> f64 {
     1.0 - (distance as f64 / max_len as f64)
 }
 
+/// The Sørensen-Dice coefficient over character bigrams, whitespace removed.
+///
+/// `strsim::sorensen_dice` (0.11) counts bigrams by character but divides by
+/// the strings' length in *bytes*, which is the same thing for ASCII and
+/// about a third of the right answer for kana and kanji (three bytes each in
+/// UTF-8). This is that function with the lengths counted in characters, so
+/// English scores exactly as before.
+fn sorensen_dice_chars(a: &str, b: &str) -> f64 {
+    use std::collections::HashMap;
+    let a: Vec<char> = a.chars().filter(|c| !c.is_whitespace()).collect();
+    let b: Vec<char> = b.chars().filter(|c| !c.is_whitespace()).collect();
+    if a == b {
+        return 1.0;
+    }
+    if a.len() < 2 || b.len() < 2 {
+        return 0.0;
+    }
+    let mut a_bigrams: HashMap<(char, char), usize> = HashMap::new();
+    for pair in a.windows(2) {
+        *a_bigrams.entry((pair[0], pair[1])).or_insert(0) += 1;
+    }
+    let mut intersection = 0_usize;
+    for pair in b.windows(2) {
+        if let Some(count) = a_bigrams.get_mut(&(pair[0], pair[1])) {
+            if *count > 0 {
+                *count -= 1;
+                intersection += 1;
+            }
+        }
+    }
+    (2 * intersection) as f64 / (a.len() + b.len() - 2) as f64
+}
+
+/// Whether `c` is written without spaces between words: kana, Han, CJK
+/// punctuation and fullwidth forms. Each such character is a token of its
+/// own when comparing word order, since splitting on whitespace would make a
+/// whole Japanese or Chinese sentence one "word", and any one-character
+/// difference would then score zero.
+fn is_unspaced_script(c: char) -> bool {
+    matches!(c as u32,
+        0x3000..=0x303F   // CJK symbols and punctuation
+        | 0x3040..=0x309F // Hiragana
+        | 0x30A0..=0x30FF // Katakana
+        | 0x31F0..=0x31FF // Katakana phonetic extensions
+        | 0x3400..=0x4DBF // CJK unified ideographs extension A
+        | 0x4E00..=0x9FFF // CJK unified ideographs
+        | 0xF900..=0xFAFF // CJK compatibility ideographs
+        | 0xFF00..=0xFFEF // Halfwidth and fullwidth forms
+        | 0x20000..=0x2FFFF)
+}
+
+/// The tokens word order is compared on: whitespace-separated words, with
+/// every character of an unspaced script as a token of its own. Text with no
+/// such character gives exactly `split_whitespace`.
+fn order_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, c) in text.char_indices() {
+        if c.is_whitespace() || is_unspaced_script(c) {
+            if let Some(begin) = start.take() {
+                tokens.push(&text[begin..index]);
+            }
+            if is_unspaced_script(c) {
+                tokens.push(&text[index..index + c.len_utf8()]);
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(begin) = start {
+        tokens.push(&text[begin..]);
+    }
+    tokens
+}
+
 /// Calculate word order similarity (0.0 - 1.0)
 fn word_order_similarity(s1: &str, s2: &str) -> f64 {
-    let words1: Vec<&str> = s1.split_whitespace().collect();
-    let words2: Vec<&str> = s2.split_whitespace().collect();
+    let words1: Vec<&str> = order_tokens(s1);
+    let words2: Vec<&str> = order_tokens(s2);
     
     if words1.is_empty() || words2.is_empty() {
         return if words1.is_empty() && words2.is_empty() { 1.0 } else { 0.0 };
@@ -409,6 +484,33 @@ mod tests {
         
         let matches = matcher.find_matches("Hello World", &candidates);
         assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn word_order_tokens_are_words_or_unspaced_characters() {
+        assert_eq!(order_tokens("the  quick fox"), vec!["the", "quick", "fox"]);
+        assert_eq!(order_tokens("ありがとう。"), vec!["あ", "り", "が", "と", "う", "。"]);
+        assert_eq!(order_tokens("Halcyon号は出航"), vec!["Halcyon", "号", "は", "出", "航"]);
+        assert_eq!(order_tokens(""), Vec::<&str>::new());
+    }
+
+    /// A Japanese line one inflection away from a stored one is a fuzzy
+    /// match. Splitting on whitespace made each sentence one word, so the
+    /// word-order part scored zero and pulled the match under the threshold.
+    #[test]
+    fn a_close_japanese_line_is_a_fuzzy_match() {
+        let matcher = FuzzyMatcher::new(FuzzyConfig::default());
+        let (a, b) = ("ありがとうございます。", "ありがとうございました。");
+        let score = matcher.calculate_score(a, b);
+        assert!((80..100).contains(&score), "score {score}");
+        // An unrelated line still is not.
+        let unrelated = matcher.calculate_score("ありがとうございます。", "ブリッジは静かだった。");
+        assert!(unrelated < 75, "score {unrelated}");
+        // English is scored exactly as before, by both parts that changed.
+        for (x, y) in [("The bridge was quiet.", "The bridge is quiet."), ("night", "nacht"), ("a", "ab")] {
+            assert_eq!(sorensen_dice_chars(x, y), strsim::sorensen_dice(x, y), "{x} / {y}");
+        }
+        assert_eq!(order_tokens("The bridge was quiet."), "The bridge was quiet.".split_whitespace().collect::<Vec<_>>());
     }
 
     #[test]

@@ -79,6 +79,8 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("H-03", "Bring the game's text files in"),
     ("H-05", "Update the source without losing my work"),
     ("H-19", "Keep a card for each character"),
+    ("H-11", "Show me what I translated before"),
+    ("H-12", "Teach the TM when I confirm"),
     ("H-15", "Use the client's glossary"),
     ("H-16", "Catch my mistakes before delivery"),
 ];
@@ -151,6 +153,13 @@ const STEPS: &[Step] = &[
     step("H-19", "exported before any edit, the PNG card is the imported file byte for byte", export_untouched_png),
     step("H-19", "an edited PNG card keeps every image chunk and carries the edit", export_edited_png),
     step("H-19", "Escape is refused while a card has unsaved edits, then returns to the translation", escape_returns_to_translation),
+    step("H-11", "seeded: a master memory and a project memory, linked; a file the memory has seen", seed_memories),
+    step("H-11", "a line seen in the same context is offered first, as a 102% context match from the master TM", context_match_comes_first),
+    step("H-11", "a close line is offered as a fuzzy match, labelled with its score and origin", close_line_is_a_labelled_fuzzy_match),
+    step("H-11", "Ctrl+1 puts the first match in the target and confirms nothing", ctrl_digit_inserts_a_match),
+    step("H-12", "Ctrl+Enter confirms and teaches the project memory exactly one unit", confirm_teaches_one_unit),
+    step("H-12", "a confirmed line comes back for its repeat, from the project memory", repeat_is_offered_from_the_project_memory),
+    step("H-12", "the repeat is its own unit, and confirming a line again adds nothing", confirming_a_known_line_teaches_nothing_new),
     // H-15 and H-16 (the review column). Appended so the journeys before
     // them see the project they always saw.
     step("H-15", "a file with the client's term and the client's TBX file are seeded", seed_harbour),
@@ -348,6 +357,187 @@ mod foreground {
             )
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// H-11: show me what I translated before; H-12: teach the TM when I confirm
+// ---------------------------------------------------------------------------
+
+/// A file whose second line the master memory has seen in the same context,
+/// whose fourth is close to a line it has seen, and whose fifth repeats the
+/// third.
+const MEMORY_SCENE: &str = "扉が開いた。\nありがとう。\nまた明日。\nありがとうございます。\nまた明日。\n";
+const PROJECT_MEMORY: &str = "Self-test project memory";
+
+/// A unit as the test reads it back from the database.
+struct StoredUnit {
+    source: String,
+    target: String,
+    origin: Option<String>,
+    created_by: Option<String>,
+    context_prev: Option<String>,
+}
+
+fn memory_units(app: &App, name: &str) -> Result<Vec<StoredUnit>, String> {
+    let db = database(app);
+    let conn = db.get().map_err(|error| error.to_string())?;
+    let mut statement = conn
+        .prepare(
+            "SELECT u.source, u.target, u.origin, u.created_by, u.context_prev
+             FROM translation_units u JOIN translation_memories m ON m.id = u.tm_id
+             WHERE m.name = ?1 ORDER BY u.created_at",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([name], |row| {
+            Ok(StoredUnit {
+                source: row.get(0)?,
+                target: row.get(1)?,
+                origin: row.get(2)?,
+                created_by: row.get(3)?,
+                context_prev: row.get(4)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+fn match_titles(app: &App) -> Vec<String> {
+    app.window.get_tm_matches().iter().map(|found| found.title.to_string()).collect()
+}
+
+fn seed_memories(app: &App, _dir: &Path) -> Result<String, String> {
+    use housecat_core::db::TmRepository;
+    use housecat_core::models::{TmType, TranslationMemory, TranslationUnit};
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let lang = |code: &str| LanguageCode::new(code).map_err(|error| error.to_string());
+    let repo = TmRepository::new(&db);
+
+    let master = TranslationMemory::new_master("Career".into(), lang("ja")?, lang("en")?);
+    repo.create_tm(&master).map_err(|error| error.to_string())?;
+    let mut seen = TranslationUnit::new(master.id, lang("ja")?, lang("en")?, "ありがとう。".into(), "Thank you.".into());
+    seen.set_context(Some("扉が開いた。".into()), Some("また明日。".into()));
+    repo.add_tu(&seen).map_err(|error| error.to_string())?;
+    let close = TranslationUnit::new(master.id, lang("ja")?, lang("en")?, "ありがとうございました。".into(), "Thank you very much.".into());
+    repo.add_tu(&close).map_err(|error| error.to_string())?;
+
+    let mut working = TranslationMemory::new_master(PROJECT_MEMORY.into(), lang("ja")?, lang("en")?);
+    working.tm_type = TmType::Project;
+    repo.create_tm(&working).map_err(|error| error.to_string())?;
+    let projects = ProjectRepository::new(&db);
+    // The career corpus is read-only in a project; the project memory is
+    // the one a confirm may teach.
+    projects.link_tm(&project.id, &master.id, 1, true).map_err(|error| error.to_string())?;
+    projects.link_tm(&project.id, &working.id, 0, false).map_err(|error| error.to_string())?;
+
+    let file = project.path.join("memory.txt");
+    std::fs::write(&file, MEMORY_SCENE).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    open_named_file(app, "memory.txt")?;
+    Ok("seeded: a master memory (read-only here) with two lines, an empty project memory, both linked; memory.txt imported".into())
+}
+
+fn context_match_comes_first(app: &App, _dir: &Path) -> Result<String, String> {
+    app.window.invoke_focus_grid();
+    press(app, Key::DownArrow);
+    check(app.window.get_current_row() == 1, format!("row {} is selected", app.window.get_current_row()))?;
+    let titles = match_titles(app);
+    let first = app.window.get_tm_matches().row_data(0).ok_or_else(|| format!("no matches shown: {titles:?}"))?;
+    check(first.title == "1. 102% context match · master TM", format!("the first match is {:?}", first.title))?;
+    check(first.target == "Thank you.", format!("it offers {:?}", first.target))?;
+    let said = app.window.get_tm_announcement().to_string();
+    check(said.contains("best 102% context match from the master TM"), format!("a screen reader is told {said:?}"))?;
+    Ok(format!("{} match(es); first {:?}; announced {said:?}", titles.len(), first.title))
+}
+
+fn close_line_is_a_labelled_fuzzy_match(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::DownArrow);
+    press(app, Key::DownArrow);
+    check(app.window.get_current_row() == 3, format!("row {} is selected", app.window.get_current_row()))?;
+    let titles = match_titles(app);
+    let fuzzy = app
+        .window
+        .get_tm_matches()
+        .iter()
+        .find(|found| found.target == "Thank you very much.")
+        .ok_or_else(|| format!("the close line is not offered: {titles:?}"))?;
+    check(
+        fuzzy.title.ends_with("fuzzy match · master TM") && fuzzy.title.starts_with("1. "),
+        format!("it is labelled {:?}", fuzzy.title),
+    )?;
+    check(!titles.iter().any(|title| title.contains("100%") || title.contains("context")), format!("an exact match was claimed: {titles:?}"))?;
+    Ok(format!("offered as {:?}", fuzzy.title))
+}
+
+fn ctrl_digit_inserts_a_match(app: &App, _dir: &Path) -> Result<String, String> {
+    press(app, Key::UpArrow);
+    press(app, Key::UpArrow);
+    check(app.window.get_current_row() == 1, format!("row {} is selected", app.window.get_current_row()))?;
+    chord(app, Key::Control, "1");
+    check(app.window.get_target_text() == "Thank you.", format!("the target is {:?}", app.window.get_target_text()))?;
+    check(app.window.get_target_focused(), "the keyboard is not in the target editor")?;
+    let row = &stored(app)?[1];
+    check(row.status != SegmentStatus::Reviewed, "inserting a match confirmed the line")?;
+    Ok("Ctrl+1 put the 102% match in the target; nothing confirmed".into())
+}
+
+fn confirm_teaches_one_unit(app: &App, _dir: &Path) -> Result<String, String> {
+    chord(app, Key::Control, Key::Return);
+    let stored = stored(app)?;
+    check(stored[1].status == SegmentStatus::Reviewed && stored[1].target == "Thank you.", format!("line 2 is {:?}", stored[1].target))?;
+    let units = memory_units(app, PROJECT_MEMORY)?;
+    check(units.len() == 1, format!("the project memory holds {} units", units.len()))?;
+    let unit = &units[0];
+    check(
+        unit.source == "ありがとう。" && unit.target == "Thank you." && unit.origin.as_deref() == Some("confirm")
+            && unit.created_by.as_deref() == Some(crate::workspace::ACTOR),
+        format!("the unit is {:?} -> {:?}, origin {:?}, by {:?}", unit.source, unit.target, unit.origin, unit.created_by),
+    )?;
+    check(unit.context_prev.as_deref() == Some("扉が開いた。"), "the unit lost its context")?;
+    check(memory_units(app, "Career")?.len() == 2, "the read-only master memory was written to")?;
+    let said = app.window.get_tm_learned().to_string();
+    check(said.contains("learned this line"), format!("the pane says {said:?}"))?;
+    check(app.window.get_current_row() == 2, format!("confirming moved to row {}", app.window.get_current_row()))?;
+    let ops = ledger(app, &stored[1])?;
+    check(ops.len() == 1, format!("{} ledger operations for the line; insert and confirm are one", ops.len()))?;
+    Ok(format!("one unit in the project memory, one operation for the line; {said:?}"))
+}
+
+fn repeat_is_offered_from_the_project_memory(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "See you tomorrow.");
+    chord(app, Key::Control, Key::Return);
+    check(memory_units(app, PROJECT_MEMORY)?.len() == 2, "the second confirm did not teach its line")?;
+    app.window.invoke_focus_grid();
+    press(app, Key::End);
+    check(app.window.get_current_row() == 4, format!("row {} is selected", app.window.get_current_row()))?;
+    let first = app.window.get_tm_matches().row_data(0).ok_or("no match for the repeated line")?;
+    check(first.title == "1. 100% match · project TM", format!("the repeat is offered as {:?}", first.title))?;
+    check(first.target == "See you tomorrow.", format!("it offers {:?}", first.target))?;
+    Ok(format!("the fifth line is offered {:?} -> {:?}", first.title, first.target))
+}
+
+fn confirming_a_known_line_teaches_nothing_new(app: &App, _dir: &Path) -> Result<String, String> {
+    // The repeat is a line of its own: inserting the match and confirming it
+    // teaches one unit for it, as every confirmed line does.
+    chord(app, Key::Control, "1");
+    chord(app, Key::Control, Key::Return);
+    let stored = stored(app)?;
+    check(stored[4].status == SegmentStatus::Reviewed && stored[4].target == "See you tomorrow.", format!("line 5 is {:?}", stored[4].target))?;
+    check(memory_units(app, PROJECT_MEMORY)?.len() == 3, "confirming the repeat did not teach its line")?;
+    // Confirming the same line again adds nothing, and the pane says so.
+    app.window.invoke_focus_grid();
+    press(app, Key::End);
+    check(app.window.get_current_row() == 4, format!("row {} is selected", app.window.get_current_row()))?;
+    chord(app, Key::Control, Key::Return);
+    let units = memory_units(app, PROJECT_MEMORY)?;
+    check(units.len() == 3, format!("the project memory holds {} units: the confirmed line was added again", units.len()))?;
+    let said = app.window.get_tm_learned().to_string();
+    check(said.contains("nothing new was learned"), format!("the pane says {said:?}"))?;
+    Ok(format!("one unit per confirmed line (3); confirming line 5 again added none; {said:?}"))
 }
 
 fn database(app: &App) -> std::sync::Arc<Database> {

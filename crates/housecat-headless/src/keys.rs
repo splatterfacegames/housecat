@@ -110,6 +110,26 @@ pub async fn resolve_api_key(provider: &str) -> Option<String> {
     key_from_credential_store(provider).await
 }
 
+/// The keys this process holds, for registry actions
+/// (`housecat_core::services::actions::Host`): the provider's environment
+/// variable, then the OS credential store, the same order as
+/// [`resolve_api_key`]. An action asks only when the call carried no key of
+/// its own, which is the `--api-key` step of the order above.
+pub struct StoredKeys;
+
+impl housecat_core::services::actions::Host for StoredKeys {
+    fn api_key(&self, provider: &str) -> Option<String> {
+        // Actions run on a blocking thread of the runtime (the MCP server and
+        // `do` both use `spawn_blocking`), where waiting on the credential
+        // store is allowed. With no runtime at all only the environment can
+        // be read.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => handle.block_on(resolve_api_key(provider)),
+            Err(_) => key_from_env(provider),
+        }
+    }
+}
+
 /// Error for a provider that needs a key when every source came up empty.
 ///
 /// Names each source so the message is actionable; never includes a value.

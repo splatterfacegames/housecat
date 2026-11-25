@@ -906,6 +906,125 @@ still named `mcp/server.rs` for tools the registry now holds, fixed in between);
 passed, exit 0. The stdio scenarios passed in both workspace runs. `npm`
 checks were not run: nothing under `src/` changed.
 
+## H-29: back up and restore on another machine
+
+Branch `core/archive-byron-tables`. Before this, H-29 did not work for any
+project with files, through any front end. Three separate faults, all in core:
+
+- **No import recorded a file's source.** The archive requires every project
+  file to have a current source generation in the asset store, and only tests
+  created one. `project backup` of a project with an imported `.txt` stopped
+  with `asset_snapshot_unavailable ... adopt it before a complete backup`.
+  Now `file_io::import_file` (every format, the preserved-DOCX route
+  included) and `byron_kit::import_kit` insert the file row and adopt its
+  bytes in one transaction (`AssetProducers::add_file_with_source`), and a
+  reimport records the bytes it reconciled in its own transaction
+  (`assets::record_file_source_in_tx`): unchanged bytes add no generation
+  (the chain still gains an `update` event, because a reimport changes the
+  file row's statistics and modification time),
+  changed bytes become a new generation and the old one is kept as history.
+  The store is the one beside the database, derived in the service, so the
+  desktop, the CLI and MCP do the same thing without knowing about it.
+- **Projects imported before that** have no chain. `backup_project_v3` adopts
+  them first, from the project's own copy of each file (project path plus
+  `relative_path`), in `assets::adopt_unrecorded_file_sources`. It runs at
+  backup and not when the database is opened: only a backup needs it, and it
+  reads every file of the project, which opening a database must not depend
+  on. Nothing recorded what the bytes were on the day of the import, so the
+  copy is adopted as it stands now and the adopt event claims no more than
+  that. A file that cannot be read stops the backup with its name, its path
+  and what to do (put it back, or import it again).
+- **Restore was refused by every adapter.** The desktop, the CLI and MCP all
+  pass the database's own directory as the restore root, and the restore
+  requires a root that does not exist, so each failed with "restore
+  destination must not exist". `restore_project_v3` now reads that directory
+  as "beside the database" and restores into `projects/<project-id>` there,
+  as an absolute path whatever `--db` was given as. A folder already at that
+  name is never an error and never touched: if the project is still in the
+  database the restore says so ("collision: projects <id> already exists"),
+  and if it was deleted the restore takes `<id>-2`, `<id>-3` and so on.
+  Nothing is deleted to make room. The restore's owner sentinel is removed
+  at activation, so nothing on disk proves a folder is an untouched earlier
+  restore, and the user may have saved files in it since. The adapters are
+  unchanged.
+- **Byron kits** are carried: the archive of a project with kit rows has four
+  more table members (`byron_kits`, `byron_segment_chunks`,
+  `byron_kit_records`, `byron_notes`), 39 instead of 35, and they go through
+  the same validation, collision plan, journal and rollback as every other
+  project-owned table. `refuse_byron_kit_content` is gone. The format number
+  stays 3: a build from before this sends anything that is not format 3 to
+  the format-2 reader, which calls it a corrupt manifest, whereas a format-3
+  archive with 39 tables is refused by that build with "manifest lists 39
+  tables, the codec has 35". A project without kit rows is written with the
+  35 tables as before. `is_successor_archive` now sends every format from 3
+  up to the successor reader, so a future format is refused by number.
+- The kit folder is not archived. After a restore elsewhere everything works
+  from the database except `byron diff`, which says the folder is not on this
+  machine; `byron relocate-kit <kit-id> <folder>` points the kit at a
+  hash-checked copy. `docs/byron-integration.md`, "Backup and restore".
+- One change inside the asset producers: a producer took the project lease
+  and then reconciled the owner's chain, and the reconciliation took the same
+  lease again, so any producer on an owner whose row had been edited outside
+  the producers failed with `LeaseHeld`. A reimport is the first production
+  caller to reach it. `reconcile_chain` now uses the lease its caller holds,
+  in all three callers (`OwnerContext::open`, `transfer_card_in_tx`, the
+  unshare path); the order of lease and reads is as it was.
+- The bytes recorded are the bytes parsed, as far as two reads can show it.
+  The parsers take a path, not bytes, and changing that is a large change, so
+  import and reimport read the file before the parse and again after it and
+  refuse (`source_changed`) unless the two reads are identical. Those bytes
+  are what is copied into the project and recorded. An import whose source
+  cannot be recorded stores nothing and removes the copy it placed in the
+  project folder (a file it replaced there is not put back).
+- Messages: a missing source for a preserved DOCX says to put the original
+  back (it cannot be imported over itself) instead of "import it again"; an
+  archive of a later format is refused as that before its member names are
+  judged.
+- Known and not fixed:
+  - Two imports of identical bytes into one project that overlap, where the
+    first fails: staged bytes are content-addressed, so the failing import's
+    discard can remove the file the other import is about to reference. It
+    needs two connections and a narrow window, and the consequence is a later
+    backup failing on a missing asset file, not silent loss. The race is in
+    the producers' staging and predates this branch; imports now reach it.
+  - A DOCX is stored twice in the asset store, as the file's source
+    generation and as the preserved original, under different identities.
+  - A restore through an adapter that is refused can leave an empty
+    `projects/` folder beside the database.
+  - `ProjectRepository::delete_file` deletes the row without ending the
+    file's chain; no front end calls it, and whatever does must go through
+    `assets::delete_owner_in_tx`.
+- Tests: `services/archive_sources_tests.rs` (5: import of txt, json, xliff
+  and docx, a translated segment, backup, restore into a fresh database and
+  store, comparing files, segments, targets, statuses and the restored source
+  bytes; a legacy-shaped database; a legacy file missing from disk; a
+  reimport; a failed import), `services/archive_kits_tests.rs` (8: round
+  trip of every kit row, restore without the kit folder, collisions, soft
+  references, 17 tampered archives, the 35-table archive, a future format,
+  crash recovery and rollback), two codec tests, and
+  `crates/housecat-headless/tests/cli_backup_restore.rs` (the built binary:
+  `project create`, `file import`, `segment update-target`, `project backup`,
+  `project restore` into a second database). No test calls an asset producer
+  to make a backup possible.
+- Not done: `ProjectRepository::delete_file` deletes the row without ending
+  the file's chain (no front end calls it). No registry action for
+  `relocate-kit`. The restore root is chosen in core for the three adapters;
+  none of them lets the user pick one.
+
+Gates on `41137bb` (after merging `177e8dc`), Windows, low priority:
+
+| Command | Result |
+|---|---|
+| `cargo test --workspace --no-fail-fast` | exit 0: 1605 passed, 0 failed, 23 test binaries |
+| `cargo clippy -p housecat-core --all-targets` | exit 0, 108 warnings, none in lines this branch added |
+| `cargo test -p housecat-headless --test cli_backup_restore` | 1 passed (inside the workspace run) |
+| `cargo test -p housecat-core --no-fail-fast` | not run on its own; inside the workspace run: lib 1324 passed, 0 failed, and its eight integration suites 87 passed, 0 failed |
+
+Earlier runs on this branch: 1573 passed, 0 failed on `de3a9b6`; 1582 passed,
+4 failed on `2604f9a` with the machine at 94 to 100% CPU (the lease timing
+test in `assets_tests` and the three `mcp_stdio` tests, all of which passed
+from the same binaries at normal priority).
+
 ## Re-pin to jethaForge 72e41e1, the CI cache cap, and the review of PR #53
 
 - PR #54 (journeys H-03 and H-05) merged as ffb7a25; deleted branch
@@ -1036,6 +1155,78 @@ Not run for this branch: the jethaForge UI harness, the IME check, the NVDA
 check, `cargo clippy`, `npm run lint`, the vitest suite, and anything on
 Linux.
 
+## The voice tools and machine translation on the registry; the card files brought into the database
+
+Branch `agent/registry-migration-3`.
+
+- **Moved (12):** the eleven `voice_*` tools and `mt_translate`. 83 actions
+  are in the registry and 4 tools are written by hand (`project_open`,
+  `file_export_preserved`, `project_backup`, `project_restore`): 87 in all,
+  one more than before because of `card_migrate_files`.
+- **A rollback view for services that have no transaction.** The voice and
+  narrative-character services are several statements on several pooled
+  connections. `Database::rollback_view` is a database whose pool is one
+  connection held inside a transaction: the real code runs on it, reads what
+  it wrote, and nothing stays. The six voice writes get exact dry runs from
+  it without their services being rewritten. Code that opens its own
+  transaction on a view fails loudly; none of these paths does.
+- **Voice writes are safe to repeat now.** Creating a character whose key
+  and name exist, importing the same card text for the same character, and
+  adding an alias that is already there used to be database errors or (the
+  import) a second phase each time. They return what is there, with
+  `changed: false`.
+- **Who decided a phase boundary** is what the front end is: `agent` over
+  MCP and the command line, `human` from the desktop window. It is not an
+  argument, and passing one is refused.
+- **`mt_translate` and keys.** Actions are synchronous; this one waits on a
+  provider, so the engine has a `block_on` for a blocking thread (the MCP
+  server and `do` both run actions with `spawn_blocking`). A small `Host`
+  trait lets the hosting process answer "what key do you hold for this
+  provider": the headless binary answers with the same order as `keys.rs`
+  (the call's own `api_key` first, then the provider's environment variable,
+  then the OS credential store). A dry run calls no provider and reports
+  provider, model, endpoint, characters, bytes, hints and where the key
+  would come from, never the key.
+- **The card files in the project folder are no longer a store.**
+  `character_list`, `character_get` and the headless `character`
+  subcommands read and wrote `.housecat/characters/**/*.json` while the app
+  used the database cards, so an agent and the translator saw different
+  characters. They go through `services::cards` now.
+  `cards::migrate_file_cards` brings a project's files into the database
+  the first time its cards are read (and on request, as
+  `card_migrate_files`, with a dry run): files are never changed, a file is
+  skipped when a card records its short id or has its name, and what was
+  done is recorded with the project. `CharacterCardManager` and its tests
+  are deleted; the file format's types and the lenient reader stay because
+  the migration and the older narrative ingest read with them.
+- **Still reading the files:** `services::character::ingest_legacy_cards`,
+  which copies them into the *narrative* characters. It was not touched;
+  whether cards and narrative characters become one thing is the open design
+  question.
+- **The bilingual import's IMMEDIATE transaction** has its concurrency test.
+- **Names kept that are not `noun_verb`:** `voice_list_characters`
+  (`voice_character_list`), `voice_create_character`
+  (`voice_character_create`), `voice_list_phases` (`voice_phase_list`),
+  `voice_import_card` (`voice_card_import`), `voice_mark_phase_boundary`
+  (`voice_boundary_mark`), `voice_list_boundaries` (`voice_boundary_list`),
+  `voice_clear_phase_boundary` (`voice_boundary_clear`),
+  `voice_unattributed_speakers` (`voice_speaker_list_unattributed`),
+  `voice_set_speaker` (`voice_speaker_set`), `voice_add_alias`
+  (`voice_alias_add`), `voice_few_shot` (`voice_example_list`),
+  `mt_translate` (`text_translate`), `card_migrate_files`
+  (`card_file_migrate`).
+
+Gates, Windows 11, at this branch with `slint/tm-mt` (PR #61) merged in
+(targets `D:uild\housecat	arget-registry`, `target-registry-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1636 passed, 0 failed |
+| `cargo clippy --workspace --locked` | exit 0 (warnings only, none an error) |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| Slint release build | finished |
+| `housecat-slint --selftest` (debug) | 9 of 9 journeys |
+
 ## Open items
 
 - Open design question: Housecat has two character models (SillyTavern cards
@@ -1056,10 +1247,43 @@ Linux.
   Characters view.
 - #10: DeepL needs a DeepL API key (free tier is enough). The React MT panel
   does not show the new reply flags.
-- H-29 follow-up: the project archive refuses a project that holds a Byron
-  kit because it does not carry the Byron tables. Carry them in the archive;
-  scheduled after the MCP kit tools.
-- The 16 MCP tools still written by hand (no dry runs, no `next`).
+- H-29: `ProjectRepository::delete_file` does not end the file's asset
+  chain; nothing calls it yet, and whatever does must go through
+  `assets::delete_owner_in_tx`. `relocate-kit` has no registry action.
+- The 4 MCP tools still written by hand: `project_open` (stays),
+  `file_export_preserved` (exempt), `project_backup` and `project_restore`
+  (the archive work, PR #58, has merged; moving them is next).
 - The Slint CI job and the new `cross-app` job have not been seen to pass.
 - Build output is under `D:uild\housecat` (`target`, `target2`, `target3`,
   logs). Nothing was built onto `B:`.
+
+## H-11 and H-12 in the Slint window (2026-11-25, Opus lane)
+
+Branch `slint/tm-mt`, merged with master `6ef597a`.
+
+- Fuzzy matching on Japanese: per-character tokens for kana, kanji and CJK
+  punctuation in word order, and a char-based Sørensen-Dice
+  (`strsim::sorensen_dice` 0.11 divides by byte length). English scores are
+  unchanged; a test compares them with strsim.
+- Every TM match carries its origin from its memory's type
+  (`tm_match::label_origins`).
+- `ConfirmRequest.target`: insert-and-confirm is one journalled operation.
+- Each confirmed line is one project TM unit, a repeat included. The self-test
+  step that expected a repeat not to be learned contradicted the H-12
+  storyboard and the H-40 MCP test; the step was changed, not the rule. A
+  re-confirm that changes nothing says so in the pane.
+
+Gates, Windows 11 (targets `D:\build\housecat\target-tm`, `target-tm-slint`):
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1630 passed, 0 failed |
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 14 passed, 0 failed |
+| `cargo build --release --manifest-path crates/housecat-slint/Cargo.toml` | finished |
+| `housecat-slint --selftest` (debug, `checks/selftest.sh`) | 9 of 9 journeys, 74 steps |
+
+Self-test history on this branch today: runs failed in H-12 three times
+(origin label; then a repeat expected not to be learned; then the pane not
+updated on an unchanged re-confirm) before the final pass. One run had every
+journey after H-31 fail because it ran against a binary that did not
+compile (the build step's failure was not checked); not counted.

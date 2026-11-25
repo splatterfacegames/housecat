@@ -10,6 +10,11 @@
 //! restore — lives in `services::archive`. The format-2 archive in
 //! `project_backup.rs` is untouched by this module; the two only meet at
 //! [`peek_format`].
+//!
+//! A format-3 archive has one of two table inventories: the 35 tables of
+//! [`TABLE_ORDER`], or those followed by the four Byron kit tables
+//! ([`TABLE_ORDER_KITS`]). [`table_inventory`] says why the kit tables are an
+//! extension of the inventory and not a new format number.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
@@ -325,13 +330,85 @@ pub const TABLE_ORDER: [&str; 35] = [
     "asset_retention_references",
 ];
 
+/// The four Byron kit tables (`services::byron_kit`), parents before
+/// children. Only the archive of a project that holds kit rows has members
+/// for them.
+pub const KIT_TABLES: [&str; 4] = ["byron_kits", "byron_segment_chunks", "byron_kit_records", "byron_notes"];
+
+/// The inventory of an archive that carries kits: [`TABLE_ORDER`] unchanged,
+/// then [`KIT_TABLES`].
+pub const TABLE_ORDER_KITS: [&str; 39] = [
+    "translation_memories",
+    "translation_units",
+    "glossaries",
+    "glossary_entries",
+    "projects",
+    "project_files",
+    "segments",
+    "clients",
+    "voice_profiles",
+    "character_cards",
+    "project_character_cards",
+    "character_card_revisions",
+    "speaker_card_links",
+    "rework_requests",
+    "style_references",
+    "project_tm_links",
+    "project_glossary_links",
+    "characters",
+    "character_phases",
+    "character_aliases",
+    "project_characters",
+    "character_phase_boundaries",
+    "translation_prompts",
+    "segment_revisions",
+    "operations",
+    "operation_changes",
+    "edit_drafts",
+    "operation_dispatches",
+    "operation_dispatch_legacy",
+    "preserved_documents",
+    "asset_versions",
+    "operation_project_provenance",
+    "draft_source_contexts",
+    "asset_owner_events",
+    "asset_retention_references",
+    "byron_kits",
+    "byron_segment_chunks",
+    "byron_kit_records",
+    "byron_notes",
+];
+
+/// The fixed table inventory a manifest with `tables` entries must list, or
+/// `None` when no inventory has that many. The arity stays pinned: exactly
+/// 35 tables, or exactly 39 with the kit tables, in exactly this order.
+///
+/// The kit tables extend the format-3 inventory instead of taking a new
+/// format number because of what the builds that predate them do with each.
+/// Their adapters send every archive whose format is not 3 to the format-2
+/// reader, which reports it as "manifest is corrupt": a false alarm about a
+/// good backup. A format-3 manifest with 39 tables reaches their format-3
+/// reader, which refuses it for what it is ("manifest lists 39 tables, the
+/// codec has 35") and restores nothing. A project without kit rows is still
+/// written with the 35 tables, exactly as before, so those builds go on
+/// reading it.
+pub fn table_inventory(tables: usize) -> Option<&'static [&'static str]> {
+    if tables == TABLE_ORDER.len() {
+        Some(&TABLE_ORDER)
+    } else if tables == TABLE_ORDER_KITS.len() {
+        Some(&TABLE_ORDER_KITS)
+    } else {
+        None
+    }
+}
+
 macro_rules! codec {
     ($name:literal, [$($key:literal),+], [$($column:expr),+ $(,)?]) => {
         TableCodec { name: $name, columns: &[$($column),+], key: &[$($key),+] }
     };
 }
 
-const CODECS: [TableCodec; 35] = [
+const CODECS: [TableCodec; 39] = [
     codec!("translation_memories", ["id"], [
         text("id"), text("name"), text_n("description"), text("tm_type"), text("source_lang"), text("target_lang"),
         text("created_at"), text("modified_at"), int("entry_count"), text_n("client_id"),
@@ -480,6 +557,24 @@ const CODECS: [TableCodec; 35] = [
     codec!("asset_retention_references", ["reference_id"], [
         text("reference_id"), text("project_id"), structured("asset"), text("owner_event_id"), structured("anchor"),
     ]),
+    // The Byron kit tables. Every column is carried as the text the
+    // database holds. `scope_json` and `row_json` are Byron's own JSON, and
+    // a fact's fingerprint is taken over the row as the kit delivered it, so
+    // neither is re-serialized through a typed codec.
+    codec!("byron_kits", ["id"], [
+        text("id"), text("project_id"), text("kit_path"), text("label"), text("scope_json"), text("generator"),
+        text("tree_sha256"), text_n("glossary_id"), text("imported_at"),
+    ]),
+    codec!("byron_segment_chunks", ["segment_id"], [
+        text("segment_id"), text("kit_id"), text("chunk_id"), text("position"), text("scene_id"),
+    ]),
+    codec!("byron_kit_records", ["kit_id", "kind", "record_id"], [
+        text("kit_id"), text("kind"), text("record_id"), text("row_json"), text_n("fingerprint"),
+    ]),
+    codec!("byron_notes", ["id"], [
+        text("id"), text("project_id"), text("kit_id"), text("target_kind"), text("target_id"), text("note"),
+        text_n("segment_id"), text_n("position"), text_n("excerpt"), text_n("fact_fingerprint"), text("created_at"),
+    ]),
 ];
 
 pub fn table_codec(name: &str) -> Option<&'static TableCodec> {
@@ -537,6 +632,23 @@ fn require_digest_text(row: &Row, table: &str, column: &str) -> ArchiveV3Result<
         return Err(invalid(format!("{table}.{column} is not a lowercase SHA-256 hex digest")));
     }
     Ok(())
+}
+
+fn require_nonempty_text(row: &Row, table: &str, column: &str) -> ArchiveV3Result<()> {
+    match row.get(column).and_then(Value::as_text) {
+        Some(text) if !text.is_empty() => Ok(()),
+        _ => Err(invalid(format!("{table}.{column} must be a nonempty string"))),
+    }
+}
+
+fn require_json_text(row: &Row, table: &str, column: &str) -> ArchiveV3Result<()> {
+    let text = row
+        .get(column)
+        .and_then(Value::as_text)
+        .ok_or_else(|| invalid(format!("{table}.{column} must be a string holding JSON")))?;
+    serde_json::from_str::<serde_json::Value>(text)
+        .map(|_| ())
+        .map_err(|e| invalid(format!("{table}.{column} is not JSON: {e}")))
 }
 
 fn structured_of<'a>(row: &'a Row, table: &str, column: &str) -> ArchiveV3Result<&'a serde_json::Value> {
@@ -719,6 +831,51 @@ fn validate_row_domain(codec: &TableCodec, row: &Row) -> ArchiveV3Result<()> {
             }
             let _: AssetKey = typed(structured_of(row, table, "asset")?, "asset")?;
             let _: RetentionAnchor = typed(structured_of(row, table, "anchor")?, "anchor")?;
+        }
+        // Kit rows. The identities HouseCat mints are canonical UUIDs; the
+        // ones Byron mints or keys by (chunk, scene, record and fact ids, and
+        // the `hc-` note id a returns file is keyed by) are opaque nonempty
+        // text, and the enumerations are the schema's CHECK constraints.
+        "byron_kits" => {
+            for column in ["id", "project_id"] {
+                require_uuid_text(row, table, column)?;
+            }
+            require_uuid_text_opt(row, table, "glossary_id")?;
+            require_digest_text(row, table, "tree_sha256")?;
+            for column in ["kit_path", "label"] {
+                require_nonempty_text(row, table, column)?;
+            }
+            require_json_text(row, table, "scope_json")?;
+        }
+        "byron_segment_chunks" => {
+            for column in ["segment_id", "kit_id"] {
+                require_uuid_text(row, table, column)?;
+            }
+            for column in ["chunk_id", "position", "scene_id"] {
+                require_nonempty_text(row, table, column)?;
+            }
+        }
+        "byron_kit_records" => {
+            require_uuid_text(row, table, "kit_id")?;
+            let kind = row.get("kind").and_then(Value::as_text).unwrap_or_default();
+            if !matches!(kind, "entity" | "alias" | "fact") {
+                return Err(invalid(format!("{table}.kind {kind:?} is not entity, alias or fact")));
+            }
+            require_nonempty_text(row, table, "record_id")?;
+            require_json_text(row, table, "row_json")?;
+        }
+        "byron_notes" => {
+            for column in ["project_id", "kit_id"] {
+                require_uuid_text(row, table, column)?;
+            }
+            require_uuid_text_opt(row, table, "segment_id")?;
+            let kind = row.get("target_kind").and_then(Value::as_text).unwrap_or_default();
+            if !matches!(kind, "fact" | "chunk") {
+                return Err(invalid(format!("{table}.target_kind {kind:?} is not fact or chunk")));
+            }
+            for column in ["id", "target_id", "note"] {
+                require_nonempty_text(row, table, column)?;
+            }
         }
         _ => {}
     }
@@ -1322,10 +1479,17 @@ pub fn validate_manifest(manifest: &Manifest) -> ArchiveV3Result<()> {
             manifest.dispatch_lineage.installed_schema
         )));
     }
-    if manifest.tables.len() != TABLE_ORDER.len() {
-        return Err(invalid(format!("manifest lists {} tables, the codec has {}", manifest.tables.len(), TABLE_ORDER.len())));
-    }
-    for (inventory, expected) in manifest.tables.iter().zip(TABLE_ORDER) {
+    // Two inventories and no other: the 35 tables, or the 35 followed by
+    // the four kit tables.
+    let Some(order) = table_inventory(manifest.tables.len()) else {
+        return Err(invalid(format!(
+            "manifest lists {} tables, the codec has {} (or {} with the Byron kit tables)",
+            manifest.tables.len(),
+            TABLE_ORDER.len(),
+            TABLE_ORDER_KITS.len()
+        )));
+    };
+    for (inventory, expected) in manifest.tables.iter().zip(order.iter().copied()) {
         if inventory.name != expected {
             return Err(invalid(format!("table inventory names {:?} where {expected:?} is expected (fixed order)", inventory.name)));
         }
@@ -1491,8 +1655,8 @@ pub fn write_archive(
     }
     let mut total: u64 = manifest_bytes.len() as u64;
     let mut total_rows: u64 = 0;
-    if tables.len() != TABLE_ORDER.len() {
-        return Err(invalid(format!("{} table members staged, {} required", tables.len(), TABLE_ORDER.len())));
+    if tables.len() != manifest.tables.len() {
+        return Err(invalid(format!("{} table members staged, {} required", tables.len(), manifest.tables.len())));
     }
     for ((name, bytes), inventory) in tables.iter().zip(&manifest.tables) {
         if *name != inventory.name {
@@ -1677,6 +1841,22 @@ pub fn read_archive(path: &Path, limits: &ArchiveLimits) -> ArchiveV3Result<Read
     }
     if zip.len() > limits.max_members {
         return Err(limit("member count", format!("{} members exceed {}", zip.len(), limits.max_members)));
+    }
+    // The format is checked before any member name is judged: an archive of
+    // another format is refused as that, not as a format-3 archive with
+    // names this format does not admit. Only the format is read here; a
+    // manifest that cannot be read at all is reported by the full parse
+    // below, after the name rules, as before.
+    if zip.file_names().any(|name| name == MANIFEST_MEMBER) {
+        if let Ok(bytes) = read_entry_bounded(&mut zip, MANIFEST_MEMBER, limits.max_manifest_bytes, limits) {
+            if let Ok(object) = serde_json::from_slice::<StrictObject>(&bytes) {
+                if let Some(format) = object.0.get("format").and_then(serde_json::Value::as_u64) {
+                    if format != u64::from(ARCHIVE_FORMAT) {
+                        return Err(ArchiveV3Error::UnsupportedFormat(u32::try_from(format).unwrap_or(u32::MAX)));
+                    }
+                }
+            }
+        }
     }
     let mut exact = HashSet::new();
     let mut folded = HashSet::new();
