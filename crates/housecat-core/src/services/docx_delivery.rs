@@ -45,6 +45,7 @@ use crate::parser::docx::{
 pub use crate::parser::docx::{DecodedDocxUnitBindingV1, DOCX_UNIT_BINDING_KEY};
 use crate::parser::{parsed_segment_to_model, ParserError};
 use crate::services::assets::{
+    record_file_source_in_tx,
     register_preserved_original_in_tx, PreservedOriginalRequest, StagedPaths,
 };
 
@@ -562,6 +563,11 @@ pub(crate) fn import_docx_preserved_with_failpoint(
         if let Some(fail_point) = after_segments {
             fail_point()?;
         }
+        // The package is also the file's ordinary source generation: every
+        // project file has one, and a backup requires it of a DOCX as of
+        // any other file. The preserved epoch below is the same bytes under
+        // their own identity.
+        record_file_source_in_tx(&tx, store, &mut staged, file_id, &bytes)?;
         Ok(register_preserved_original_in_tx(
             &tx,
             store,
