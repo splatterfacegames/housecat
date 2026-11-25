@@ -359,7 +359,7 @@ fn plural_check_and_export(app: &App, dir: &Path) -> Result<String, String> {
         check(written.contains(form), format!("the export has no {form}: {written}"))?;
     }
     Ok(format!("{summary}; exported both forms"))
-
+}
 
 const SELFTEST_KEY: &str = "hc-selftest-not-a-real-key-42";
 
