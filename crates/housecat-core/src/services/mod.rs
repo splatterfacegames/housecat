@@ -33,5 +33,6 @@ pub mod batch_edit;
 pub mod batch_jobs;
 pub mod checkpoints;
 pub mod drafts;
+pub mod onboarding;
 pub mod byron_kit;
 pub mod cards;

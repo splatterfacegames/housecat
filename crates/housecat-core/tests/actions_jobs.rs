@@ -242,3 +242,36 @@ fn a_kept_draft_comes_back_and_can_be_restored_or_discarded() {
     let kept = run(&w, "work_recovered", json!({ "project_id": w.project_id })).unwrap();
     assert!(kept["drafts"].as_array().unwrap().is_empty(), "{kept}");
 }
+
+#[test]
+fn starting_a_project_links_the_master_read_only_and_makes_its_own_memory_once() {
+    let w = world();
+    let master = run(&w, "tm_create", json!({ "name": "My career TM", "source_lang": "en", "target_lang": "ja", "tm_type": "master" })).unwrap();
+    let path = w._dir.path().join("lantern-street");
+    let call = json!({ "name": "Lantern Street", "source_lang": "en", "target_lang": "ja", "path": path, "master_tm_id": master["id"] });
+    let mut preview = call.clone();
+    preview["dry_run"] = json!(true);
+    run(&w, "project_start", preview).unwrap();
+    assert!(!path.exists() || std::fs::read_dir(&path).unwrap().next().is_none(), "a dry run made the project");
+
+    let started = run(&w, "project_start", call.clone()).unwrap();
+    assert_eq!(started["changed"], true, "{started}");
+    assert_eq!(started["master_linked"], true);
+    let project_id = started["project"]["id"].clone();
+    let links = run(&w, "project_tm_links", json!({ "project_id": project_id })).unwrap();
+    let links = links.as_array().cloned().unwrap_or_else(|| links["links"].as_array().cloned().unwrap_or_default());
+    assert_eq!(links.len(), 2, "{links:?}");
+    let master_link = links.iter().find(|link| link["tm_id"] == master["id"]).expect("master linked");
+    assert_eq!(master_link["read_only"], true);
+    let own = links.iter().find(|link| link["tm_id"] == started["project_tm_id"]).expect("own memory linked");
+    assert_eq!(own["read_only"], false);
+    let checkpoints = run(&w, "checkpoint_list", json!({ "project_id": project_id })).unwrap();
+    assert_eq!(checkpoints["checkpoints"][0]["note"], "Project created");
+
+    let again = run(&w, "project_start", call).unwrap();
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(again["project_tm_id"], started["project_tm_id"]);
+    let other = run(&w, "tm_create", json!({ "name": "Not career", "source_lang": "en", "target_lang": "ja" })).unwrap();
+    let refused = run(&w, "project_start", json!({ "name": "X", "source_lang": "en", "target_lang": "ja", "path": w._dir.path().join("x"), "master_tm_id": other["id"] })).unwrap_err();
+    assert!(refused.error.contains("not a master"), "{refused:?}");
+}

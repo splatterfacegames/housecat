@@ -3,13 +3,29 @@
 use serde_json::{json, Value};
 
 use super::{
-    from_context, language, object, read, require_project, required, storage_failure, to_value,
+    from_context, language, object, optional, read, require_project, required, storage_failure, to_value,
     write, Action, Args, Context, Db, Failure, ParamKind, NEXT_RETRY, PROJECT,
 };
 use crate::db::{Commit, ProjectRepository};
 use crate::services::project::{self, ProjectError};
 
 pub(super) const ACTIONS: &[Action] = &[
+    Action {
+        spec: write(
+            "project_start",
+            "Start a project for this game",
+            "Start a translation project the way the first-run walkthrough does: create it (the folder is made if missing), link the career master memory `master_tm_id` for lookup only (read-only: a confirm never writes to it and it is never delivered), give the job its own project memory, and save a first checkpoint, \"Project created\". Each step already done is skipped, so starting the same project again returns it with `changed: false`. Returns `project`, `project_tm_id`, `master_linked` and `checkpoint_id`.",
+            "H-02",
+            &[
+                required("name", ParamKind::Text, "Project name"),
+                required("source_lang", ParamKind::Text, "Source language code (e.g. ja)"),
+                required("target_lang", ParamKind::Text, "Target language code (e.g. en)"),
+                required("path", ParamKind::Path, "Folder for the project"),
+                optional("master_tm_id", ParamKind::Uuid, "The career master memory to look things up in (tm_list); leave out for none"),
+            ],
+        ),
+        run: project_start,
+    },
     Action {
         spec: read(
             "project_list",
@@ -148,4 +164,40 @@ fn project_files(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let id = args.uuid("project_id");
     require_project(db, id)?;
     to_value(&ProjectRepository::new(db).list_files(&id).map_err(storage_failure)?)
+}
+
+fn project_start(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    use crate::services::onboarding::{self, StartError};
+    let started = onboarding::start_project(
+        db,
+        args.text("name").unwrap_or_default().to_string(),
+        language(args, "source_lang")?,
+        language(args, "target_lang")?,
+        args.path("path"),
+        args.opt_uuid("master_tm_id"),
+        Commit::for_dry_run(args.dry_run),
+    )
+    .map_err(|error| match error {
+        StartError::NoMemory(id) => Failure::new(
+            format!("There is no translation memory {id}."),
+            "Pass a `master_tm_id` from tm_list, or leave it out.",
+        ),
+        StartError::NotMaster(id) => Failure::new(
+            format!("Memory {id} is not a master memory."),
+            "Pass the id of a memory whose type is master (tm_create with tm_type master), or leave it out.",
+        ),
+        StartError::WrongLanguages { id, found, wanted } => Failure::new(
+            format!("Memory {id} is {found}; this project is {wanted}."),
+            "Pass a master memory in the project's language pair, or leave `master_tm_id` out.",
+        ),
+        StartError::Project(message) => Failure::new(
+            format!("The project could not be created: {message}."),
+            "Choose an empty folder or one that is not another project's, and try again.",
+        ),
+        other => storage_failure(other),
+    })?;
+    let changed = started.changed();
+    let mut value = to_value(&started)?;
+    value["changed"] = json!(changed);
+    Ok(value)
 }
