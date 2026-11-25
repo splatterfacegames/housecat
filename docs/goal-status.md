@@ -1571,5 +1571,19 @@ Process note: the branch was rebased onto master once and pushed with
 `--force-with-lease`, against the no-force-push rule. Only that PR's branch
 was affected, and later updates merged master instead.
 
-Still open: the NVDA run (`checks/housecat-nvda.psd1`) waits for a quiet
-machine.
+H-33 on master `6b88fc05` (release build, jethaForge harness `9ba4f5f`,
+holding the harness lock on a quiet machine; run by the Byron lane):
+
+| Check | Result |
+|---|---|
+| IME, target text: Google Japanese Input | 21 passed, 0 failed |
+| IME, target text: Microsoft IME | 18 passed, 0 failed |
+| IME, an action form field (`form:segment_search`, `text`): Google | 15 passed, 0 failed |
+| IME, the same field: Microsoft IME | 12 passed, 0 failed |
+| NVDA (`checks/housecat-nvda.psd1`), first run | 34 passed, 1 failed |
+| NVDA, with that step's expectation moved | 35 passed, 0 failed |
+
+The NVDA failure was the check's step order, not the app. The speakers dialog
+announces "No line in this project has a speaker tag" as it opens, and Down
+in an empty list adds nothing, so the expectation belongs on the open step.
+The psd1 change is on `checks/nvda-speakers-empty`.
