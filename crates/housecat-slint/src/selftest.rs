@@ -2299,6 +2299,9 @@ fn misspelling_is_marked(app: &App, _dir: &Path) -> Result<String, String> {
             Ok("this system has no spell checker for en; nothing is marked".into())
         }
     }
+}
+
+// ---------------------------------------------------------------------------
 // H-35, H-36, H-37: the Kits view
 // ---------------------------------------------------------------------------
 
