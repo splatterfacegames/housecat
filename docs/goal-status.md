@@ -1297,13 +1297,22 @@ existing `.pre-v11` is never overwritten.
 Gates, run from the worktree root with `CARGO_TARGET_DIR=D:\build\housecat\target-v11`
 and `-j 6` (a `dist/index.html` stub for the Tauri crate):
 
-- `cargo test --workspace --locked --no-fail-fast`: **1652 passed, 0 failed**
-  (`housecat-core` lib 1356, its integration tests 102, `housecat-headless`
-  111 including `mcp_stdio`, `housecat` (Tauri) 83).
-- `cargo clippy --workspace --locked`: no warning on a line this branch adds
-  or changes (the 94 reported are all on lines that predate it).
+- `cargo test --workspace --locked --no-fail-fast`, before merging master:
+  **1652 passed, 0 failed** (`housecat-core` lib 1356, its integration tests
+  102, `housecat-headless` 111 including `mcp_stdio`, `housecat` (Tauri) 83).
+  After merging master (fdd6821, registry-3 and slint/tm-mt): **1657 passed,
+  1 failed**: `services::assets::tests::a_second_producer_for_the_same_project_waits_for_the_lease_and_never_interleaves`,
+  a timing test (a 100 ms head start between two threads that each open the
+  database) that lost its race while another lane was building; run alone
+  it passed 3 times out of 3.
+- `cargo clippy --workspace --locked` (before the merge): no warning on a line
+  this branch adds or changes (the 94 reported are all on lines that predate
+  it). The merge's only code change from this branch is one line in
+  `tm_match::label_origins` (`TmType::match_origin`, so master's new
+  exhaustive match covers `Client`).
 - `cargo check --manifest-path crates/housecat-slint/Cargo.toml --locked`
-  (`target-v11-slint`): @@SLINT11@@
+  (`target-v11-slint`): passes, before and after the merge; nothing needed
+  changing there.
 - `src/types/generated/*.ts` and `src-tauri/gen/schemas/*.json` were line-ending
   noise only after the test run and were restored.
 
