@@ -396,6 +396,22 @@ mod tests {
         "obsidian_import",
         "package_import",
         "package_export",
+        "segment_ask_llm",
+        "segment_draft_in_character",
+        "card_branch_create",
+        "card_branch_list",
+        "card_branch_diff",
+        "card_branch_merge",
+        "segment_review_set",
+        "lqa_issue_add",
+        "lqa_issue_resolve",
+        "lqa_report",
+        "lqa_report_export",
+        "segment_context_cues",
+        "segment_context_cue_set",
+        "sync_bundle_export",
+        "sync_bundle_inspect",
+        "sync_bundle_import",
         "project_folder_scan",
         "project_alert_dismiss",
         "tm_create",
@@ -515,10 +531,10 @@ mod tests {
     /// `settings_get`, `settings_set` and `settings_test_provider`: 118.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 129);
-        assert_eq!(EXPECTED.len(), 129);
+        assert_eq!(tools().len(), 145);
+        assert_eq!(EXPECTED.len(), 145);
         assert_eq!(hand_written_tools().len(), 1);
-        assert_eq!(housecat_core::services::actions::all().len(), 128);
+        assert_eq!(housecat_core::services::actions::all().len(), 144);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

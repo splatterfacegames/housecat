@@ -1782,3 +1782,21 @@ Branch `core/obsidian-and-byron-delivery` (128 registry actions, 129 MCP tools).
 |---|---|
 | `cargo test --workspace --locked --no-fail-fast` | 1630 passed, 0 failed (27 test binaries) |
 | `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |
+
+## Heavy backend "Later" journeys (2026-11-26)
+
+Branch `core/later-backend-journeys` (144 registry actions, 145 MCP tools).
+
+- **H-18 Ask an LLM about a line (`segment_ask_llm`):** `services::llm_assist::ask_llm_about_segment` assembles strictly scoped inert JSON context (source, current target, speaker character card brief, matching project glossary terms, top voice-scoped TM matches) with prompt-injection defense; preview-gated via `dry_run`, strictly advisory (`changed: false`, never mutates any segment).
+- **H-25 Draft lines in character (`segment_draft_in_character`):** `services::llm_assist::draft_in_character` generates 1–5 candidate lines strictly in the speaker's character voice using their card, same-phase approved example lines (`voice::few_shot_examples`), glossary hints, and optional translator direction; preview-gated via `dry_run`, strictly advisory (`changed: false`, never auto-inserts).
+- **H-27 Alternative character versions (`card_branch_create`, `card_branch_list`, `card_branch_diff`, `card_branch_merge`):** `services::card_branches` forks character cards into named variant takes (e.g., `polite` vs `rough-take`) stored with branch provenance inside `extensions.housecat.branch` (zero DDL/archive changes), computes field-by-field side-by-side diffs with `parent_advanced` detection, and merges selected or all changed fields cleanly back into parent card revisions.
+- **H-28 Local review, LQA/MQM scoring & export (`segment_review_set`, `lqa_issue_add`, `lqa_issue_resolve`, `lqa_report`, `lqa_report_export`):** `services::lqa` manages review states (`reviewed`, `approved`, `rejected`, `translated`) + reviewer notes, records structured MQM issues in `segments.metadata.properties["housecat:lqa_issues"]`, computes deterministic MQM scores, and exports JSON/CSV reports (refusing `.byron` destinations & symlinks).
+  - *Open product defaults for Jetha's review:* MQM severity weights `minor = 1`, `major = 5`, `critical = 25`; formula `clamp(100 - weighted_penalties / max(words, 1) * 1000, 0, 100)`; default `pass_threshold = 95.0` (overridable per call).
+- **H-34 Show line in the game (`segment_context_cues`, `segment_context_cue_set`):** `services::context_cues` extracts and updates per-segment visual/screenshot, audio/voice-clip, scene reference, speaker pose, UI region, and context notes metadata (from both HouseCat `housecat:cue_*` and common parser-imported keys), resolving relative attachments safely inside the project root and refusing path traversal.
+- **H-41 Teammate & device sync foundation (`sync_bundle_export`, `sync_bundle_inspect`, `sync_bundle_import`):** `services::sync` exports deterministic `housecat-sync-v1` JSON bundles with content SHA-256 verification and imports them with conflict detection and explicit conflict policies (`flag_review` default preserves local target + records incoming target in warning note, `keep_local`, `take_incoming`).
+  - *Open product choice for Jetha:* transport / cloud hosting backend (LAN, Git remote, object store, or sync relay) — this PR delivers the transport-agnostic deterministic bundle & merge foundation.
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1635 passed, 0 failed (28 test binaries) |
+| `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |
