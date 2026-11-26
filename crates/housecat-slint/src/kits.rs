@@ -68,6 +68,14 @@ pub struct Kits {
     pub changes: Vec<String>,
 }
 
+impl Kits {
+    pub fn current_id(&self) -> Option<&str> {
+        self.current
+            .and_then(|idx| self.kits.get(idx))
+            .map(|(id, _)| id.as_str())
+    }
+}
+
 fn text(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -124,10 +132,14 @@ impl App {
                 return;
             }
         }
+        self.window.set_storylines_open(false);
+        self.window.set_history_open(false);
+        self.window.set_backup_open(false);
         if !self.window.get_kits_open() {
             self.refresh_kits(None);
             self.window.set_kits_open(true);
         }
+        self.window.set_active_view("kits".into());
         self.window.invoke_focus_kits();
     }
 
@@ -137,6 +149,7 @@ impl App {
             return;
         }
         self.window.set_kits_open(false);
+        self.window.set_active_view("editor".into());
         self.window.invoke_focus_grid();
     }
 
@@ -235,6 +248,8 @@ impl App {
             self.window.set_current_kit_change(-1);
             self.window.set_kit_diff_summary("".into());
             self.window.set_kit_diff_failed(false);
+            self.window.set_kit_upgrade_result("".into());
+            self.window.set_kit_upgrade_failed(false);
             self.window.set_kit_note_result("".into());
             self.window.set_kit_returns_result("".into());
         }
@@ -588,6 +603,82 @@ impl App {
                 self.window.set_kit_diff_failed(false);
             }
             Err(message) => fail(message),
+        }
+    }
+
+    /// Upgrade the open kit to a newer Byron kit folder, carrying translations
+    /// across unchanged chunk IDs (`kit_upgrade`, H-36).
+    pub fn upgrade_kit(&self) {
+        let fail = |message: String| {
+            self.window.set_kit_upgrade_result(message.into());
+            self.window.set_kit_upgrade_failed(true);
+        };
+        let Some(kit) = self.current_kit_id() else {
+            fail("Select an imported kit first.".into());
+            return;
+        };
+        let newer = self.window.get_kit_newer_path().trim().to_string();
+        if newer.is_empty() {
+            fail("Choose the newer Byron kit folder first.".into());
+            return;
+        }
+        if !self.flush() {
+            return;
+        }
+        match self.kit_action("kit_upgrade", json!({ "kit_id": kit, "new": newer })) {
+            Ok(result) => {
+                let said = if result["changed"] == Value::Bool(false) {
+                    "This newer kit is already imported; nothing changed.".to_string()
+                } else {
+                    format!(
+                        "Upgraded: {} carried by chunk ID · {} flagged to review · {} new · {} notes carried.",
+                        result["carried_segments"].as_u64().unwrap_or(0),
+                        result["flagged_for_review"].as_u64().unwrap_or(0),
+                        result["new_segments"].as_u64().unwrap_or(0),
+                        result["carried_notes"].as_u64().unwrap_or(0),
+                    )
+                };
+                self.refresh_lists();
+                self.model.notify.reset();
+                self.show_row(self.window.get_current_row().max(0) as usize);
+                self.refresh_kits(result["new_kit_id"].as_str());
+                self.refresh_storylines();
+                self.window.set_kit_upgrade_result(said.into());
+                self.window.set_kit_upgrade_failed(false);
+            }
+            Err(message) => fail(message),
+        }
+    }
+
+    pub fn browse_kit_path(&self) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose a Byron translator kit folder")
+            .pick_folder()
+        {
+            self.window
+                .set_kit_path(folder.to_string_lossy().as_ref().into());
+        }
+    }
+
+    pub fn browse_kit_returns_path(&self) {
+        if let Some(file) = rfd::FileDialog::new()
+            .set_title("Save Byron translator returns (JSONL)")
+            .set_file_name("translator-returns.jsonl")
+            .add_filter("Translator returns", &["jsonl"])
+            .save_file()
+        {
+            self.window
+                .set_kit_returns_path(file.to_string_lossy().as_ref().into());
+        }
+    }
+
+    pub fn browse_kit_newer_path(&self) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose the newer Byron kit folder")
+            .pick_folder()
+        {
+            self.window
+                .set_kit_newer_path(folder.to_string_lossy().as_ref().into());
         }
     }
 

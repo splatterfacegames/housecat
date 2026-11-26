@@ -1,7 +1,7 @@
-// The plural forms pane (journey H-10). Shown under the target editor when
-// the open segment is a plural entry: one field per form, each saved on its
-// own, then what the locale check says and a preview with real counts.
-import { Theme, Label, TextField, Button, ButtonVariant, ControlSize } from "@jethaforge";
+// The plural forms pane (journey H-10, matching H-10.png): every form of the
+// open segment with mono form badges, per-form editor + Save, and a sunken
+// "PREVIEW WITH A COUNT" well showing locale validation and real-count previews.
+import { Theme, Icons, Label, TextField, Button, ButtonVariant, ControlSize, Badge, BadgeTone, SectionHeader } from "@jethaforge";
 import { PaneTitle } from "parts.slint";
 
 export struct PluralFormView {
@@ -12,7 +12,7 @@ export struct PluralFormView {
     text: string,
 }
 
-export component PluralPane inherits VerticalLayout {
+export component PluralPane inherits Rectangle {
     in property <string> summary;
     in property <[PluralFormView]> forms;
     in property <[string]> notes;
@@ -20,39 +20,83 @@ export component PluralPane inherits VerticalLayout {
     callback form-edited(index: int, text: string);
     callback form-saved(index: int);
 
-    PaneTitle { text: "Plural forms"; hint: root.summary + " · Enter saves a form"; }
-    for form[index] in root.forms: HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        padding-top: 4px;
-        spacing: 8px;
-        Label { width: 120px; text: form.label; font-size: 11px; vertical-alignment: center; }
-        Label { width: 200px; text: form.source; font-size: 11px; color: Theme.color.text-muted; overflow: elide; vertical-alignment: center; }
-        field := TextField {
-            horizontal-stretch: 1;
-            label: "Plural " + form.label;
-            text: form.text;
-            read-only: root.read-only;
-            size: ControlSize.sm;
-            edited(text) => { root.form-edited(index, text); }
-            accepted(text) => { root.form-saved(index); }
+    background: Theme.color.surface;
+    min-height: body.preferred-height;
+    preferred-height: body.preferred-height;
+
+    body := VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 1px; background: Theme.color.border; }
+        PaneTitle {
+            text: "Plural forms";
+            icon: Icons.list;
+            note: root.summary;
+            note-good: true;
+            hint: "Enter saves a form";
         }
-        Button {
-            text: "Save form " + index;
-            variant: ButtonVariant.outline;
-            size: ControlSize.sm;
-            enabled: !root.read-only;
-            clicked => { root.form-saved(index); }
-        }
-    }
-    for note in root.notes: HorizontalLayout {
-        padding-left: 10px;
-        Label {
-            text: note;
-            font-size: 11px;
-            color: Theme.color.text-muted;
-            accessible-role: text;
-            accessible-label: note;
+        VerticalLayout {
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 6px;
+
+            for form[index] in root.forms: HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Badge {
+                    text: form.label;
+                    tone: BadgeTone.info;
+                    mono: true;
+                    compact: true;
+                }
+                Label {
+                    width: 180px;
+                    text: form.source;
+                    font-size: 11px;
+                    color: Theme.color.text-muted;
+                    overflow: elide;
+                }
+                field := TextField {
+                    horizontal-stretch: 1;
+                    label: "Plural " + form.label;
+                    text: form.text;
+                    read-only: root.read-only;
+                    size: ControlSize.sm;
+                    edited(text) => { root.form-edited(index, text); }
+                    accepted(text) => { root.form-saved(index); }
+                }
+                Button {
+                    text: "Save form " + index;
+                    variant: ButtonVariant.outline;
+                    size: ControlSize.sm;
+                    enabled: !root.read-only;
+                    clicked => { root.form-saved(index); }
+                }
+            }
+
+            if root.notes.length > 0: Rectangle {
+                border-radius: Theme.radius-sm;
+                background: Theme.color.surface-sunken;
+                border-width: 1px;
+                border-color: Theme.color.border-subtle;
+                min-height: preview-col.preferred-height;
+                preferred-height: preview-col.preferred-height;
+                preview-col := VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    SectionHeader { title: "PREVIEW WITH A COUNT"; }
+                    for note in root.notes: Label {
+                        text: note;
+                        font-size: 11px;
+                        font-family: Theme.font-mono;
+                        color: Theme.color.text-muted;
+                        overflow: elide;
+                        accessible-role: text;
+                        accessible-label: note;
+                    }
+                }
+            }
         }
     }
 }

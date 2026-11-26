@@ -1,31 +1,20 @@
-// The Kits view (journeys H-35, H-36, H-37): a Byron kit opened without
-// touching it, compared with a newer one, and the translator's notes sent
-// back to the author.
+// The Kits view (journeys H-35, H-36, H-37, matching H-35.png, H-36.png, H-37.png):
+// a Byron kit opened read-only without touching it, compared & upgraded against a
+// newer kit (`kit_upgrade` carrying translations across unchanged chunk IDs), and
+// translator notes exported back to the author.
 //
-// The view holds no data of its own. Every list and result is a property the
-// Rust side fills from the registry's kit actions (`kit_import`, `kit_list`,
-// `kit_segment_list`, `kit_record_list`, `kit_note_add`, `kit_note_list`,
-// `kit_note_delete`, `kit_diff`, `returns_export`).
-//
-// Keyboard: Tab walks the kits, the kit folder field, the kit's segments,
-// its facts and entities, what a note is about, the note, the notes, the
-// returns path, the newer kit field and the changed segments. In a list, Up
-// and Down move. Enter on a segment opens it in the translation; Enter on a
-// fact goes to the note. Left and Right change what the note is about.
-// Delete on a note deletes it. Enter in a field does what its label says.
-// Escape leaves the view.
+// Preserves exact `focus-name` strings ("kits", "kit-path", "segments", "records",
+// "about", "note", "notes", "returns-path", "newer-path", "changes") and single-Tab
+// traversal from `about` to `note` for H-35..H-37 self-tests!
 import { ListView } from "std-widgets.slint";
-import { Theme, Label, Paragraph, Announcement, TextField, ControlSize } from "@jethaforge";
+import { Theme, Icons, Label, Paragraph, Announcement, TextField, Button, ButtonVariant, ControlSize, Badge, BadgeTone, Banner, BannerTone, CalloutCard, SplitHandle, SplitOrientation, EmptyState } from "@jethaforge";
 import { ListEntry, PaneTitle } from "parts.slint";
 
-/// A list driven from the keyboard: the focus stays on the list while the
-/// selection moves, and each row arrived at is announced.
 component KitList inherits FocusScope {
     in property <[ListEntry]> entries;
     in property <int> current: -1;
     in property <string> list-label;
     in property <string> empty-text;
-    /// What Enter (or Delete) does, for the accessible description.
     in property <string> keys-do;
     in property <bool> takes-delete;
     callback chosen(index: int);
@@ -50,7 +39,7 @@ component KitList inherits FocusScope {
         height: parent.height;
         accessible-label: root.list-label + ", " + root.entries.length + " rows";
         for entry[index] in root.entries: Rectangle {
-            height: 40px;
+            height: 44px;
             background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
             accessible-role: list-item;
             accessible-label: entry.title + ", " + entry.detail;
@@ -59,18 +48,28 @@ component KitList inherits FocusScope {
             accessible-item-selected: index == root.current;
             accessible-action-default => { root.chosen(index); }
             touch := TouchArea {
+                mouse-cursor: pointer;
                 clicked => {
                     root.focus();
                     root.chosen(index);
                 }
                 double-clicked => { root.activated(index); }
             }
+            if index == root.current: Rectangle {
+                x: 0px;
+                y: 4px;
+                width: 3px;
+                height: max(0px, parent.height - 8px);
+                border-radius: 1.5px;
+                background: Theme.color.accent;
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
             VerticalLayout {
-                padding-left: 10px;
+                padding-left: 12px;
                 padding-right: 10px;
                 alignment: center;
                 spacing: 2px;
-                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
+                Label { text: entry.title; font-size: 12px; font-weight: index == root.current ? 600 : 500; overflow: elide; accessible-role: none; }
                 Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
             }
         }
@@ -79,25 +78,21 @@ component KitList inherits FocusScope {
     Announcement {
         text: root.current >= 0 && root.current < root.entries.length ? root.entries[root.current].title + ", " + root.entries[root.current].detail : "";
     }
-    if root.entries.length == 0: Paragraph {
-        x: 10px;
-        y: 10px;
-        width: parent.width - 20px;
-        text: root.empty-text;
-        font-size: 11px;
-        color: Theme.color.text-muted;
+    if root.entries.length == 0: EmptyState {
+        width: parent.width;
+        icon: Icons.package;
+        description: root.empty-text;
     }
 }
 
-/// What a note is about: the segment, its chunk, or a fact. Left and Right
-/// change it.
+/// Segmented-control-styled single-FocusScope target chooser: Left/Right cycle
+/// between Segment / Chunk / Fact, and one Tab moves directly to the Note field.
 component AboutChoice inherits FocusScope {
-    /// 0 the segment, 1 its chunk, 2 the fact.
     in property <int> about;
     in property <string> target-label;
     callback changed(about: int);
     private property <[string]> names: ["The segment", "Its chunk", "The fact"];
-    height: 52px;
+    height: 56px;
     accessible-role: groupbox;
     accessible-label: "Note about: " + root.names[root.about] + ". " + root.target-label;
     accessible-description: "Left and Right change what the note is about";
@@ -107,42 +102,45 @@ component AboutChoice inherits FocusScope {
         reject
     }
     VerticalLayout {
-        spacing: 4px;
+        spacing: 5px;
         HorizontalLayout {
-            spacing: 6px;
-            Label { text: "About"; font-size: 12px; vertical-alignment: center; accessible-role: none; }
-            for name[index] in root.names: Rectangle {
-                height: 24px;
-                border-radius: 4px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Label { text: "About"; font-size: 11px; font-weight: 600; color: Theme.color.text-muted; accessible-role: none; }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                border-radius: Theme.radius-md;
+                background: Theme.color.surface-sunken;
                 border-width: 1px;
-                border-color: index == root.about ? Theme.color.accent : Theme.color.border;
-                background: index == root.about ? Theme.color.accent-subtle : transparent;
-                accessible-role: none;
-                TouchArea { clicked => { root.focus(); root.changed(index); } }
-                Label { text: name; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+                border-color: root.has-focus ? Theme.color.accent : Theme.color.border;
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    for name[index] in root.names: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        border-width: index == root.about ? 1px : 0px;
+                        border-color: Theme.color.border;
+                        background: index == root.about ? Theme.color.surface-raised : transparent;
+                        accessible-role: none;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.changed(index); } }
+                        Label {
+                            text: name;
+                            font-size: 11px;
+                            font-weight: index == root.about ? 600 : 500;
+                            color: index == root.about ? Theme.color.text : Theme.color.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
             }
         }
-        Label { text: root.target-label; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+        Label { text: root.target-label; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
     }
     if root.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
-}
-
-/// What an action said, or why it was refused.
-component Said inherits Rectangle {
-    in property <string> text;
-    in property <bool> failed;
-    in property <string> done-words: "Done: ";
-    visible: root.text != "";
-    accessible-role: AccessibleRole.text;
-    accessible-label: (root.failed ? "Not done: " : root.done-words) + root.text;
-    min-height: root.text == "" ? 0px : said.preferred-height;
-    said := Paragraph {
-        width: parent.width;
-        text: root.text;
-        font-size: 11px;
-        color: root.failed ? Theme.color.danger : Theme.color.text-muted;
-        accessible-role: none;
-    }
 }
 
 export component KitsView inherits Rectangle {
@@ -157,7 +155,6 @@ export component KitsView inherits Rectangle {
     in property <[ListEntry]> records;
     in property <int> current-record: -1;
     in property <int> note-about;
-    /// "Segment 3 · chunk ch_…", the thing the note will be about.
     in property <string> note-target;
     in-out property <string> note-text <=> note.text;
     in property <string> note-result;
@@ -170,10 +167,12 @@ export component KitsView inherits Rectangle {
     in-out property <string> newer-path <=> newer.text;
     in property <string> diff-summary;
     in property <bool> diff-failed;
+    in property <string> upgrade-result;
+    in property <bool> upgrade-failed;
     in property <[ListEntry]> changes;
     in property <int> current-change: -1;
 
-    /// Which control has the keyboard, by name, for the self-test.
+    /// Exact focus-name strings preserved for H-35..H-37 self-test.
     out property <string> focus-name: kit-list.has-focus ? "kits"
         : path.has-focus ? "kit-path"
         : segment-list.has-focus ? "segments"
@@ -187,7 +186,11 @@ export component KitsView inherits Rectangle {
         : "";
 
     callback kit-chosen(index: int);
+    callback browse-kit-path();
     callback import-requested();
+    callback open-story-lines();
+    callback run-kit-qa();
+    callback deliver-byron();
     callback segment-chosen(index: int);
     callback segment-activated(index: int);
     callback record-chosen(index: int);
@@ -195,8 +198,11 @@ export component KitsView inherits Rectangle {
     callback note-requested();
     callback note-chosen(index: int);
     callback note-delete-requested(index: int);
+    callback browse-returns-path();
     callback returns-requested();
+    callback browse-newer-path();
     callback compare-requested();
+    callback upgrade-requested();
     callback change-chosen(index: int);
     callback close-requested();
 
@@ -204,6 +210,10 @@ export component KitsView inherits Rectangle {
     public function focus-note() { note.focus-input(); }
 
     private property <bool> has-kit: root.current-kit >= 0;
+    private property <length> left-width: 256px;
+    private property <length> right-width: 400px;
+    private property <length> seg-height: 360px;
+    private property <length> notes-height: 410px;
 
     background: Theme.color.canvas;
 
@@ -215,147 +225,344 @@ export component KitsView inherits Rectangle {
             reject
         }
 
+        // Resizable 3-column layout so nothing crushes even at 1024×700, while
+        // keeping all 10 keyboard-navigable controls mounted simultaneously.
         HorizontalLayout {
-            // The project's kits, and the import.
+            width: 100%;
+            height: 100%;
+
+            // Column 1: Imported kits & read-only import
             VerticalLayout {
-                width: 250px;
-                PaneTitle { text: "Byron kits"; hint: "Esc back"; }
+                width: root.left-width;
+                PaneTitle {
+                    text: "Byron kits";
+                    icon: Icons.package;
+                    note: root.kits.length > 0 ? "" + root.kits.length : "";
+                    note-good: true;
+                    hint: "Esc back";
+                }
                 kit-list := KitList {
                     vertical-stretch: 1;
                     entries: root.kits;
                     current: root.current-kit;
                     list-label: "Imported kits";
-                    empty-text: root.project-open ? "No kit is imported into this project yet. Type the kit folder Byron exported below." : "Open a project to see its kits.";
+                    empty-text: root.project-open ? "No kit imported yet. Choose a Byron kit folder below." : "Open a project to see its kits.";
                     chosen(index) => { root.kit-chosen(index); }
                 }
+                if root.has-kit: HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+                    Button {
+                        horizontal-stretch: 1;
+                        text: "Story Lines";
+                        left-icon: Icons.story-lines;
+                        variant: ButtonVariant.secondary;
+                        size: ControlSize.xs;
+                        clicked => { root.open-story-lines(); }
+                    }
+                    Button {
+                        horizontal-stretch: 1;
+                        text: "Kit QA";
+                        left-icon: Icons.shield-check;
+                        variant: ButtonVariant.outline;
+                        size: ControlSize.xs;
+                        clicked => { root.run-kit-qa(); }
+                    }
+                    Button {
+                        horizontal-stretch: 1;
+                        text: "Deliver";
+                        left-icon: Icons.download;
+                        variant: ButtonVariant.outline;
+                        size: ControlSize.xs;
+                        clicked => { root.deliver-byron(); }
+                    }
+                }
                 Rectangle { height: 1px; background: Theme.color.border; }
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    path := TextField {
-                        label: "Import a kit folder";
+                    padding: Theme.space-3;
+                    spacing: Theme.space-2;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cross-axis-alignment: end;
+                        path := TextField {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            label: "Import a kit folder";
+                            size: ControlSize.sm;
+                            enabled: root.project-open;
+                            placeholder: "Byron kit folder";
+                            helper-text: "Read-only. Author archives are refused.";
+                            accepted(text) => { root.import-requested(); }
+                        }
+                        VerticalLayout {
+                            padding-bottom: 18px;
+                            Button {
+                                text: "…";
+                                left-icon: Icons.folder-open;
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.sm;
+                                enabled: root.project-open;
+                                clicked => { root.browse-kit-path(); }
+                            }
+                        }
+                    }
+                    Button {
+                        text: "Import kit";
+                        variant: ButtonVariant.primary;
                         size: ControlSize.sm;
                         enabled: root.project-open;
-                        placeholder: "The folder Byron's kit export wrote";
-                        helper-text: "Enter imports. The kit is only read; an archive is refused.";
-                        accepted(text) => { root.import-requested(); }
+                        clicked => { root.import-requested(); }
                     }
-                    Said { text: root.import-result; failed: root.import-failed; done-words: "Imported: "; }
+                    if root.import-result != "": Banner {
+                        compact: true;
+                        tone: root.import-failed ? BannerTone.danger : BannerTone.success;
+                        body: root.import-result;
+                    }
                 }
             }
-            Rectangle { width: 1px; background: Theme.color.border; }
 
-            // What the kit delivered.
+            SplitHandle {
+                orientation: SplitOrientation.horizontal;
+                size <=> root.left-width;
+                min-size: 210px;
+                max-size: 340px;
+                default-size: 256px;
+                label: "Resize kits rail";
+            }
+
+            // Column 2: Kit segments & facts/entities
             VerticalLayout {
                 horizontal-stretch: 1;
-                min-width: 0px;
-                PaneTitle { text: "Segments and chunk ids"; hint: "Enter translates the line"; }
-                segment-list := KitList {
-                    vertical-stretch: 1;
-                    entries: root.segments;
-                    current: root.current-segment;
-                    list-label: "Kit segments";
-                    keys-do: "Enter opens the line in the translation.";
-                    empty-text: root.has-kit ? "This kit delivered no segments." : "Choose a kit to see its segments.";
-                    chosen(index) => { root.segment-chosen(index); }
-                    activated(index) => { root.segment-activated(index); }
+
+                VerticalLayout {
+                    height: root.seg-height;
+                    PaneTitle { text: "Segments and chunk ids"; icon: Icons.file-text; hint: "Enter translates"; }
+                    segment-list := KitList {
+                        vertical-stretch: 1;
+                        entries: root.segments;
+                        current: root.current-segment;
+                        list-label: "Kit segments";
+                        keys-do: "Enter opens the line in the translation.";
+                        empty-text: root.has-kit ? "This kit delivered no segments." : "Choose a kit to see its segments.";
+                        chosen(index) => { root.segment-chosen(index); }
+                        activated(index) => { root.segment-activated(index); }
+                    }
                 }
-                Rectangle { height: 1px; background: Theme.color.border; }
-                PaneTitle { text: "Facts and entities"; hint: "Enter writes a note on the fact"; }
-                record-list := KitList {
+                SplitHandle {
+                    orientation: SplitOrientation.vertical;
+                    size <=> root.seg-height;
+                    min-size: 160px;
+                    max-size: 620px;
+                    default-size: 360px;
+                    label: "Resize segments and facts";
+                }
+                VerticalLayout {
                     vertical-stretch: 1;
-                    entries: root.records;
-                    current: root.current-record;
-                    list-label: "Kit facts and entities";
-                    keys-do: "Enter writes a note on the fact.";
-                    empty-text: root.has-kit ? "This kit delivered no facts or entities." : "Choose a kit to see its facts.";
-                    chosen(index) => { root.record-chosen(index); }
-                    activated(index) => {
-                        root.about-chosen(2);
-                        note.focus-input();
+                    PaneTitle { text: "Facts and entities"; icon: Icons.book-open; hint: "Enter writes note"; }
+                    record-list := KitList {
+                        vertical-stretch: 1;
+                        entries: root.records;
+                        current: root.current-record;
+                        list-label: "Kit facts and entities";
+                        keys-do: "Enter writes a note on the fact.";
+                        empty-text: root.has-kit ? "This kit delivered no facts or entities." : "Choose a kit to see its facts.";
+                        chosen(index) => { root.record-chosen(index); }
+                        activated(index) => {
+                            root.about-chosen(2);
+                            note.focus-input();
+                        }
                     }
                 }
             }
-            Rectangle { width: 1px; background: Theme.color.border; }
 
-            // Notes for the author, and the returns file.
-            VerticalLayout {
-                width: 320px;
-                PaneTitle { text: "Notes for the author"; }
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    about := AboutChoice {
-                        about: root.note-about;
-                        target-label: root.note-target;
-                        changed(about) => { root.about-chosen(about); }
-                    }
-                    note := TextField {
-                        label: "Note";
-                        size: ControlSize.sm;
-                        enabled: root.has-kit;
-                        placeholder: "A question or a correction for the author";
-                        helper-text: "Enter adds the note.";
-                        accepted(text) => { root.note-requested(); }
-                    }
-                    Said { text: root.note-result; failed: root.note-failed; }
-                }
-                Rectangle { height: 1px; background: Theme.color.border; }
-                note-list := KitList {
-                    vertical-stretch: 1;
-                    entries: root.notes;
-                    current: root.current-note;
-                    list-label: "Notes";
-                    keys-do: "Delete deletes the note.";
-                    takes-delete: true;
-                    empty-text: root.has-kit ? "No notes on this kit yet." : "Choose a kit to see its notes.";
-                    chosen(index) => { root.note-chosen(index); }
-                    delete-requested(index) => { root.note-delete-requested(index); }
-                }
-                Rectangle { height: 1px; background: Theme.color.border; }
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    returns := TextField {
-                        label: "Send the notes back to";
-                        size: ControlSize.sm;
-                        enabled: root.has-kit;
-                        placeholder: "A .jsonl file outside any .byron folder";
-                        helper-text: "Enter writes Byron translator returns (v1).";
-                        accepted(text) => { root.returns-requested(); }
-                    }
-                    Said { text: root.returns-result; failed: root.returns-failed; done-words: "Written: "; }
-                }
+            SplitHandle {
+                orientation: SplitOrientation.horizontal;
+                reverse: true;
+                size <=> root.right-width;
+                min-size: 320px;
+                max-size: 560px;
+                default-size: 400px;
+                label: "Resize notes and newer kit column";
             }
-            Rectangle { width: 1px; background: Theme.color.border; }
 
-            // A newer kit: what changed in delivered lines.
+            // Column 3: Top = Notes & Returns (H-37), Bottom = Newer Kit Diff & Upgrade (H-36)
             VerticalLayout {
-                width: 340px;
-                PaneTitle { text: "A newer kit"; }
+                width: root.right-width;
+
+                // Top: Notes for the author & Returns export (H-37)
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    newer := TextField {
-                        label: "Compare with the kit folder";
-                        size: ControlSize.sm;
-                        enabled: root.has-kit;
-                        placeholder: "The newer folder Byron exported";
-                        helper-text: "Enter compares. Neither kit is written.";
-                        accepted(text) => { root.compare-requested(); }
+                    height: root.notes-height;
+                        PaneTitle {
+                            text: "Notes for the author";
+                            icon: Icons.message-square;
+                            note: root.notes.length > 0 ? "" + root.notes.length : "";
+                            note-good: true;
+                        }
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            about := AboutChoice {
+                                about: root.note-about;
+                                target-label: root.note-target;
+                                changed(about) => { root.about-chosen(about); }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: end;
+                                note := TextField {
+                                    horizontal-stretch: 1;
+                                    label: "Note";
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    placeholder: "Question or correction for the author";
+                                    accepted(text) => { root.note-requested(); }
+                                }
+                                Button {
+                                    text: "Add";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    clicked => { root.note-requested(); }
+                                }
+                            }
+                            if root.note-result != "": Banner {
+                                compact: true;
+                                tone: root.note-failed ? BannerTone.danger : BannerTone.success;
+                                body: root.note-result;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.color.border-subtle; }
+                        note-list := KitList {
+                            vertical-stretch: 1;
+                            entries: root.notes;
+                            current: root.current-note;
+                            list-label: "Notes";
+                            keys-do: "Delete deletes the note.";
+                            takes-delete: true;
+                            empty-text: root.has-kit ? "No notes on this kit yet." : "Choose a kit to see its notes.";
+                            chosen(index) => { root.note-chosen(index); }
+                            delete-requested(index) => { root.note-delete-requested(index); }
+                        }
+                        Rectangle { height: 1px; background: Theme.color.border-subtle; }
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: end;
+                                returns := TextField {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    label: "Send the notes back to";
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    placeholder: ".jsonl file outside any .byron folder";
+                                    accepted(text) => { root.returns-requested(); }
+                                }
+                                Button {
+                                    text: "…";
+                                    left-icon: Icons.folder-open;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    clicked => { root.browse-returns-path(); }
+                                }
+                                Button {
+                                    text: "Export";
+                                    variant: ButtonVariant.secondary;
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    clicked => { root.returns-requested(); }
+                                }
+                            }
+                            if root.returns-result != "": Banner {
+                                compact: true;
+                                tone: root.returns-failed ? BannerTone.danger : BannerTone.success;
+                                body: root.returns-result;
+                            }
+                        }
                     }
-                    Said { text: root.diff-summary; failed: root.diff-failed; done-words: ""; }
-                }
-                Rectangle { height: 1px; background: Theme.color.border; }
-                PaneTitle { text: "Changed delivered segments"; }
-                change-list := KitList {
-                    vertical-stretch: 1;
-                    entries: root.changes;
-                    current: root.current-change;
-                    list-label: "Changed delivered segments";
-                    empty-text: "Compare with a newer kit to see which delivered lines its changes touch.";
-                    chosen(index) => { root.change-chosen(index); }
-                }
+
+                    SplitHandle {
+                        orientation: SplitOrientation.vertical;
+                        size <=> root.notes-height;
+                        min-size: 230px;
+                        max-size: 620px;
+                        default-size: 410px;
+                        label: "Resize author notes and newer kit upgrade";
+                    }
+
+                    // Bottom: Newer kit diff & one-click Carry-Over Upgrade (H-36)
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        PaneTitle { text: "A newer kit · Compare & Upgrade"; icon: Icons.refresh; }
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: end;
+                                newer := TextField {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    label: "Compare with the kit folder";
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    placeholder: "Newer Byron kit folder";
+                                    accepted(text) => { root.compare-requested(); }
+                                }
+                                Button {
+                                    text: "…";
+                                    left-icon: Icons.folder-open;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.has-kit;
+                                    clicked => { root.browse-newer-path(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button {
+                                    text: "Compare kits";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.xs;
+                                    enabled: root.has-kit;
+                                    clicked => { root.compare-requested(); }
+                                }
+                                Button {
+                                    text: "Upgrade kit & carry translations";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.xs;
+                                    enabled: root.has-kit;
+                                    clicked => { root.upgrade-requested(); }
+                                }
+                            }
+                            if root.diff-summary != "": Banner {
+                                compact: true;
+                                tone: root.diff-failed ? BannerTone.danger : BannerTone.info;
+                                body: root.diff-summary;
+                            }
+                            if root.upgrade-result != "": Banner {
+                                compact: true;
+                                tone: root.upgrade-failed ? BannerTone.danger : BannerTone.success;
+                                body: root.upgrade-result;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.color.border-subtle; }
+                        change-list := KitList {
+                            vertical-stretch: 1;
+                            entries: root.changes;
+                            current: root.current-change;
+                            list-label: "Changed delivered segments";
+                            empty-text: "Compare with a newer kit to see which delivered lines its changes touch.";
+                            chosen(index) => { root.change-chosen(index); }
+                        }
+                    }
             }
         }
     }

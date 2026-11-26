@@ -1,0 +1,146 @@
+// First-run onboarding view (journey H-01): explains local storage, Master vs
+// Project TM isolation, and checkpoints, then guides Master TM + first project creation.
+import { Theme, Icons, Icon, Label, Paragraph, Card, CalloutCard, BannerTone, Button, ButtonVariant, ControlSize, FitScrollArea, EmptyState } from "@jethaforge";
+
+export component OnboardingView inherits Rectangle {
+    in property <bool> has-master-tm: false;
+    callback step-chosen(step: string);
+
+    background: Theme.color.canvas;
+    accessible-role: groupbox;
+    accessible-label: "Welcome to HouseCat";
+
+    FitScrollArea {
+        width: 100%;
+        height: 100%;
+        VerticalLayout {
+            width: 100%;
+            padding: Theme.space-6;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: min(680px, max(360px, root.width - 48px));
+                    spacing: Theme.space-4;
+
+                    // Hero header
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            cross-axis-alignment: center;
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: Theme.radius-md;
+                                background: Theme.color.accent-subtle;
+                                border-width: 1px;
+                                border-color: Theme.color.accent.with-alpha(0.35);
+                                Icon { icon: Icons.languages; size: 18px; color: Theme.color.accent; }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Label {
+                                    text: "Welcome to HouseCat";
+                                    font-size: 20px;
+                                    font-weight: 650;
+                                    letter-spacing: -0.2px;
+                                }
+                                Label {
+                                    text: "Offline-first CAT workspace for games, visual novels, and narrative fiction.";
+                                    font-size: 12px;
+                                    color: Theme.color.text-muted;
+                                }
+                            }
+                        }
+                    }
+
+                    // Three color-barred explainer cards (matching H-01.png step 1)
+                    VerticalLayout {
+                        spacing: Theme.space-2;
+                        Card {
+                            raised: true;
+                            left-bar: Theme.color.accent;
+                            label: "Your work stays on this computer";
+                            Label { text: "Your work stays on this computer"; font-size: 13px; font-weight: 600; }
+                            Paragraph {
+                                text: "Projects, translation memories, glossaries, and character cards live in one local SQLite database. Nothing is uploaded unless you explicitly ask a machine translation provider.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                        }
+                        Card {
+                            raised: true;
+                            left-bar: Theme.color.success;
+                            label: "Two kinds of memory";
+                            Label { text: "Two kinds of memory"; font-size: 13px; font-weight: 600; }
+                            Paragraph {
+                                text: "Your Master TM is your career corpus: read-only inside projects and never written into client deliveries. Each job gets its own Project TM that learns when you confirm lines.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                        }
+                        Card {
+                            raised: true;
+                            left-bar: Theme.color.warning;
+                            label: "History";
+                            Label { text: "History"; font-size: 13px; font-weight: 600; }
+                            Paragraph {
+                                text: "Checkpoints save every line, note, and status as they stand so you can compare line by line and always roll back without losing work.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                        }
+                    }
+
+                    // Master TM safety guarantees (matching H-01.png step 2)
+                    CalloutCard {
+                        tone: BannerTone.info;
+                        icon: Icons.lock;
+                        title: "How your Master TM is protected";
+                        body: "Read-only inside every project · Never written into client deliveries or backups · You choose what to promote from a Project TM.";
+                    }
+
+                    // Action bar
+                    Card {
+                        label: "Get started";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            Label { text: "Get started in two steps"; font-size: 13px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: Theme.space-2;
+                                alignment: start;
+                                Button {
+                                    text: "1. Set up your Master TM";
+                                    left-icon: Icons.shield-check;
+                                    variant: root.has-master-tm ? ButtonVariant.outline : ButtonVariant.secondary;
+                                    size: ControlSize.md;
+                                    clicked => { root.step-chosen("master"); }
+                                }
+                                Button {
+                                    text: "2. Create your first project";
+                                    left-icon: Icons.plus;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.md;
+                                    clicked => { root.step-chosen("project"); }
+                                }
+                                Button {
+                                    text: "Restore backup…";
+                                    left-icon: Icons.upload;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.md;
+                                    clicked => { root.step-chosen("restore"); }
+                                }
+                            }
+                            Label {
+                                text: "Tip: Press Ctrl+K at any time to search every command, import files, or open a Byron translator kit.";
+                                font-size: 11px;
+                                color: Theme.color.text-muted;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

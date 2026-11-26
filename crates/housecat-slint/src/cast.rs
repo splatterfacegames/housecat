@@ -40,6 +40,7 @@ pub enum Pick {
     /// The voice verdict (one entry).
     Verdict,
     /// How to draft the line: (segment, whether the second entry sends the card).
+    #[allow(dead_code)]
     MtChoose(String, bool),
     /// A draft: (segment, text, flagged).
     MtDraft { segment: String, text: String, flagged: bool, with_card: bool },
@@ -112,7 +113,7 @@ impl App {
     }
 
     fn current_segment(&self) -> Option<housecat_core::models::Segment> {
-        let row = self.window.get_current_row().max(0) as usize;
+        let row = self.current_real_row()?;
         self.workspace.borrow().segments.get(row).cloned()
     }
 

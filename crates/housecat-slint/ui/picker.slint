@@ -1,8 +1,7 @@
-// A plain list chooser, for inside a Modal: an optional query field over a
+// Polished list chooser inside a Modal: optional search query field over a
 // list of entries. Up and Down move, Enter chooses, Delete removes, Escape
-// (the Modal's) closes. The Rust side decides what the list is (speakers,
-// phases, stale lines, find hits, checkpoints) and what choosing does.
-import { Theme, TextField, Paragraph, Announcement } from "@jethaforge";
+// closes. Uses native popup init-focus (jethac/slint#85) — no 30ms Timer!
+import { Theme, TextField, Paragraph, Announcement, Banner, BannerTone } from "@jethaforge";
 import { ListEntry, EntryList } from "parts.slint";
 
 export component PickerBody inherits VerticalLayout {
@@ -21,25 +20,19 @@ export component PickerBody inherits VerticalLayout {
     in property <string> hint;
     callback query-edited(text: string);
     callback chosen(index: int);
-    /// Up or Down moved the selection.
     callback current-changed(index: int);
-    /// Delete on an entry (take it away, where that means something).
     callback removed(index: int);
-    /// The list took or lost the keyboard.
     callback list-focus(focused: bool);
 
     spacing: 10px;
 
-    // A popup's content cannot be focused while it is being created, so the
-    // keyboard is taken one timer tick after the dialog opens.
-    private property <bool> grabbed;
-    changed open => { root.grabbed = false; }
-    Timer {
-        interval: 30ms;
-        running: root.open && !root.grabbed;
-        triggered => {
-            root.grabbed = true;
-            if (root.has-query) { field.focus-input(); } else { keys.focus(); }
+    // Native popup init-focus (jethac/slint#85 + Modal.content-takes-focus).
+    init => {
+        if (root.has-query) {
+            field.focus-input();
+        } else {
+            keys.focus();
+            root.list-focus(true);
         }
     }
 
@@ -64,15 +57,24 @@ export component PickerBody inherits VerticalLayout {
             if (event.text == Key.Delete && root.entries.length > 0) { root.removed(root.current); return accept; }
             reject
         }
-        EntryList {
+        Rectangle {
             height: 320px;
-            entries: root.entries;
-            current: root.current;
-            list-label: root.title;
-            empty-text: root.empty-text;
-            chosen(index) => {
-                root.current = index;
-                root.chosen(index);
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: keys.has-focus ? Theme.color.accent : Theme.color.border;
+            background: Theme.color.surface;
+            clip: true;
+            EntryList {
+                width: parent.width;
+                height: parent.height;
+                entries: root.entries;
+                current: root.current;
+                list-label: root.title;
+                empty-text: root.empty-text;
+                chosen(index) => {
+                    root.current = index;
+                    root.chosen(index);
+                }
             }
         }
     }
@@ -80,17 +82,10 @@ export component PickerBody inherits VerticalLayout {
         text: root.entries.length == 0 ? root.empty-text
             : (root.current + 1) + " of " + root.entries.length + ": " + root.entries[root.current].title + ", " + root.entries[root.current].detail;
     }
-    if root.note != "": Rectangle {
-        accessible-role: text;
-        accessible-label: root.note;
-        background: Theme.color.surface-raised;
-        border-radius: 4px;
-        border-width: 1px;
-        border-color: root.note-failed ? Theme.color.danger : Theme.color.border;
-        VerticalLayout {
-            padding: 8px;
-            Paragraph { text: root.note; font-size: 12px; accessible-role: none; }
-        }
+    if root.note != "": Banner {
+        compact: true;
+        tone: root.note-failed ? BannerTone.danger : BannerTone.info;
+        body: root.note;
     }
     Paragraph { text: root.hint; font-size: 11px; color: Theme.color.text-muted; }
 }

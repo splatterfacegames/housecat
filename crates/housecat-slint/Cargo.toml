@@ -25,17 +25,21 @@ byron-formats = { git = "https://github.com/jethac/byron", rev = "bec0123d07e492
 byron-core = { git = "https://github.com/jethac/byron", rev = "bec0123d07e492ef9ff61be9b1d65e01c0be5909" }
 sha2 = "0.10"
 
-# jethaForge's Slint shell, pinned by rev (jethaForge main after PR #82).
+# Native file and folder pickers for PathField Browse buttons.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+# jethaForge's Slint shell, pinned by rev (jethaForge main with full design system).
 # The slint line must match the one
 # in that crate's Cargo.toml exactly: same fork, same rev, same features.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "58b0caf3fad36f1cb975acd136c1ed1b8e1c28b2" }
-slint = { git = "https://github.com/jethac/slint.git", rev = "688a805f07940e65d388b21a50f87da6a7700c2b", default-features = false, features = [
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "e1db3661ef0846129aa17aaf35da28f9774c14f4" }
+slint = { git = "https://github.com/jethac/slint.git", rev = "769073f182119a8ec012d6b73c5a3271fd35dcc2", default-features = false, features = [
   "std",
   "compat-1-2",
   "backend-winit",
   "renderer-skia",
   "accessibility",
   "unstable-wgpu-30",
+  "unstable-winit-030",
 ] }
 
 # Only for the self-test's foreground watch (is this process's window the
@@ -44,7 +48,7 @@ slint = { git = "https://github.com/jethac/slint.git", rev = "688a805f07940e65d3
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 
 [build-dependencies]
-slint-build = { git = "https://github.com/jethac/slint.git", rev = "688a805f07940e65d388b21a50f87da6a7700c2b" }
+slint-build = { git = "https://github.com/jethac/slint.git", rev = "769073f182119a8ec012d6b73c5a3271fd35dcc2" }
 
 [dev-dependencies]
 tempfile = "3.14"

@@ -1,0 +1,394 @@
+// Backup & Restore view (journey H-29, matching H-29.png) plus Byron kit relocation.
+// Uses native PathField Browse pickers, Master-TM-excluded safety callout,
+// dry-run archive validation, and refusal banners for hostile/colliding archives.
+import { Theme, Icons, Icon, Label, Paragraph, Button, ButtonVariant, ControlSize, Badge, BadgeTone, Banner, BannerTone, CalloutCard, Card, PathField, FitScrollArea } from "@jethaforge";
+import { PaneTitle } from "parts.slint";
+
+export component BackupView inherits Rectangle {
+    in property <bool> project-open;
+    in property <string> project-name;
+    in property <bool> has-kit;
+    // Backup (H-29 steps 1-2)
+    in-out property <string> backup-path;
+    in property <string> backup-result;
+    in property <bool> backup-failed;
+    // Restore (H-29 steps 3-4)
+    in-out property <string> restore-path;
+    in property <string> restore-result;
+    in property <bool> restore-failed;
+    // Relocate Byron kit (H-29 + kit_relocate)
+    in-out property <string> relocate-path;
+    in property <string> relocate-result;
+    in property <bool> relocate-failed;
+    // Obsidian reference vault interop (#7)
+    in-out property <string> obsidian-export-path;
+    in property <string> obsidian-export-result;
+    in property <bool> obsidian-export-failed;
+    in-out property <string> obsidian-import-path;
+    in property <string> obsidian-import-result;
+    in property <bool> obsidian-import-failed;
+
+    callback browse-backup();
+    callback run-backup(dry-run: bool);
+    callback browse-restore();
+    callback run-restore(dry-run: bool);
+    callback browse-relocate();
+    callback run-relocate();
+    callback browse-obsidian-export();
+    callback run-obsidian-export(dry-run: bool);
+    callback browse-obsidian-import();
+    callback run-obsidian-import(dry-run: bool);
+    callback open-agency-import();
+    callback open-agency-export();
+    callback open-sync-export();
+    callback open-sync-inspect();
+    callback open-sync-import();
+    callback close-requested();
+
+    background: Theme.color.canvas;
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.close-requested(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            PaneTitle {
+                text: "Backup & Restore";
+                icon: Icons.package;
+                note: root.project-open ? root.project-name : "";
+                note-good: true;
+                hint: "Esc back to Editor";
+            }
+
+            FitScrollArea {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: 100%;
+                    padding: Theme.space-5;
+                    spacing: Theme.space-4;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-4;
+
+                        // Left column: Back up active project (H-29 steps 1-2)
+                        Card {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            raised: false;
+                            card-padding: Theme.space-4;
+                            label: "Back up project";
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Icon { icon: Icons.download; size: 16px; color: Theme.color.accent; }
+                                Label {
+                                    text: root.project-open ? "Back up " + root.project-name : "Back up project";
+                                    font-size: 15px;
+                                    font-weight: 650;
+                                }
+                            }
+                            Paragraph {
+                                text: "Creates a single self-contained format-3 archive containing lines, notes, statuses, checkpoints, Project TM, glossary, character cards, and Byron kit bindings.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            CalloutCard {
+                                tone: BannerTone.info;
+                                icon: Icons.lock;
+                                compact: true;
+                                title: "Master TM: not included";
+                                body: "Your career Master TM stays on this computer and is never written into project backups or client deliveries.";
+                            }
+                            PathField {
+                                label: "Save archive to";
+                                placeholder: "e.g. lantern-street-backup.housecat (outside any .byron folder)";
+                                text <=> root.backup-path;
+                                enabled: root.project-open;
+                                browse-clicked => { root.browse-backup(); }
+                                accepted => { root.run-backup(false); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: "Preview";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.project-open;
+                                    clicked => { root.run-backup(true); }
+                                }
+                                Button {
+                                    text: "Save backup…";
+                                    left-icon: Icons.download;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.project-open;
+                                    clicked => { root.run-backup(false); }
+                                }
+                            }
+                            if root.backup-result != "": Banner {
+                                tone: root.backup-failed ? BannerTone.danger : BannerTone.success;
+                                title: root.backup-failed ? "Refused" : "Backup ready";
+                                body: root.backup-result;
+                            }
+                        }
+
+                        // Right column: Restore project from archive (H-29 steps 3-4)
+                        Card {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            raised: false;
+                            card-padding: Theme.space-4;
+                            label: "Restore project";
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Icon { icon: Icons.upload; size: 16px; color: Theme.color.success; }
+                                Label {
+                                    text: "Restore from archive";
+                                    font-size: 15px;
+                                    font-weight: 650;
+                                }
+                            }
+                            Paragraph {
+                                text: "Restores a HouseCat archive atomically (all or nothing). Hostile path-traversal, tampered, or colliding archives are refused before anything is written.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            PathField {
+                                label: "Archive file";
+                                placeholder: "Choose a .housecat backup archive";
+                                text <=> root.restore-path;
+                                browse-clicked => { root.browse-restore(); }
+                                accepted => { root.run-restore(false); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: "Validate archive";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    clicked => { root.run-restore(true); }
+                                }
+                                Button {
+                                    text: "Restore project";
+                                    left-icon: Icons.upload;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    clicked => { root.run-restore(false); }
+                                }
+                            }
+                            if root.restore-result != "": Banner {
+                                tone: root.restore-failed ? BannerTone.danger : BannerTone.success;
+                                title: root.restore-failed ? "Refused — nothing was written" : "Restored";
+                                body: root.restore-result;
+                            }
+                        }
+                    }
+
+                    // Relocate Byron kit folder after moving machines
+                    if root.project-open && root.has-kit: Card {
+                        card-padding: Theme.space-4;
+                        label: "Relocate Byron kit folder";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Icon { icon: Icons.folder-open; size: 15px; color: Theme.color.text-muted; }
+                            Label { text: "Relocate imported Byron kit on this computer"; font-size: 13px; font-weight: 600; }
+                        }
+                        Paragraph {
+                            text: "After restoring a project on another machine, point HouseCat at the hash-identical copy of the Byron kit folder so Story Lines and kit diffs can read it.";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: end;
+                            PathField {
+                                horizontal-stretch: 1;
+                                label: "Kit folder on this computer";
+                                placeholder: "Folder matching the kit's SHA-256 hash";
+                                text <=> root.relocate-path;
+                                browse-clicked => { root.browse-relocate(); }
+                                accepted => { root.run-relocate(); }
+                            }
+                            Button {
+                                text: "Relocate kit";
+                                variant: ButtonVariant.secondary;
+                                size: ControlSize.sm;
+                                clicked => { root.run-relocate(); }
+                            }
+                        }
+                        if root.relocate-result != "": Banner {
+                            compact: true;
+                            tone: root.relocate-failed ? BannerTone.danger : BannerTone.success;
+                            body: root.relocate-result;
+                        }
+                    }
+
+                    // Obsidian Reference Vault Interop (#7) + Agency Packages (H-07)
+                    HorizontalLayout {
+                        spacing: Theme.space-4;
+
+                        Card {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            card-padding: Theme.space-4;
+                            label: "Obsidian reference vault";
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Icon { icon: Icons.book-open; size: 16px; color: Theme.color.purple; }
+                                Label { text: "Obsidian Reference Vault"; font-size: 15px; font-weight: 650; }
+                            }
+                            Paragraph {
+                                text: "Export Characters/, Glossary/, and Notes/ with YAML frontmatter and [[wikilinks]], or import glossary & character notes back into HouseCat.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            CalloutCard {
+                                tone: BannerTone.purple;
+                                icon: Icons.lock;
+                                compact: true;
+                                title: "Master TM & Byron kits protected";
+                                body: "Master TM is never exported; Byron kit folders are never written.";
+                            }
+                            PathField {
+                                label: "Export vault folder";
+                                placeholder: "Destination folder outside any .byron folder";
+                                text <=> root.obsidian-export-path;
+                                enabled: root.project-open;
+                                browse-clicked => { root.browse-obsidian-export(); }
+                                accepted => { root.run-obsidian-export(false); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button { text: "Preview"; variant: ButtonVariant.outline; size: ControlSize.xs; enabled: root.project-open; clicked => { root.run-obsidian-export(true); } }
+                                Button { text: "Export vault"; left-icon: Icons.download; variant: ButtonVariant.primary; size: ControlSize.xs; enabled: root.project-open; clicked => { root.run-obsidian-export(false); } }
+                            }
+                            if root.obsidian-export-result != "": Banner {
+                                compact: true;
+                                tone: root.obsidian-export-failed ? BannerTone.danger : BannerTone.success;
+                                body: root.obsidian-export-result;
+                            }
+                            Rectangle { height: 1px; background: Theme.color.border-subtle; }
+                            PathField {
+                                label: "Import vault or .md note";
+                                placeholder: "Folder or .md file with YAML frontmatter";
+                                text <=> root.obsidian-import-path;
+                                enabled: root.project-open;
+                                browse-clicked => { root.browse-obsidian-import(); }
+                                accepted => { root.run-obsidian-import(false); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button { text: "Preview"; variant: ButtonVariant.outline; size: ControlSize.xs; enabled: root.project-open; clicked => { root.run-obsidian-import(true); } }
+                                Button { text: "Import notes"; left-icon: Icons.upload; variant: ButtonVariant.secondary; size: ControlSize.xs; enabled: root.project-open; clicked => { root.run-obsidian-import(false); } }
+                            }
+                            if root.obsidian-import-result != "": Banner {
+                                compact: true;
+                                tone: root.obsidian-import-failed ? BannerTone.danger : BannerTone.success;
+                                body: root.obsidian-import-result;
+                            }
+                        }
+
+                        Card {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            card-padding: Theme.space-4;
+                            label: "Agency packages";
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Icon { icon: Icons.package; size: 16px; color: Theme.color.accent; }
+                                Label { text: "Agency Packages (.sdlppx · .mqxlz · .wsxz)"; font-size: 15px; font-weight: 650; }
+                            }
+                            Paragraph {
+                                text: "Import studio packages losslessly (every non-bilingual member is preserved byte-for-byte for return export) and build verified return packages.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: "Import agency package…";
+                                    left-icon: Icons.upload;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.project-open;
+                                    clicked => { root.open-agency-import(); }
+                                }
+                                Button {
+                                    text: "Export return package…";
+                                    left-icon: Icons.download;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.project-open;
+                                    clicked => { root.open-agency-export(); }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.color.border-subtle; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Icon { icon: Icons.history; size: 15px; color: Theme.color.accent; }
+                                Label { text: "Team & Device Sync"; font-size: 14px; font-weight: 650; }
+                            }
+                            Paragraph {
+                                text: "Deterministic SHA-256 sync bundles for multi-device or teammate handoffs. Inspect incoming changes first and resolve diverged lines with flag-review, keep-local, or take-incoming.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: "Export bundle…";
+                                    left-icon: Icons.download;
+                                    variant: ButtonVariant.secondary;
+                                    size: ControlSize.xs;
+                                    enabled: root.project-open;
+                                    clicked => { root.open-sync-export(); }
+                                }
+                                Button {
+                                    text: "Inspect…";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.xs;
+                                    enabled: root.project-open;
+                                    clicked => { root.open-sync-inspect(); }
+                                }
+                                Button {
+                                    text: "Merge bundle…";
+                                    left-icon: Icons.upload;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.xs;
+                                    enabled: root.project-open;
+                                    clicked => { root.open-sync-import(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

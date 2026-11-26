@@ -1,8 +1,9 @@
-// The review column beside the translation: the glossary terms of the
-// current segment (journey H-15) and the QA findings of the open file
-// (journey H-16). Everything in it is filled from core through the registry;
-// the panel holds no glossary or QA logic.
-import { Theme, Label, Paragraph, TextField } from "@jethaforge";
+// The review column beside the translation: glossary terms of the current
+// segment (journey H-15, with quick-add & click-to-insert) and QA findings of
+// the open file (journey H-16, with severity summary pills, Byron kit QA trigger,
+// delivery-blocked callout, and inline ignore-with-reason drawer).
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons, Label, Paragraph, TextField, Button, ButtonVariant, ControlSize, Badge, BadgeTone, Banner, BannerTone, SplitHandle, SplitOrientation, EmptyState } from "@jethaforge";
 import { ListEntry, PaneTitle, EntryList } from "parts.slint";
 
 export component ReviewPanel inherits Rectangle {
@@ -14,10 +15,23 @@ export component ReviewPanel inherits Rectangle {
     in-out property <int> current-finding: 0;
     /// "3 findings · 1 blocks a confirm · 1 ignored", or how to run the check.
     in property <string> qa-summary;
+    in property <int> qa-errors: 0;
+    in property <int> qa-warnings: 0;
+    in property <int> qa-notes: 0;
+    in property <int> qa-blocking: 0;
+    in property <bool> has-kit: false;
     in property <bool> reason-open;
     in-out property <string> reason;
+    in-out property <bool> quick-add-open: false;
+    in-out property <string> quick-add-source;
+    in-out property <string> quick-add-target;
     out property <bool> findings-focused: finding-keys.has-focus;
     out property <bool> reason-focused: reason-field.has-focus;
+    callback term-chosen(index: int);
+    callback quick-add-submitted(source: string, target: string);
+    callback run-qa();
+    callback run-kit-qa();
+    callback run-lqa();
     callback finding-chosen(index: int);
     callback finding-toggled(index: int);
     callback reason-accepted(text: string);
@@ -26,69 +40,191 @@ export component ReviewPanel inherits Rectangle {
     public function focus-findings() { finding-keys.focus(); }
     public function focus-reason() { reason-field.focus-input(); }
 
+    private property <length> glossary-height: 168px;
     background: Theme.color.canvas;
 
     VerticalLayout {
-        PaneTitle { text: "Glossary"; note: root.terms-note; note-good: root.terms-complete; hint: "F8 insert term"; }
-        EntryList {
-            height: 150px;
-            entries: root.terms;
-            list-label: "Glossary terms in this segment";
-            empty-text: "No glossary term in this segment.";
-        }
-        Rectangle { height: 1px; background: Theme.color.border; }
-        PaneTitle { text: "QA"; hint: "F7 check · ↑↓ · Enter go · I ignore/restore"; }
-        Label {
-            height: 22px;
-            x: 10px;
-            text: root.qa-summary;
-            font-size: 10px;
-            color: Theme.color.text-muted;
-            overflow: elide;
-            accessible-role: text;
-            accessible-label: root.qa-summary;
-        }
-        finding-keys := FocusScope {
-            vertical-stretch: 1;
-            accessible-role: groupbox;
-            accessible-label: "QA findings";
-            accessible-description: "Arrow keys move between findings, Enter goes to the segment, I ignores or restores";
-            key-pressed(event) => {
-                if (event.text == Key.DownArrow) { root.current-finding = min(root.findings.length - 1, root.current-finding + 1); return accept; }
-                if (event.text == Key.UpArrow) { root.current-finding = max(0, root.current-finding - 1); return accept; }
-                if (event.text == Key.Home) { root.current-finding = 0; return accept; }
-                if (event.text == Key.End) { root.current-finding = max(0, root.findings.length - 1); return accept; }
-                if (event.text == Key.Return && root.findings.length > 0) { root.finding-chosen(root.current-finding); return accept; }
-                if ((event.text == "i" || event.text == "I") && !event.modifiers.control && root.findings.length > 0) { root.finding-toggled(root.current-finding); return accept; }
-                if (event.text == Key.Escape) { root.leave(); return accept; }
-                reject
-            }
-            EntryList {
-                width: parent.width;
-                height: parent.height;
-                entries: root.findings;
-                current: finding-keys.has-focus || root.reason-open ? root.current-finding : -1;
-                list-label: "QA findings";
-                empty-text: "No findings.";
-                chosen(index) => { root.current-finding = index; root.finding-chosen(index); }
-            }
-            if finding-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
-        }
-        Rectangle {
-            height: root.reason-open ? 86px : 0px;
-            visible: root.reason-open;
-            FocusScope {
-                key-pressed(event) => {
-                    if (event.text == Key.Escape) { root.reason-cancelled(); return accept; }
-                    reject
+        width: 100%;
+        height: 100%;
+
+        // Top: Glossary (H-15)
+        VerticalLayout {
+            height: root.glossary-height;
+            PaneTitle {
+                text: "Glossary";
+                icon: Icons.book-open;
+                note: root.terms-note;
+                note-good: root.terms-complete;
+                hint: "F8";
+                Button {
+                    text: root.quick-add-open ? "Close" : "+ Term";
+                    variant: ButtonVariant.ghost;
+                    size: ControlSize.xs;
+                    clicked => { root.quick-add-open = !root.quick-add-open; }
                 }
+            }
+            if root.quick-add-open: Rectangle {
+                background: Theme.color.surface;
                 VerticalLayout {
                     padding: 8px;
-                    reason-field := TextField {
-                        label: "Why is this not a problem?";
-                        text <=> root.reason;
-                        helper-text: "Enter ignores the finding · Esc cancels";
-                        accepted(text) => { root.reason-accepted(text); }
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        TextField {
+                            horizontal-stretch: 1;
+                            size: ControlSize.sm;
+                            placeholder: "Source term";
+                            text <=> root.quick-add-source;
+                        }
+                        TextField {
+                            horizontal-stretch: 1;
+                            size: ControlSize.sm;
+                            placeholder: "Target term";
+                            text <=> root.quick-add-target;
+                            accepted => { root.quick-add-submitted(root.quick-add-source, root.quick-add-target); }
+                        }
+                        Button {
+                            text: "Add";
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.sm;
+                            clicked => { root.quick-add-submitted(root.quick-add-source, root.quick-add-target); }
+                        }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+            }
+            EntryList {
+                vertical-stretch: 1;
+                entries: root.terms;
+                list-label: "Glossary terms in this segment";
+                empty-text: "No glossary term in this segment.";
+                chosen(index) => { root.term-chosen(index); }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.vertical;
+            size <=> root.glossary-height;
+            min-size: 100px;
+            max-size: 360px;
+            default-size: 168px;
+            label: "Resize Glossary and QA panes";
+        }
+
+        // Bottom: QA (H-16 + Byron kit QA)
+        VerticalLayout {
+            vertical-stretch: 1;
+            PaneTitle {
+                text: "QA";
+                icon: Icons.shield-check;
+                hint: "F7 · I ignore";
+                if root.has-kit: Button {
+                    text: "Kit QA";
+                    variant: ButtonVariant.ghost;
+                    size: ControlSize.xs;
+                    clicked => { root.run-kit-qa(); }
+                }
+                Button {
+                    text: "LQA";
+                    variant: ButtonVariant.ghost;
+                    size: ControlSize.xs;
+                    clicked => { root.run-lqa(); }
+                }
+                Button {
+                    text: "Check";
+                    variant: ButtonVariant.outline;
+                    size: ControlSize.xs;
+                    clicked => { root.run-qa(); }
+                }
+            }
+
+            // Summary pills + accessible qa-summary
+            Rectangle {
+                background: Theme.color.surface;
+                min-height: sum-col.preferred-height;
+                preferred-height: sum-col.preferred-height;
+                sum-col := VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 5px;
+                    if root.qa-errors > 0 || root.qa-warnings > 0 || root.qa-notes > 0: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        if root.qa-errors > 0: Badge { text: root.qa-errors + (root.qa-errors == 1 ? " error" : " errors"); tone: BadgeTone.danger; compact: true; }
+                        if root.qa-warnings > 0: Badge { text: root.qa-warnings + (root.qa-warnings == 1 ? " warning" : " warnings"); tone: BadgeTone.warning; compact: true; }
+                        if root.qa-notes > 0: Badge { text: root.qa-notes + (root.qa-notes == 1 ? " note" : " notes"); tone: BadgeTone.neutral; compact: true; }
+                    }
+                    Label {
+                        text: root.qa-summary;
+                        font-size: 10px;
+                        color: Theme.color.text-muted;
+                        overflow: elide;
+                        accessible-role: text;
+                        accessible-label: root.qa-summary;
+                    }
+                    if root.qa-blocking > 0: Rectangle {
+                        vertical-stretch: 0;
+                        height: blk.preferred-height;
+                        blk := Banner {
+                            width: parent.width;
+                            compact: true;
+                            tone: BannerTone.danger;
+                            body: root.qa-blocking + (root.qa-blocking == 1 ? " blocking error holds confirmation." : " blocking errors hold confirmation.");
+                        }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+            }
+
+            finding-keys := FocusScope {
+                vertical-stretch: 1;
+                accessible-role: groupbox;
+                accessible-label: "QA findings";
+                accessible-description: "Arrow keys move between findings, Enter goes to the segment, I ignores or restores";
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) { root.current-finding = min(root.findings.length - 1, root.current-finding + 1); return accept; }
+                    if (event.text == Key.UpArrow) { root.current-finding = max(0, root.current-finding - 1); return accept; }
+                    if (event.text == Key.Home) { root.current-finding = 0; return accept; }
+                    if (event.text == Key.End) { root.current-finding = max(0, root.findings.length - 1); return accept; }
+                    if (event.text == Key.Return && root.findings.length > 0) { root.finding-chosen(root.current-finding); return accept; }
+                    if ((event.text == "i" || event.text == "I") && !event.modifiers.control && root.findings.length > 0) { root.finding-toggled(root.current-finding); return accept; }
+                    if (event.text == Key.Escape) { root.leave(); return accept; }
+                    reject
+                }
+                EntryList {
+                    width: parent.width;
+                    height: parent.height;
+                    entries: root.findings;
+                    current: finding-keys.has-focus || root.reason-open ? root.current-finding : -1;
+                    list-label: "QA findings";
+                    empty-text: "No findings.";
+                    chosen(index) => { root.current-finding = index; root.finding-chosen(index); }
+                }
+                if finding-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
+            }
+
+            // Inline ignore-with-reason drawer (H-16 step 3)
+            Rectangle {
+                height: root.reason-open ? 104px : 0px;
+                visible: root.reason-open;
+                background: Theme.color.surface;
+                Rectangle { y: 0px; height: 1px; background: Theme.color.border; }
+                FocusScope {
+                    key-pressed(event) => {
+                        if (event.text == Key.Escape) { root.reason-cancelled(); return accept; }
+                        reject
+                    }
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        reason-field := TextField {
+                            label: "Why is this not a problem?";
+                            text <=> root.reason;
+                            helper-text: "Recorded as: ignored by you · Enter saves · Esc cancels";
+                            accepted(text) => { root.reason-accepted(text); }
+                        }
                     }
                 }
             }

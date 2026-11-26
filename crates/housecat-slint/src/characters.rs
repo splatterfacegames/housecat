@@ -11,7 +11,7 @@
 use serde_json::{Value, json};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::{App, CardFields, DifferenceView};
+use crate::{App, CardFields, DiffRow, DifferenceView};
 
 /// The text fields of a card, by the name the registry gives each, in the
 /// order the view shows them.
@@ -194,10 +194,15 @@ impl App {
         if !self.flush() {
             return;
         }
+        self.window.set_kits_open(false);
+        self.window.set_storylines_open(false);
+        self.window.set_history_open(false);
+        self.window.set_backup_open(false);
         if !self.window.get_characters_open() {
             self.refresh_characters(None);
             self.window.set_characters_open(true);
         }
+        self.window.set_active_view("characters".into());
         self.window.invoke_focus_cards();
     }
 
@@ -207,6 +212,7 @@ impl App {
             return;
         }
         self.window.set_characters_open(false);
+        self.window.set_active_view("editor".into());
         self.window.invoke_focus_grid();
     }
 
@@ -322,6 +328,7 @@ impl App {
         self.window.set_card_export_failed(false);
         self.window.set_card_compare_title("".into());
         self.window.set_card_differences(ModelRc::new(VecModel::from(Vec::<DifferenceView>::new())));
+        self.window.set_card_diff_rows(ModelRc::new(VecModel::from(Vec::<DiffRow>::new())));
     }
 
     /// List the card's revisions, newest first, and select the newest.
@@ -439,6 +446,15 @@ impl App {
                         after: shown(&difference["after"]).into(),
                     })
                     .collect();
+                let diff_rows: Vec<DiffRow> = rows
+                    .iter()
+                    .map(|row| DiffRow {
+                        field: row.field.clone(),
+                        before: row.before.clone(),
+                        after: row.after.clone(),
+                        unchanged: false,
+                    })
+                    .collect();
                 let title = match rows.len() {
                     0 => format!("r{from} and r{to} are the same"),
                     1 => format!("r{from} → r{to}: 1 field differs"),
@@ -446,11 +462,34 @@ impl App {
                 };
                 self.window.set_card_compare_title(title.into());
                 self.window.set_card_differences(ModelRc::new(VecModel::from(rows)));
+                self.window.set_card_diff_rows(ModelRc::new(VecModel::from(diff_rows)));
             }
             Err(message) => {
                 self.window.set_card_compare_title(message.into());
                 self.window.set_card_differences(ModelRc::new(VecModel::from(Vec::<DifferenceView>::new())));
+                self.window.set_card_diff_rows(ModelRc::new(VecModel::from(Vec::<DiffRow>::new())));
             }
+        }
+    }
+
+    /// Native file picker for card export destination.
+    pub fn browse_card_export_path(&self) {
+        let default_name = format!(
+            "{}.json",
+            self.window
+                .get_card_title()
+                .to_string()
+                .to_lowercase()
+                .replace(' ', "-")
+        );
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Export character card")
+            .set_file_name(&default_name)
+            .add_filter("Character card", &["json", "png"])
+            .save_file()
+        {
+            self.window
+                .set_card_export_path(path.to_string_lossy().as_ref().into());
         }
     }
 
