@@ -26,7 +26,6 @@
 //! [`housecat_core::services::pretranslate::pretranslate_project`] rather than
 //! keeping its own copy of the algorithm.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use rmcp::model::{
@@ -125,22 +124,6 @@ impl HousecatMcp {
             rt,
             session: Arc::new(RwLock::new(Session::default())),
         }
-    }
-
-    /// Resolve a project id from the first present of `keys`, falling back to
-    /// the session project set by `project_open`.
-    async fn project_id(&self, params: &JsonObject, keys: &[&str]) -> Result<Uuid, ErrorData> {
-        for key in keys {
-            if let Some(raw) = opt_str(params, key) {
-                return Uuid::parse_str(&raw).map_err(invalid);
-            }
-        }
-        self.session.read().await.project_id.ok_or_else(|| {
-            ErrorData::invalid_params(
-                "no project id supplied and no session project is open; pass project_id or call project_open first",
-                None,
-            )
-        })
     }
 
     /// Run an action from the registry. A session project (`project_open`)
@@ -244,43 +227,17 @@ fn session_project_param(
     spec.params.iter().find(|param| param.context == Some(Context::Project))
 }
 
-/// The tools that predate the action registry and are still dispatched by
-/// hand below. They move into the registry one journey at a time.
+/// The one session-state tool that lives on the MCP server itself; every
+/// domain tool comes from `housecat_core::services::actions`.
 fn hand_written_tools() -> Vec<Tool> {
-    vec![
-        Tool::new(
-            "project_open",
-            "Open a project for this session. Later tools may then omit project_id.",
-            schema(
-                json!({ "project_id": p_str("Project UUID to make current") }),
-                &["project_id"],
-            ),
+    vec![Tool::new(
+        "project_open",
+        "Open a project for this session. Later tools may then omit project_id.",
+        schema(
+            json!({ "project_id": p_str("Project UUID to make current") }),
+            &["project_id"],
         ),
-        Tool::new(
-            "file_export_preserved",
-            "Export a preserved DOCX through the accepted engine: the translated package is              rendered from the committed target pairs of every segment under an export lease              and published atomically; an untouched import exports byte-identical to the              original. Refuses a legacy DOCX project (no preserved epoch) with              `legacy_project`, naming its explicit conversion entry. Never falls back to the              string writer.",
-            schema(
-                json!({
-                    "file_id": p_str("Project file UUID"),
-                    "output_path": p_str("Path to write; untouched on any failure"),
-                }),
-                &["file_id", "output_path"],
-            ),
-        ),
-        Tool::new(
-            "project_backup",
-            "Write a complete-history project archive (format 3) to a local path: every attributable row, asset generation, owner and share event, preserved epoch and provenance decision, or an explicit failure naming what could not be attributed. Local file operation.",
-            schema(json!({
-                    "project_id": p_str("Project UUID; the session project is used when omitted"),
-                    "destination": p_str("Local path to write the archive to"),
-                }), &["destination"]),
-        ),
-        Tool::new(
-            "project_restore",
-            "Restore a project archive into this database. The archive's own manifest decides the reader: a format-3 archive reaches the successor reader, an older one the reader it was written for. Local file operation.",
-            schema(json!({ "archive": p_str("Local path to the archive") }), &["archive"]),
-        ),
-    ]
+    )]
 }
 
 // ---------------------------------------------------------------------------
@@ -298,9 +255,6 @@ impl HousecatMcp {
         }
         match name {
             "project_open" => self.project_open(params).await,
-            "file_export_preserved" => self.file_export_preserved(params).await,
-            "project_backup" => self.project_backup(params).await,
-            "project_restore" => self.project_restore(params).await,
             other => Err(ErrorData::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -329,49 +283,6 @@ impl HousecatMcp {
             "target_lang": project.target_lang.to_string(),
         }))
     }
-
-    // -- files -------------------------------------------------------------
-
-    async fn file_export_preserved(
-        &self,
-        params: &JsonObject,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
-        let output_path = PathBuf::from(req_str(params, "output_path")?);
-        // The same body the CLI subcommand runs; the service does the work.
-        let receipt = crate::cli::file::export_preserved(&self.rt.db, file_id, &output_path)
-            .map_err(internal)?;
-        Self::json_response(serde_json::to_value(receipt).map_err(internal)?)
-    }
-
-    // -- archives ----------------------------------------------------------
-
-    async fn project_backup(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let project_id = self.project_id(params, &["project_id"]).await?;
-        let destination = PathBuf::from(req_str(params, "destination")?);
-        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
-        let receipt = housecat_core::services::archive::backup_project_v3(&self.rt.db, &store, project_id, &destination).map_err(internal)?;
-        Self::json_response(json!({
-            "project_id": project_id.to_string(),
-            "destination": destination.to_string_lossy(),
-            "snapshot_id": receipt.snapshot_id.to_string(),
-            "members": receipt.members.len(),
-        }))
-    }
-
-    async fn project_restore(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        let archive = PathBuf::from(req_str(params, "archive")?);
-        let store = housecat_core::db::archive_store::AssetStore::for_database(&self.rt.db);
-        // The archive's manifest decides the reader, never the caller.
-        let project_id = if housecat_core::services::archive::is_successor_archive(&archive).map_err(internal)? {
-            let root = self.rt.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-            housecat_core::services::archive::restore_project_v3(&self.rt.db, &store, &archive, &root).map_err(internal)?.project_id
-        } else {
-            housecat_core::db::restore_project(&self.rt.db, &archive).map_err(internal)?
-        };
-        Self::json_response(json!({ "project_id": project_id.to_string(), "archive": archive.to_string_lossy() }))
-    }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -421,6 +332,7 @@ impl ServerHandler for HousecatMcp {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use super::*;
 
     /// Every tool the CLI-facing surface promises, and nothing renamed by
@@ -475,6 +387,12 @@ mod tests {
         "returns_export",
         "kit_segment_list",
         "kit_record_list",
+        "kit_story_lines",
+        "kit_upgrade",
+        "kit_qa_check",
+        "kit_relocate",
+        "project_folder_scan",
+        "project_alert_dismiss",
         "tm_create",
         "glossary_create",
         // Journey H-19: character cards.
@@ -592,10 +510,10 @@ mod tests {
     /// `settings_get`, `settings_set` and `settings_test_provider`: 118.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 118);
-        assert_eq!(EXPECTED.len(), 118);
-        assert_eq!(hand_written_tools().len(), 4);
-        assert_eq!(housecat_core::services::actions::all().len(), 114);
+        assert_eq!(tools().len(), 124);
+        assert_eq!(EXPECTED.len(), 124);
+        assert_eq!(hand_written_tools().len(), 1);
+        assert_eq!(housecat_core::services::actions::all().len(), 123);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
@@ -2093,12 +2011,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         params.insert("file_id".into(), json!(file_id.to_string()));
         params.insert("output_path".into(), json!(out.to_string_lossy()));
 
-        let error = mcp
-            .dispatch("file_export_preserved", &params)
-            .await
-            .unwrap_err();
-        assert!(error.message.starts_with("legacy_project: "), "{}", error.message);
-        assert!(error.message.contains("convert_legacy_docx_project"), "{}", error.message);
+        let (is_error, body) = structured_result(&mcp, "file_export_preserved", &params).await;
+        assert!(is_error, "{body}");
+        assert!(body["error"].as_str().unwrap().starts_with("legacy_project: "), "{body}");
+        assert!(body["error"].as_str().unwrap().contains("convert_legacy_docx_project"), "{body}");
         assert!(!out.exists());
 
         // `file_export` is a registry action: its refusal is a tool result
@@ -2111,10 +2027,12 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         assert!(body["error"].as_str().unwrap().contains("convert_legacy_docx_project"), "{body}");
         assert!(body["next"].as_str().unwrap().contains("xliff"), "{body}");
         assert!(!out.exists());
-        // A required argument missing is invalid params, before the service.
+        // A required argument missing is refused with { error, next } before the service.
         let mut incomplete = JsonObject::new();
         incomplete.insert("file_id".into(), json!(file_id.to_string()));
-        assert!(mcp.dispatch("file_export_preserved", &incomplete).await.is_err());
+        let (is_error, body) = structured_result(&mcp, "file_export_preserved", &incomplete).await;
+        assert!(is_error, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("output_path"), "{body}");
     }
 
     // -- V2 (explicit target presence) ---------------------------------------

@@ -395,15 +395,20 @@ fn every_adapter_reaches_the_shared_archive_services() {
     for adapter in adapters {
         let mut source = std::fs::read_to_string(repo.join(adapter))
             .unwrap_or_else(|error| panic!("{adapter} is readable: {error}"));
-        // The MCP server's workspace snapshot tools are actions in the
-        // registry; its project archive tools are still written in the
-        // server. Together they are the MCP adapter.
+        // The MCP server's workspace snapshot and project archive tools are
+        // actions in the registry; together they are the MCP adapter.
         if adapter.ends_with("mcp/server.rs") {
             source.push_str(
                 &std::fs::read_to_string(
                     repo.join("crates/housecat-core/src/services/actions/workspace.rs"),
                 )
                 .expect("services/actions/workspace.rs is readable"),
+            );
+            source.push_str(
+                &std::fs::read_to_string(
+                    repo.join("crates/housecat-core/src/services/actions/archive.rs"),
+                )
+                .expect("services/actions/archive.rs is readable"),
             );
         }
         for entry in entries {

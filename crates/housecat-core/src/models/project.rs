@@ -109,6 +109,9 @@ pub struct ProjectSettings {
     /// setting existed.
     #[serde(default)]
     pub segmentation: SegmentationSettings,
+    /// Folder-watcher alert fingerprints explicitly dismissed by the translator (H-32).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_alerts: Vec<String>,
 }
 
 /// A project's own segmentation rules.
@@ -248,6 +251,7 @@ impl Default for ProjectSettings {
             tm_penalties: TmPenaltySettings::default(),
             voice: Default::default(),
             segmentation: Default::default(),
+            dismissed_alerts: Vec::new(),
         }
     }
 }

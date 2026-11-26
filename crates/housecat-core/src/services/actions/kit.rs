@@ -8,6 +8,7 @@ use super::{
     ParamKind, Spec, PROJECT,
 };
 use crate::services::byron_kit::{self, ByronKitError, NoteTarget};
+use crate::services::byron_kit_ext;
 
 const KIT: &str = "The imported kit's UUID (from kit_import or kit_list)";
 
@@ -152,6 +153,73 @@ pub(super) const ACTIONS: &[Action] = &[
             params: &[required("kit_id", ParamKind::Uuid, KIT)],
         },
         run: kit_record_list,
+    },
+    Action {
+        spec: Spec {
+            id: "kit_story_lines",
+            title: "Show Story Lines for a Byron kit",
+            about: "Project an imported Byron kit into structured Story Lines data for ThreadMap \
+                    rendering: scenes, threads, spans, beats, shared scenes, kit bound label, \
+                    withheld labels and load-bearing/foreshadow notes. Reads only; never modifies \
+                    the kit folder.",
+            journey: Some("X-01"),
+            writes: false,
+            palette: true,
+            params: &[required("kit_id", ParamKind::Uuid, KIT)],
+        },
+        run: kit_story_lines,
+    },
+    Action {
+        spec: Spec {
+            id: "kit_upgrade",
+            title: "Carry translations to a newer Byron kit",
+            about: "Import a newer Byron kit folder read-only and carry translations, statuses, \
+                    locks, speaker attributions and notes across unchanged Byron chunk IDs. \
+                    Translations whose chunks are affected by kit changes are preserved and \
+                    flagged for review (`rejected` with a note). Leaves all kit folders \
+                    byte-identical. Safe to repeat (`changed: false` when already imported).",
+            journey: Some("H-36"),
+            writes: true,
+            palette: true,
+            params: &[
+                required("kit_id", ParamKind::Uuid, KIT),
+                required("new", ParamKind::Path, "The newer kit folder Byron exported"),
+            ],
+        },
+        run: kit_upgrade,
+    },
+    Action {
+        spec: Spec {
+            id: "kit_qa_check",
+            title: "Run Byron kit QA checks",
+            about: "Run Byron-kit domain QA checks on an imported kit's translated segments: \
+                    kit glossary compliance (byron#83), alias visibility windows (byron#84), \
+                    register consistency from register.yaml (byron#85) and marker coverage \
+                    (byron#86). Returns `total_findings`, `by_check` and `findings`. Reads only.",
+            journey: Some("H-35"),
+            writes: false,
+            palette: true,
+            params: &[required("kit_id", ParamKind::Uuid, KIT)],
+        },
+        run: kit_qa_check,
+    },
+    Action {
+        spec: Spec {
+            id: "kit_relocate",
+            title: "Point an imported kit at its folder on this machine",
+            about: "Update the stored folder path of an imported Byron kit after restoring a \
+                    project archive on another machine or moving the kit folder. Refuses unless \
+                    the folder's tree SHA-256 matches the hash recorded at import. Returns the \
+                    updated kit record.",
+            journey: Some("H-29"),
+            writes: true,
+            palette: true,
+            params: &[
+                required("kit_id", ParamKind::Uuid, KIT),
+                required("folder", ParamKind::Path, "Path to the hash-identical copy of the kit folder"),
+            ],
+        },
+        run: kit_relocate,
     },
 ];
 
@@ -324,4 +392,60 @@ fn kit_record_list(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let kit_id = args.uuid("kit_id");
     let records = byron_kit::list_kit_records(db, kit_id).map_err(kit_failure)?;
     Ok(json!({ "kit_id": kit_id, "count": records.len(), "records": to_value(&records)? }))
+}
+
+fn kit_story_lines(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    let projection = byron_kit_ext::kit_story_lines(db, kit_id).map_err(kit_failure)?;
+    to_value(&projection)
+}
+
+fn kit_upgrade(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    let new_path = args.path("new");
+    let report =
+        byron_kit_ext::upgrade_kit(db, kit_id, &new_path, args.dry_run).map_err(kit_failure)?;
+    to_value(&report)
+}
+
+fn kit_qa_check(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    let report = byron_kit_ext::check_kit_qa(db, kit_id).map_err(kit_failure)?;
+    to_value(&report)
+}
+
+fn kit_relocate(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    let folder = args.path("folder");
+    let current = byron_kit::get_kit(db, kit_id).map_err(kit_failure)?;
+    if args.dry_run {
+        if !folder.is_dir() {
+            return Err(kit_failure(ByronKitError::KitFolderMissing {
+                kit_id,
+                path: folder.display().to_string(),
+                stored: current.tree_sha256,
+            }));
+        }
+        let hash = byron_kit::tree_sha256(&folder).map_err(kit_failure)?;
+        if hash != current.tree_sha256 {
+            return Err(kit_failure(ByronKitError::ImportedKitChanged {
+                path: folder.display().to_string(),
+                stored: current.tree_sha256,
+                current: hash,
+            }));
+        }
+        let would_change = current.kit_path != folder.to_string_lossy();
+        return Ok(json!({
+            "kit_id": kit_id,
+            "folder": folder,
+            "would_relocate": would_change,
+            "changed": false,
+        }));
+    }
+    let before_path = current.kit_path;
+    let updated = byron_kit::relocate_kit(db, kit_id, &folder).map_err(kit_failure)?;
+    let changed = updated.kit_path != before_path;
+    let mut result = object(to_value(&updated)?);
+    result.insert("changed".into(), json!(changed));
+    Ok(Value::Object(result))
 }
