@@ -586,10 +586,52 @@ pub fn run(app: Rc<App>, out_dir: PathBuf, scratch_dir: PathBuf) {
             16 => app.set_theme(false),
             17 => save("characters-light"),
 
-            // 18: Kits view
+            // 18: Kits view (seeded with synthetic Byron kit rows matching Story Lines)
             18 => {
                 app.set_theme(true);
                 app.switch_view("kits");
+                app.window.set_kit_entries(App::entries(vec![(
+                    "The Drowned Bell".into(),
+                    "imported 2026-11-26 · through ch 12 · read-only".into(),
+                )]));
+                app.window.set_current_kit(0);
+                app.window.set_kit_segments(App::entries(vec![
+                    (
+                        "The lanterns on Lantern Street never go out.".into(),
+                        "1.12.2 · chunk 01JF9X7Q2K8R · reviewed".into(),
+                    ),
+                    (
+                        "Follow me. Don't let go of my sleeve.".into(),
+                        "1.12.2 · chunk 01JF9X7Q2K8S · draft".into(),
+                    ),
+                    (
+                        "Check the hull number in the salvage ledger.".into(),
+                        "1.12.2 · chunk 01JF9X7Q2K8T · untranslated".into(),
+                    ),
+                ]));
+                app.window.set_current_kit_segment(0);
+                app.window.set_kit_records(App::entries(vec![
+                    (
+                        "fact hull_number".into(),
+                        "Corran · hull number · load-bearing glossary 船体番号".into(),
+                    ),
+                    (
+                        "entity Ilse".into(),
+                        "Harbourmaster's clerk · polite plain register".into(),
+                    ),
+                    (
+                        "entity Mara".into(),
+                        "Apprentice lantern-lighter · informal register".into(),
+                    ),
+                ]));
+                app.window.set_current_kit_record(0);
+                app.window
+                    .set_kit_note_target("The segment at 1.12.2 (chunk 01JF9X7Q2K8R)".into());
+                app.window.set_kit_notes(App::entries(vec![(
+                    "Should \"hull number\" keep the exact kanji compound from ch 4?".into(),
+                    "on chunk 01JF9X7Q2K8T".into(),
+                )]));
+                app.window.set_current_kit_note(0);
             }
             19 => save("kits-dark"),
 
