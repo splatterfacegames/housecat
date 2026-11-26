@@ -221,6 +221,29 @@ pub(super) const ACTIONS: &[Action] = &[
         },
         run: kit_relocate,
     },
+    Action {
+        spec: Spec {
+            id: "kit_deliver_byron",
+            title: "Deliver translated prose in Byron's layout",
+            about: "Export an imported Byron kit's translated segments into a clean, fresh \
+                    Byron-shaped manuscript folder (`prose/book-XX/ch-XXXXXX/scene-XXXX.md` plus \
+                    `delivery-manifest.json`). Never writes into any `.byron` or imported kit \
+                    folder. Untranslated segments fall back to source text and are counted in \
+                    `untranslated_segments`. Safe to repeat (`changed: false` when identical).",
+            journey: Some("H-38"),
+            writes: true,
+            palette: true,
+            params: &[
+                required("kit_id", ParamKind::Uuid, KIT),
+                required(
+                    "output_dir",
+                    ParamKind::Path,
+                    "Fresh destination folder for the delivered Byron manuscript layout (outside any `.byron` folder)",
+                ),
+            ],
+        },
+        run: kit_deliver_byron,
+    },
 ];
 
 fn kit_failure(error: ByronKitError) -> Failure {
@@ -448,4 +471,12 @@ fn kit_relocate(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let mut result = object(to_value(&updated)?);
     result.insert("changed".into(), json!(changed));
     Ok(Value::Object(result))
+}
+
+fn kit_deliver_byron(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    let kit_id = args.uuid("kit_id");
+    let output_dir = args.path("output_dir");
+    let report = byron_kit_ext::deliver_byron_layout(db, kit_id, &output_dir, args.dry_run)
+        .map_err(kit_failure)?;
+    to_value(&report)
 }

@@ -1130,11 +1130,20 @@ fn refresh_file_row_in_tx(
         total_words: file.stats.total_words,
         translated_words: file.stats.translated_words,
     };
+    // Preserve HouseCat-owned linkage metadata (such as agency package provenance
+    // and Byron kit bindings) across source reconciliation so reimported files
+    // remain attached to their return package or kit.
+    let mut merged_metadata = parsed.metadata.properties.clone();
+    for (k, v) in &file.metadata {
+        if k.starts_with("housecat:agency_package_") || k.starts_with("byron_") {
+            merged_metadata.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     tx.execute(
         "UPDATE project_files SET metadata = ?, stats = ?,
          modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
         params![
-            serde_json::to_string(&parsed.metadata.properties)?,
+            serde_json::to_string(&merged_metadata)?,
             serde_json::to_string(&stats)?,
             file.id.to_string(),
         ],

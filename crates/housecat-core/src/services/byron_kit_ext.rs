@@ -1253,3 +1253,268 @@ pub fn check_kit_qa(db: &Database, kit_id: Uuid) -> Result<KitQaReport> {
         findings,
     })
 }
+
+// ============================================================
+// H-38: Deliver translated prose in Byron's layout
+// ============================================================
+
+/// One scene written by [`deliver_byron_layout`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeliveredByronScene {
+    pub scene_id: String,
+    pub position: String,
+    pub rel_path: String,
+    pub segments: usize,
+    pub translated_segments: usize,
+    pub untranslated_segments: usize,
+}
+
+/// Report returned by [`deliver_byron_layout`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ByronDeliveryReport {
+    pub kit_id: Uuid,
+    pub output_dir: String,
+    pub target_lang: String,
+    pub scenes: Vec<DeliveredByronScene>,
+    pub total_segments: usize,
+    pub translated_segments: usize,
+    pub untranslated_segments: usize,
+    pub changed: bool,
+}
+
+/// Export translated Byron-kit segments into a clean, fresh Byron-shaped
+/// manuscript/scene folder (`prose/book-NN/ch-NNNNNN/scene-NNNN.md` with
+/// Byron's single-line JSON frontmatter + `delivery-manifest.json`).
+///
+/// **Hard rule:** NEVER writes into any `.byron` source kit folder or any
+/// folder containing `byron.json` or an imported kit root.
+pub fn deliver_byron_layout(
+    db: &Database,
+    kit_id: Uuid,
+    output_dir: &Path,
+    dry_run: bool,
+) -> Result<ByronDeliveryReport> {
+    let imported = byron_kit::get_kit(db, kit_id)?;
+    let project_repo = ProjectRepository::new(db);
+    let project = project_repo
+        .get_project(&imported.project_id)?
+        .ok_or(ByronKitError::ProjectNotFound(imported.project_id))?;
+
+    // Guard: refuse output_dir itself or any ancestor that is a .byron folder,
+    // holds byron.json, or is an imported kit root.
+    let kit_roots: Vec<PathBuf> = byron_kit::list_kits(db, imported.project_id)?
+        .into_iter()
+        .map(|k| PathBuf::from(k.kit_path))
+        .collect();
+    byron_kit::refuse_byron_destination(&output_dir.join("prose"), &kit_roots)?;
+    let out_name_is_byron = output_dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".byron"));
+    if out_name_is_byron || output_dir.join("byron.json").is_file() {
+        return Err(ByronKitError::DestinationInsideByron(
+            output_dir.display().to_string(),
+        ));
+    }
+
+    let kit_segments = byron_kit::list_kit_segments(db, kit_id)?;
+    let seg_repo = SegmentRepository::new(db);
+    let project_files = project_repo.list_files(&imported.project_id)?;
+
+    // Gather scene metadata from project_files (and optional original kit folder if on disk).
+    let mut scene_rel_paths: HashMap<String, String> = HashMap::new();
+    let mut scene_positions: HashMap<String, String> = HashMap::new();
+    for f in &project_files {
+        if f.metadata.get("byron_kit_id").map(String::as_str) == Some(&kit_id.to_string()) {
+            if let Some(sid) = f.metadata.get("byron_scene_id") {
+                if let Some(rel) = f.metadata.get("byron_rel_path") {
+                    scene_rel_paths.insert(sid.clone(), rel.clone());
+                }
+                if let Some(pos) = f.metadata.get("byron_position") {
+                    scene_positions.insert(sid.clone(), pos.clone());
+                }
+            }
+        }
+    }
+
+    let mut scene_titles: HashMap<String, String> = HashMap::new();
+    let mut scene_statuses: HashMap<String, Value> = HashMap::new();
+    if let Some((kit_path, kit)) = open_verified_kit_folder(&imported)? {
+        for sc in &kit.scenes {
+            scene_titles.insert(sc.meta.scene_id.clone(), sc.meta.title.clone());
+            if let Ok(st) = serde_json::to_value(sc.meta.status) {
+                scene_statuses.insert(sc.meta.scene_id.clone(), st);
+            }
+            scene_rel_paths
+                .entry(sc.meta.scene_id.clone())
+                .or_insert_with(|| sc.rel_path.clone());
+            scene_positions
+                .entry(sc.meta.scene_id.clone())
+                .or_insert_with(|| sc.position.to_string());
+        }
+        verify_kit_hash_unchanged(&kit_path, &imported.tree_sha256)?;
+    }
+
+    // Group segments by scene in kit order.
+    let mut grouped: Vec<(String, Vec<(KitSegment, Segment)>)> = Vec::new();
+    let mut scene_index: HashMap<String, usize> = HashMap::new();
+    for ks in kit_segments {
+        let Some(full) = seg_repo.get_segment(&ks.segment_id)? else {
+            continue;
+        };
+        if let Some(&idx) = scene_index.get(&ks.scene_id) {
+            grouped[idx].1.push((ks, full));
+        } else {
+            let idx = grouped.len();
+            scene_index.insert(ks.scene_id.clone(), idx);
+            grouped.push((ks.scene_id.clone(), vec![(ks, full)]));
+        }
+    }
+
+    let mut planned_files: BTreeMap<String, String> = BTreeMap::new();
+    let mut scenes_report = Vec::with_capacity(grouped.len());
+    let mut total_segments = 0usize;
+    let mut total_translated = 0usize;
+    let mut total_untranslated = 0usize;
+
+    for (scene_id, items) in grouped {
+        let position = scene_positions
+            .get(&scene_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                let parts: Vec<&str> = items[0].0.position.split('.').collect();
+                if parts.len() >= 3 {
+                    format!("{}.{}.{}", parts[0], parts[1], parts[2])
+                } else {
+                    items[0].0.position.clone()
+                }
+            });
+        let rel_path = scene_rel_paths
+            .get(&scene_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                if let Ok(p) = Position::parse(&position) {
+                    format!(
+                        "prose/book-{:02}/ch-{:06}/scene-{:04}.md",
+                        p.book, p.chapter, p.scene
+                    )
+                } else {
+                    format!("prose/{scene_id}.md")
+                }
+            });
+
+        let mut translated_count = 0usize;
+        let mut untranslated_count = 0usize;
+        let mut paragraphs = Vec::with_capacity(items.len());
+        for (_, seg) in &items {
+            if seg.target_present {
+                translated_count += 1;
+                paragraphs.push(seg.target.clone());
+            } else {
+                untranslated_count += 1;
+                paragraphs.push(seg.source.clone());
+            }
+        }
+
+        let title = scene_titles.get(&scene_id).cloned().unwrap_or_default();
+        let status = scene_statuses
+            .get(&scene_id)
+            .cloned()
+            .unwrap_or_else(|| json!("draft"));
+        let fm = serde_json::to_string(&json!({
+            "scene_id": scene_id,
+            "position": position,
+            "title": title,
+            "status": status,
+            "target_lang": project.target_lang.as_str(),
+            "source_kit": imported.label,
+        }))
+        .map_err(|e| ByronKitError::Stored(format!("scene frontmatter: {e}")))?;
+
+        let body = format!("---\n{fm}\n---\n\n{}\n", paragraphs.join("\n\n"));
+        planned_files.insert(rel_path.clone(), body);
+
+        total_segments += items.len();
+        total_translated += translated_count;
+        total_untranslated += untranslated_count;
+
+        scenes_report.push(DeliveredByronScene {
+            scene_id,
+            position,
+            rel_path,
+            segments: items.len(),
+            translated_segments: translated_count,
+            untranslated_segments: untranslated_count,
+        });
+    }
+
+    let manifest = serde_json::to_string_pretty(&json!({
+        "format": "housecat-byron-delivery-v1",
+        "kit_id": kit_id,
+        "kit_label": imported.label,
+        "scope": imported.scope,
+        "source_lang": project.source_lang.as_str(),
+        "target_lang": project.target_lang.as_str(),
+        "scenes": scenes_report,
+    }))
+    .map_err(|e| ByronKitError::Stored(format!("delivery manifest: {e}")))?;
+    planned_files.insert("delivery-manifest.json".to_string(), format!("{manifest}\n"));
+
+    let mut changed = false;
+    for (rel, content) in &planned_files {
+        let dest = output_dir.join(rel);
+        // Refuse symlinks at output_dir or any intermediate/leaf destination path
+        // so canonical targets can never escape into `.byron` or outside output_dir.
+        let mut cur = output_dir.to_path_buf();
+        if std::fs::symlink_metadata(&cur)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(ByronKitError::DestinationInsideByron(format!(
+                "refusing to write through symlink {}",
+                cur.display()
+            )));
+        }
+        for comp in Path::new(rel).components() {
+            cur.push(comp);
+            if std::fs::symlink_metadata(&cur)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(ByronKitError::DestinationInsideByron(format!(
+                    "refusing to write through symlink {}",
+                    cur.display()
+                )));
+            }
+        }
+        byron_kit::refuse_byron_destination(&dest, &kit_roots)?;
+        let existing = std::fs::read_to_string(&dest).ok();
+        if existing.as_deref() != Some(content.as_str()) {
+            changed = true;
+            if !dry_run {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|source| ByronKitError::Io {
+                        action: "creating",
+                        path: parent.display().to_string(),
+                        source,
+                    })?;
+                }
+                std::fs::write(&dest, content).map_err(|source| ByronKitError::Io {
+                    action: "writing",
+                    path: dest.display().to_string(),
+                    source,
+                })?;
+            }
+        }
+    }
+
+    Ok(ByronDeliveryReport {
+        kit_id,
+        output_dir: output_dir.display().to_string(),
+        target_lang: project.target_lang.as_str().to_string(),
+        scenes: scenes_report,
+        total_segments,
+        translated_segments: total_translated,
+        untranslated_segments: total_untranslated,
+        changed: changed && !dry_run,
+    })
+}
