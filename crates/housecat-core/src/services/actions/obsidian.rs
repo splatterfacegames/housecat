@@ -32,6 +32,11 @@ pub(super) const ACTIONS: &[Action] = &[
                     ParamKind::Boolean,
                     "Include translated project lines on character notes (default true; never exports Master TM)",
                 ),
+                optional(
+                    "overwrite",
+                    ParamKind::Boolean,
+                    "Replace pre-existing non-HouseCat notes at generated paths (default false)",
+                ),
             ],
         ),
         run: obsidian_export,
@@ -79,6 +84,12 @@ fn obsidian_failure(error: ObsidianError) -> Failure {
         ObsidianError::Yaml { .. } => {
             "Fix the invalid YAML frontmatter in the named Markdown file and run obsidian_import again."
         }
+        ObsidianError::ExistingNoteProtected(_) => {
+            "Choose a fresh `output_dir`, or pass `overwrite: true` if you want to replace existing non-HouseCat notes."
+        }
+        ObsidianError::SymlinkDestination(_) => {
+            "Choose a real directory without symlinks as `output_dir`."
+        }
         _ => NEXT_RETRY,
     };
     Failure::new(error.to_string(), next)
@@ -88,9 +99,16 @@ fn obsidian_export(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let project_id = args.uuid("project_id");
     let output_dir = args.path("output_dir");
     let include_examples = args.boolean("include_examples").unwrap_or(true);
-    let report =
-        obsidian::export_obsidian_vault(db, project_id, &output_dir, include_examples, args.dry_run)
-            .map_err(obsidian_failure)?;
+    let overwrite = args.boolean("overwrite").unwrap_or(false);
+    let report = obsidian::export_obsidian_vault(
+        db,
+        project_id,
+        &output_dir,
+        include_examples,
+        overwrite,
+        args.dry_run,
+    )
+    .map_err(obsidian_failure)?;
     to_value(&report)
 }
 

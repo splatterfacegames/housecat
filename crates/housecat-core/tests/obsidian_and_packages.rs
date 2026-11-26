@@ -718,4 +718,77 @@ fn agency_packages_roundtrip_sdlppx_mqxlz_wsxz_zip_and_refuse_zip_slip() {
         "unexpected error: {}",
         err.error
     );
+
+    // Regression: corrupt second member fails both dry_run and real import atomically
+    // without leaving partial project files committed.
+    let (db_corrupt, project_corrupt) = new_project(dir.path(), "corrupt-pkg", "en", "fr");
+    let corrupt_pkg = dir.path().join("partial-corrupt.zip");
+    build_zip(
+        &corrupt_pkg,
+        &[
+            ("a.xlf", xliff_sample.as_bytes()),
+            ("b.xlf", b"<xliff><broken-xml"),
+        ],
+    );
+    assert!(call(
+        &db_corrupt,
+        "package_import",
+        json!({ "project_id": project_corrupt.id, "package_path": corrupt_pkg, "dry_run": true }),
+    )
+    .is_err());
+    assert!(call(
+        &db_corrupt,
+        "package_import",
+        json!({ "project_id": project_corrupt.id, "package_path": corrupt_pkg }),
+    )
+    .is_err());
+    assert!(
+        ProjectRepository::new(&db_corrupt)
+            .list_files(&project_corrupt.id)
+            .unwrap()
+            .is_empty(),
+        "failed package import must not leave partial files committed"
+    );
+
+    // Regression: same-stem `chapter.mqxliff` and `chapter.xlf` do not collide.
+    let (db_stem, project_stem) = new_project(dir.path(), "same-stem", "en", "fr");
+    let stem_pkg = dir.path().join("same-stem.zip");
+    build_zip(
+        &stem_pkg,
+        &[
+            ("chapter.mqxliff", xliff_sample.as_bytes()),
+            ("chapter.xlf", xliff_sample.as_bytes()),
+        ],
+    );
+    let stem_imp = call(
+        &db_stem,
+        "package_import",
+        json!({ "project_id": project_stem.id, "package_path": stem_pkg }),
+    )
+    .unwrap();
+    assert_eq!(stem_imp["bilingual_members"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        ProjectRepository::new(&db_stem)
+            .list_files(&project_stem.id)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Regression: overwrite protection on existing non-HouseCat notes in Obsidian export.
+    let user_vault = dir.path().join("existing-user-vault");
+    std::fs::create_dir_all(&user_vault).unwrap();
+    std::fs::write(user_vault.join("README.md"), "# Hand-written vault index\n").unwrap();
+    assert!(call(
+        &db_stem,
+        "obsidian_export",
+        json!({ "project_id": project_stem.id, "output_dir": user_vault, "dry_run": true }),
+    )
+    .is_err());
+    assert!(call(
+        &db_stem,
+        "obsidian_export",
+        json!({ "project_id": project_stem.id, "output_dir": user_vault, "overwrite": true }),
+    )
+    .is_ok());
 }

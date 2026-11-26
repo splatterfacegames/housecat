@@ -1406,7 +1406,7 @@ pub fn deliver_byron_layout(
         let mut untranslated_count = 0usize;
         let mut paragraphs = Vec::with_capacity(items.len());
         for (_, seg) in &items {
-            if seg.target_present && !seg.target.trim().is_empty() {
+            if seg.target_present {
                 translated_count += 1;
                 paragraphs.push(seg.target.clone());
             } else {
@@ -1462,6 +1462,30 @@ pub fn deliver_byron_layout(
     let mut changed = false;
     for (rel, content) in &planned_files {
         let dest = output_dir.join(rel);
+        // Refuse symlinks at output_dir or any intermediate/leaf destination path
+        // so canonical targets can never escape into `.byron` or outside output_dir.
+        let mut cur = output_dir.to_path_buf();
+        if std::fs::symlink_metadata(&cur)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(ByronKitError::DestinationInsideByron(format!(
+                "refusing to write through symlink {}",
+                cur.display()
+            )));
+        }
+        for comp in Path::new(rel).components() {
+            cur.push(comp);
+            if std::fs::symlink_metadata(&cur)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(ByronKitError::DestinationInsideByron(format!(
+                    "refusing to write through symlink {}",
+                    cur.display()
+                )));
+            }
+        }
         byron_kit::refuse_byron_destination(&dest, &kit_roots)?;
         let existing = std::fs::read_to_string(&dest).ok();
         if existing.as_deref() != Some(content.as_str()) {

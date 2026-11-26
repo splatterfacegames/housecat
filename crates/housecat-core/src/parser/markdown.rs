@@ -100,8 +100,6 @@ impl BilingualParser for MarkdownParser {
         let code_fence_re = Regex::new(r"^```").unwrap();
         let table_row_re = Regex::new(r"^\|(.+)\|$").unwrap();
         let callout_header_re = Regex::new(r"^(\[![A-Za-z0-9_-]+\][+-]?)(?:\s+(.*))?$").unwrap();
-        let standalone_embed_re = Regex::new(r"^!\[\[[^\]]+\]\]$").unwrap();
-        let single_line_comment_re = Regex::new(r"^%%.*%%$").unwrap();
 
         while i < lines.len() {
             let line = lines[i];
@@ -112,25 +110,36 @@ impl BilingualParser for MarkdownParser {
                 continue;
             }
 
-            // Obsidian block/line comments (`%% ... %%`) — preserve byte-identical untouched.
+            // Obsidian standalone block/line comments (`%% ... %%`) — preserve byte-identical untouched.
+            // A line that closes `%%` before visible text (e.g. `%% note %% Hello`) is NOT a
+            // standalone comment and falls through to paragraph extraction.
             let trimmed_line = line.trim();
-            if single_line_comment_re.is_match(trimmed_line) {
+            if is_standalone_obsidian_single_comment(trimmed_line) {
                 i += 1;
                 continue;
             }
-            if trimmed_line.starts_with("%%") {
+            if is_standalone_obsidian_comment_start(trimmed_line) {
                 i += 1;
-                while i < lines.len() && !lines[i].trim().ends_with("%%") {
+                while i < lines.len() && !lines[i].contains("%%") {
                     i += 1;
                 }
                 if i < lines.len() {
-                    i += 1;
+                    let after = lines[i]
+                        .split_once("%%")
+                        .map(|(_, rest)| rest.trim())
+                        .unwrap_or("");
+                    if after.is_empty() || lines[i].trim().starts_with("%%") {
+                        i += 1;
+                    }
+                    // If the closing line had visible prose after `%%` (e.g. `end %% Hello`)
+                    // and did not start with `%%`, leave `i` on that line so the paragraph
+                    // loop extracts it instead of silently swallowing visible text.
                 }
                 continue;
             }
 
             // Obsidian standalone embed (`![[Note]]` / `![[image.png|300]]`) — preserve untouched.
-            if standalone_embed_re.is_match(trimmed_line) {
+            if is_standalone_obsidian_embed(trimmed_line) {
                 i += 1;
                 continue;
             }
@@ -362,9 +371,9 @@ impl BilingualParser for MarkdownParser {
                     || blockquote_re.is_match(current)
                     || code_fence_re.is_match(current)
                     || table_row_re.is_match(current)
-                    || standalone_embed_re.is_match(current_trimmed)
-                    || single_line_comment_re.is_match(current_trimmed)
-                    || current_trimmed.starts_with("%%")
+                    || is_standalone_obsidian_embed(current_trimmed)
+                    || is_standalone_obsidian_single_comment(current_trimmed)
+                    || is_standalone_obsidian_comment_start(current_trimmed)
                 {
                     break;
                 }
@@ -691,14 +700,33 @@ fn locate_markdown_segment(text: &str, segment: &ParsedSegment) -> Option<(usize
     }
 }
 
+fn is_standalone_obsidian_embed(trimmed: &str) -> bool {
+    trimmed.starts_with("![[")
+        && trimmed.ends_with("]]")
+        && trimmed.len() > 5
+        && !trimmed[3..trimmed.len() - 2].contains(']')
+}
+
+fn is_standalone_obsidian_single_comment(trimmed: &str) -> bool {
+    trimmed.starts_with("%%")
+        && trimmed.ends_with("%%")
+        && trimmed.len() >= 4
+        && !trimmed[2..trimmed.len() - 2].contains("%%")
+}
+
+fn is_standalone_obsidian_comment_start(trimmed: &str) -> bool {
+    trimmed.starts_with("%%") && !trimmed[2..].contains("%%")
+}
+
 fn is_markdown_structural_line(line: &str) -> bool {
     let line = line.trim_start();
     let trimmed = line.trim_end();
     if line.starts_with('>')
         || line.starts_with("```")
         || line.starts_with('|')
-        || line.starts_with("%%")
-        || (trimmed.starts_with("![[") && trimmed.ends_with("]]"))
+        || is_standalone_obsidian_single_comment(trimmed)
+        || is_standalone_obsidian_comment_start(trimmed)
+        || is_standalone_obsidian_embed(trimmed)
     {
         return true;
     }
@@ -1136,5 +1164,24 @@ must stay untouched.
             "Parlez à Capitaine Aldric près de Fort-Fer.",
         );
         assert_eq!(broken.len(), 2);
+
+        // Regression: inline comment before visible prose & paragraph continuation with inline embed.
+        let edge_md = "%% note %% Visible line one.\n![[map]] See [[Guide]] for details.\n";
+        let mut edge_parsed = parser.parse_bytes(edge_md.as_bytes()).unwrap();
+        assert_eq!(edge_parsed.segments.len(), 1);
+        assert!(edge_parsed.segments[0].source.contains("Visible line one."));
+        assert!(edge_parsed.segments[0].source.contains("See [[Guide]]"));
+        edge_parsed.segments[0].target =
+            "%% note %% Ligne visible.\n![[map]] Voir [[Guide|le guide]].".into();
+        edge_parsed.segments[0].target_present = true;
+        let path_edge = std::env::temp_dir().join(format!(
+            "housecat-obsidian-edge-{}.md",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path_edge, &edge_parsed).unwrap();
+        let edge_out = std::fs::read_to_string(&path_edge).unwrap();
+        let _ = std::fs::remove_file(&path_edge);
+        assert!(edge_out.contains("Ligne visible."));
+        assert!(edge_out.contains("![[map]] Voir [[Guide|le guide]]."));
     }
 }

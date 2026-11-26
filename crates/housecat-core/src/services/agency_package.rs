@@ -24,17 +24,21 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::db::{Database, DbError, ProjectRepository};
+use crate::parser::{BilingualParser, SdlXliffParser, XliffParser};
 use crate::services::byron_kit;
 use crate::services::file_io::{self, ImportOutcome, OutsidePlacement};
 
 pub const META_PACKAGE_ID: &str = "housecat:agency_package_id";
 pub const META_PACKAGE_KIND: &str = "housecat:agency_package_kind";
 pub const META_PACKAGE_ORIG: &str = "housecat:agency_package_orig";
+pub const META_PACKAGE_ORIG_REL: &str = "housecat:agency_package_orig_rel";
 pub const META_PACKAGE_SHA256: &str = "housecat:agency_package_sha256";
 pub const META_PACKAGE_MEMBER: &str = "housecat:agency_package_member";
+pub const META_PACKAGE_MEMBER_COUNT: &str = "housecat:agency_package_member_count";
 
 const MAX_PACKAGE_ENTRIES: usize = 4096;
 const MAX_MEMBER_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_TOTAL_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum AgencyPackageError {
@@ -154,16 +158,32 @@ fn is_bilingual_member(name: &str) -> bool {
         || lower.ends_with(".mqxliff")
 }
 
-/// For `.mqxliff` (memoQ XML XLIFF 1.2), store extracted copy with `.xlf` extension
-/// so HouseCat's `XliffParser` parses & exports it template-preservingly, while
-/// `META_PACKAGE_MEMBER` preserves its exact ZIP member name (`document.mqxliff`).
+/// For `.mqxliff` (memoQ XML XLIFF 1.2), append `.xlf` (e.g. `chapter.mqxliff`
+/// -> `chapter.mqxliff.xlf`) so HouseCat's `XliffParser` parses & exports it
+/// template-preservingly without colliding with a sibling `chapter.xlf` member,
+/// while `META_PACKAGE_MEMBER` preserves its exact ZIP member name.
 fn extracted_disk_rel(member_path: &str) -> PathBuf {
-    let rel = PathBuf::from(member_path.replace('\\', "/"));
-    if member_path.to_ascii_lowercase().ends_with(".mqxliff") {
-        rel.with_extension("xlf")
+    let normalized = member_path.replace('\\', "/");
+    if normalized.to_ascii_lowercase().ends_with(".mqxliff") {
+        PathBuf::from(format!("{normalized}.xlf"))
     } else {
-        rel
+        PathBuf::from(normalized)
     }
+}
+
+fn validate_bilingual_bytes(member_path: &str, bytes: &[u8]) -> Result<usize> {
+    let lower = member_path.to_ascii_lowercase();
+    let parsed = if lower.ends_with(".sdlxliff") {
+        SdlXliffParser::new().parse_bytes(bytes)
+    } else {
+        XliffParser::new().parse_bytes(bytes)
+    }
+    .map_err(|e| {
+        AgencyPackageError::InvalidArchive(format!(
+            "bilingual member {member_path:?} failed to parse: {e}"
+        ))
+    })?;
+    Ok(parsed.segments.len())
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
@@ -194,13 +214,70 @@ pub fn import_agency_package(
     let hash = sha256_bytes(&raw_bytes);
     let kind = AgencyPackageKind::from_path(package_path);
 
-    // Check idempotency: if this exact package SHA-256 is already imported in this project.
+    // Validate ZIP and scan members with strict per-entry AND cumulative total
+    // memory limits, and pre-parse every bilingual member BEFORE committing
+    // anything to disk or SQLite (so dry_run and real runs refuse corrupt
+    // archives identically and never leave partial imports).
+    let mut archive = ZipArchive::new(std::io::Cursor::new(&raw_bytes))?;
+    if archive.len() > MAX_PACKAGE_ENTRIES {
+        return Err(AgencyPackageError::InvalidArchive(format!(
+            "archive has {} entries (limit {MAX_PACKAGE_ENTRIES})",
+            archive.len()
+        )));
+    }
+
+    let mut bilingual_payloads: Vec<(String, Vec<u8>, usize)> = Vec::new();
+    let mut total_members = 0usize;
+    let mut cumulative_bytes: u64 = 0;
+
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().to_string();
+        validate_zip_member_path(&name)?;
+        if entry.size() > MAX_MEMBER_BYTES {
+            return Err(AgencyPackageError::InvalidArchive(format!(
+                "member {name:?} exceeds per-entry size limit"
+            )));
+        }
+        cumulative_bytes = cumulative_bytes.saturating_add(entry.size());
+        if cumulative_bytes > MAX_TOTAL_PACKAGE_BYTES {
+            return Err(AgencyPackageError::InvalidArchive(format!(
+                "package decompressed size exceeds total limit ({MAX_TOTAL_PACKAGE_BYTES} bytes)"
+            )));
+        }
+        total_members += 1;
+        if is_bilingual_member(&name) {
+            let mut limited = entry.take(MAX_MEMBER_BYTES + 1);
+            let mut buf = Vec::new();
+            limited.read_to_end(&mut buf)?;
+            if (buf.len() as u64) > MAX_MEMBER_BYTES {
+                return Err(AgencyPackageError::InvalidArchive(format!(
+                    "member {name:?} decompressed payload exceeds per-entry size limit"
+                )));
+            }
+            let seg_count = validate_bilingual_bytes(&name, &buf)?;
+            bilingual_payloads.push((name, buf, seg_count));
+        }
+    }
+
+    if bilingual_payloads.is_empty() {
+        return Err(AgencyPackageError::NoTranslatableMembers(
+            package_path.display().to_string(),
+        ));
+    }
+
+    // Check idempotency: only skip as already imported when ALL bilingual
+    // members of this package SHA-256 are already present in the project.
+    let expected_member_count = bilingual_payloads.len();
     let existing_files = repo.list_files(&project_id)?;
     let already: Vec<_> = existing_files
         .iter()
         .filter(|f| f.metadata.get(META_PACKAGE_SHA256).map(String::as_str) == Some(hash.as_str()))
         .collect();
-    if !already.is_empty() {
+    if already.len() >= expected_member_count {
         let pkg_id = already[0]
             .metadata
             .get(META_PACKAGE_ID)
@@ -224,49 +301,11 @@ pub fn import_agency_package(
             kind,
             source_path: package_path.display().to_string(),
             sha256: hash,
-            total_members: members.len(),
+            total_members,
             bilingual_members: members,
             total_segments,
             changed: false,
         });
-    }
-
-    // Validate ZIP and scan members.
-    let mut archive = ZipArchive::new(std::io::Cursor::new(&raw_bytes))?;
-    if archive.len() > MAX_PACKAGE_ENTRIES {
-        return Err(AgencyPackageError::InvalidArchive(format!(
-            "archive has {} entries (limit {MAX_PACKAGE_ENTRIES})",
-            archive.len()
-        )));
-    }
-
-    let mut bilingual_payloads: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut total_members = 0usize;
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name().to_string();
-        validate_zip_member_path(&name)?;
-        if entry.size() > MAX_MEMBER_BYTES {
-            return Err(AgencyPackageError::InvalidArchive(format!(
-                "member {name:?} exceeds size limit"
-            )));
-        }
-        total_members += 1;
-        if is_bilingual_member(&name) {
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf)?;
-            bilingual_payloads.push((name, buf));
-        }
-    }
-
-    if bilingual_payloads.is_empty() {
-        return Err(AgencyPackageError::NoTranslatableMembers(
-            package_path.display().to_string(),
-        ));
     }
 
     let package_id = format!("pkg-{}", &hash[..12]);
@@ -274,12 +313,13 @@ pub fn import_agency_package(
     if dry_run {
         let members: Vec<ImportedPackageMember> = bilingual_payloads
             .iter()
-            .map(|(member_path, _)| ImportedPackageMember {
+            .map(|(member_path, _, seg_count)| ImportedPackageMember {
                 member_path: member_path.clone(),
                 file_id: None,
-                segment_count: 0,
+                segment_count: *seg_count,
             })
             .collect();
+        let total_segments = members.iter().map(|m| m.segment_count).sum();
         return Ok(PackageImportReport {
             package_id,
             kind,
@@ -287,21 +327,22 @@ pub fn import_agency_package(
             sha256: hash,
             total_members,
             bilingual_members: members,
-            total_segments: 0,
+            total_segments,
             changed: false,
         });
     }
 
     // Persist original package copy and extract bilingual members under project folder.
+    let orig_rel = format!("agency-packages/{package_id}/original.{}", kind.as_str());
     let pkg_dir = project.path.join("agency-packages").join(&package_id);
     std::fs::create_dir_all(&pkg_dir)?;
-    let orig_copy = pkg_dir.join(format!("original.{}", kind.as_str()));
+    let orig_copy = project.path.join(&orig_rel);
     std::fs::write(&orig_copy, &raw_bytes)?;
 
     let mut imported_members = Vec::new();
     let mut total_segments = 0usize;
 
-    for (member_path, bytes) in bilingual_payloads {
+    for (member_path, bytes, _) in bilingual_payloads {
         let disk_path = pkg_dir.join("extracted").join(extracted_disk_rel(&member_path));
         if let Some(parent) = disk_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -328,8 +369,13 @@ pub fn import_agency_package(
             pf.metadata.insert(META_PACKAGE_ID.to_string(), package_id.clone());
             pf.metadata.insert(META_PACKAGE_KIND.to_string(), kind.as_str().to_string());
             pf.metadata.insert(META_PACKAGE_ORIG.to_string(), orig_copy.display().to_string());
+            pf.metadata.insert(META_PACKAGE_ORIG_REL.to_string(), orig_rel.clone());
             pf.metadata.insert(META_PACKAGE_SHA256.to_string(), hash.clone());
             pf.metadata.insert(META_PACKAGE_MEMBER.to_string(), member_path.clone());
+            pf.metadata.insert(
+                META_PACKAGE_MEMBER_COUNT.to_string(),
+                expected_member_count.to_string(),
+            );
             update_file_metadata(db, file_id, &pf.metadata)?;
         }
 
@@ -372,15 +418,21 @@ fn update_file_metadata(
 /// Export a lossless return package (`.sdlrpx`, `.mqxlz`, `.wsxz`, `.zip`) for
 /// an imported `package_id`, preserving every non-bilingual member byte-for-byte
 /// and splicing updated bilingual members back into their exact ZIP paths.
+///
+/// If the project was restored on another machine and the cached copy under
+/// `project.path` is missing, pass `original_package_path` pointing to a copy
+/// of the original package (verified by SHA-256 against `META_PACKAGE_SHA256`).
 pub fn export_agency_package(
     db: &Database,
     project_id: Uuid,
     package_id: &str,
     output_path: &Path,
+    original_package_path: Option<&Path>,
     dry_run: bool,
 ) -> Result<PackageExportReport> {
     let repo = ProjectRepository::new(db);
-    repo.get_project(&project_id)?
+    let project = repo
+        .get_project(&project_id)?
         .ok_or(AgencyPackageError::ProjectNotFound(project_id))?;
 
     // Guard against writing into any .byron folder.
@@ -406,14 +458,53 @@ pub fn export_agency_package(
         .get(META_PACKAGE_KIND)
         .cloned()
         .unwrap_or_else(|| "zip".to_string());
-    let orig_path_str = pkg_files[0]
-        .metadata
-        .get(META_PACKAGE_ORIG)
-        .cloned()
-        .ok_or_else(|| AgencyPackageError::FileMissing("original package copy".into()))?;
-    let orig_path = PathBuf::from(&orig_path_str);
-    if !orig_path.is_file() {
-        return Err(AgencyPackageError::FileMissing(orig_path_str));
+    let expected_sha = pkg_files[0].metadata.get(META_PACKAGE_SHA256).cloned();
+
+    let orig_path = if let Some(supplied) = original_package_path {
+        if !supplied.is_file() {
+            return Err(AgencyPackageError::FileMissing(supplied.display().to_string()));
+        }
+        supplied.to_path_buf()
+    } else if let Some(rel) = pkg_files[0].metadata.get(META_PACKAGE_ORIG_REL) {
+        let candidate = project.path.join(rel);
+        if candidate.is_file() {
+            candidate
+        } else if let Some(abs) = pkg_files[0].metadata.get(META_PACKAGE_ORIG) {
+            let abs_path = PathBuf::from(abs);
+            if abs_path.is_file() {
+                abs_path
+            } else {
+                return Err(AgencyPackageError::FileMissing(format!(
+                    "{} (pass `original_package_path` to supply the original archive after restore)",
+                    candidate.display()
+                )));
+            }
+        } else {
+            return Err(AgencyPackageError::FileMissing(candidate.display().to_string()));
+        }
+    } else {
+        let orig_path_str = pkg_files[0]
+            .metadata
+            .get(META_PACKAGE_ORIG)
+            .cloned()
+            .ok_or_else(|| AgencyPackageError::FileMissing("original package copy".into()))?;
+        let abs_path = PathBuf::from(&orig_path_str);
+        if !abs_path.is_file() {
+            return Err(AgencyPackageError::FileMissing(format!(
+                "{orig_path_str} (pass `original_package_path` to supply the original archive after restore)"
+            )));
+        }
+        abs_path
+    };
+
+    let orig_bytes = std::fs::read(&orig_path)?;
+    if let Some(ref want) = expected_sha {
+        let got = sha256_bytes(&orig_bytes);
+        if &got != want {
+            return Err(AgencyPackageError::InvalidArchive(format!(
+                "original package SHA-256 mismatch (expected {want}, got {got})"
+            )));
+        }
     }
 
     let mut member_to_file: BTreeMap<String, (Uuid, String)> = BTreeMap::new();
@@ -422,8 +513,6 @@ pub fn export_agency_package(
             member_to_file.insert(member.clone(), (f.id, f.format.as_str().to_string()));
         }
     }
-
-    let orig_bytes = std::fs::read(&orig_path)?;
     let mut orig_zip = ZipArchive::new(std::io::Cursor::new(&orig_bytes))?;
     let mut total_members = 0usize;
     let mut updated_members = 0usize;

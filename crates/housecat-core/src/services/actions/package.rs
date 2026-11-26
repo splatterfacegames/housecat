@@ -3,8 +3,8 @@
 use serde_json::Value;
 
 use super::{
-    from_context, required, to_value, write, Action, Args, Context, Db, Failure, ParamKind,
-    NEXT_PROJECT, NEXT_RETRY, PROJECT,
+    from_context, optional, required, to_value, write, Action, Args, Context, Db, Failure,
+    ParamKind, NEXT_PROJECT, NEXT_RETRY, PROJECT,
 };
 use crate::services::agency_package::{self, AgencyPackageError};
 
@@ -53,6 +53,11 @@ pub(super) const ACTIONS: &[Action] = &[
                     ParamKind::Path,
                     "Destination path for the return package (outside any `.byron` folder)",
                 ),
+                optional(
+                    "original_package_path",
+                    ParamKind::Path,
+                    "Optional path to the original package archive (used after project restore on another machine; verified by SHA-256)",
+                ),
             ],
         ),
         run: package_export,
@@ -100,11 +105,13 @@ fn package_export(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let project_id = args.uuid("project_id");
     let package_id = args.text("package_id").unwrap_or_default();
     let output_path = args.path("output_path");
+    let original_package_path = args.text("original_package_path").map(|_| args.path("original_package_path"));
     let report = agency_package::export_agency_package(
         db,
         project_id,
         package_id,
         &output_path,
+        original_package_path.as_deref(),
         args.dry_run,
     )
     .map_err(package_failure)?;

@@ -54,6 +54,10 @@ pub enum ObsidianError {
     },
     #[error("YAML parse error in {path}: {detail}")]
     Yaml { path: String, detail: String },
+    #[error("refusing to overwrite existing non-HouseCat note at {0}; pass `overwrite: true` to replace it")]
+    ExistingNoteProtected(String),
+    #[error("refusing to write through symlink at {0}")]
+    SymlinkDestination(String),
     #[error("{0}")]
     Service(String),
 }
@@ -113,16 +117,54 @@ fn yaml_quote(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-fn ensure_not_byron(db: &Database, project_id: Uuid, target: &Path) -> Result<()> {
+const HOUSECAT_GENERATED_MARKER: &str = "housecat_generated: true";
+
+fn ensure_not_byron(db: &Database, project_id: Uuid, target: &Path) -> Result<Vec<PathBuf>> {
     let kit_roots: Vec<PathBuf> = byron_kit::list_kits(db, project_id)
         .unwrap_or_default()
         .into_iter()
         .map(|k| PathBuf::from(k.kit_path))
         .collect();
-    // Check both the directory itself and a child inside it so passing `foo.byron`
-    // directly is also refused.
+    // Check both lexical path and canonicalized existing ancestor so symlinks
+    // cannot mask a `.byron` or kit destination.
     byron_kit::refuse_byron_destination(&target.join("README.md"), &kit_roots)
         .map_err(|e| ObsidianError::ByronGuard(e.to_string()))?;
+    if let Some(canon) = canonical_existing_ancestor(target) {
+        byron_kit::refuse_byron_destination(&canon.join("README.md"), &kit_roots)
+            .map_err(|e| ObsidianError::ByronGuard(e.to_string()))?;
+    }
+    Ok(kit_roots)
+}
+
+fn canonical_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut cur = path.to_path_buf();
+    loop {
+        if cur.exists() {
+            return std::fs::canonicalize(&cur).ok();
+        }
+        if !cur.pop() {
+            return None;
+        }
+    }
+}
+
+fn refuse_symlink_chain(root: &Path, rel: &str) -> Result<()> {
+    if std::fs::symlink_metadata(root)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(ObsidianError::SymlinkDestination(root.display().to_string()));
+    }
+    let mut cur = root.to_path_buf();
+    for comp in Path::new(rel).components() {
+        cur.push(comp);
+        if std::fs::symlink_metadata(&cur)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(ObsidianError::SymlinkDestination(cur.display().to_string()));
+        }
+    }
     Ok(())
 }
 
@@ -134,19 +176,22 @@ fn ensure_not_byron(db: &Database, project_id: Uuid, target: &Path) -> Result<()
 /// - `Glossary/<term>.md`
 /// - `Notes/<note>.md`
 ///
-/// Never exports Master TM and never writes into any `.byron` folder.
+/// Never exports Master TM, never writes into any `.byron` folder, refuses
+/// symlink escapes, and refuses overwriting pre-existing non-HouseCat notes
+/// unless `overwrite` is true.
 pub fn export_obsidian_vault(
     db: &Database,
     project_id: Uuid,
     output_dir: &Path,
     include_examples: bool,
+    overwrite: bool,
     dry_run: bool,
 ) -> Result<ObsidianExportReport> {
     let project = ProjectRepository::new(db)
         .get_project(&project_id)?
         .ok_or(ObsidianError::ProjectNotFound(project_id))?;
 
-    ensure_not_byron(db, project_id, output_dir)?;
+    let kit_roots = ensure_not_byron(db, project_id, output_dir)?;
 
     let mut planned: BTreeMap<String, String> = BTreeMap::new();
 
@@ -170,6 +215,7 @@ pub fn export_obsidian_vault(
         let mut md = String::new();
         md.push_str("---\n");
         md.push_str("type: character_card\n");
+        md.push_str("housecat_generated: true\n");
         md.push_str(&format!("card_id: {}\n", yaml_quote(&card.id.to_string())));
         if let Some(cid) = card.character_id {
             md.push_str(&format!("character_id: {}\n", yaml_quote(&cid.to_string())));
@@ -267,6 +313,7 @@ pub fn export_obsidian_vault(
             let mut md = String::new();
             md.push_str("---\n");
             md.push_str("type: glossary_term\n");
+            md.push_str("housecat_generated: true\n");
             md.push_str(&format!("glossary_id: {}\n", yaml_quote(&entry.glossary_id.to_string())));
             md.push_str(&format!("entry_id: {}\n", yaml_quote(&entry.id.to_string())));
             md.push_str(&format!("source_term: {}\n", yaml_quote(&entry.source_term)));
@@ -325,6 +372,7 @@ pub fn export_obsidian_vault(
             let mut md = String::new();
             md.push_str("---\n");
             md.push_str("type: segment_note\n");
+            md.push_str("housecat_generated: true\n");
             md.push_str(&format!("note_id: {}\n", yaml_quote(&note.id.to_string())));
             md.push_str(&format!("segment_id: {}\n", yaml_quote(&seg.id.to_string())));
             md.push_str(&format!("segment_index: {}\n", seg.index));
@@ -365,6 +413,7 @@ pub fn export_obsidian_vault(
         let mut md = String::new();
         md.push_str("---\n");
         md.push_str("type: kit_note\n");
+        md.push_str("housecat_generated: true\n");
         md.push_str(&format!("note_id: {}\n", yaml_quote(&kn.id)));
         md.push_str(&format!("kit_id: {}\n", yaml_quote(&kn.kit_id.to_string())));
         md.push_str(&format!("target_kind: {}\n", yaml_quote(&kn.target_kind)));
@@ -393,6 +442,29 @@ pub fn export_obsidian_vault(
     // ------------------------------------------------------------
     let readme = build_readme(&project, &character_links, &term_links, notes_exported);
     planned.insert("README.md".to_string(), readme);
+
+    // Pre-validate every destination against symlinks, `.byron` escapes, and
+    // accidental clobbering of user-authored notes BEFORE writing anything (and
+    // in dry_run too so dry_run predicts real-run refusals accurately).
+    for (rel, content) in &planned {
+        refuse_symlink_chain(output_dir, rel)?;
+        let dest = output_dir.join(rel);
+        byron_kit::refuse_byron_destination(&dest, &kit_roots)
+            .map_err(|e| ObsidianError::ByronGuard(e.to_string()))?;
+        if dest.is_file() {
+            let existing = std::fs::read_to_string(&dest).ok();
+            if let Some(ref existing_text) = existing {
+                if existing_text != content
+                    && !overwrite
+                    && !existing_text.contains(HOUSECAT_GENERATED_MARKER)
+                {
+                    return Err(ObsidianError::ExistingNoteProtected(
+                        dest.display().to_string(),
+                    ));
+                }
+            }
+        }
+    }
 
     let mut changed = false;
     for (rel, content) in &planned {
@@ -465,6 +537,7 @@ fn build_readme(
     let mut md = String::new();
     md.push_str("---\n");
     md.push_str("type: housecat_vault\n");
+    md.push_str("housecat_generated: true\n");
     md.push_str(&format!("project_id: {}\n", yaml_quote(&project.id.to_string())));
     md.push_str(&format!("project_name: {}\n", yaml_quote(&project.name)));
     md.push_str(&format!("source_lang: {}\n", yaml_quote(project.source_lang.as_str())));
