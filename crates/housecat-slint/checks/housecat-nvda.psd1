@@ -35,5 +35,9 @@
         @{ Name = 'who speaks a line is a list, read entry by entry'; Press = 'ctrl+g', 'ctrl+shift+w'; Expect = 'Nobody' }
         @{ Name = 'Esc closes it'; Press = 'esc'; Absent = 'Who speaks line' }
         @{ Name = 'the Characters view is announced'; Press = 'ctrl+shift+c'; Expect = 'Character cards' }
+        @{ Name = 'Esc returns to the grid from Characters'; Press = 'esc'; Expect = 'Segment grid' }
+        # Story Lines view (X-01): opened by Ctrl+Shift+G; the scratch project has no kit imported.
+        @{ Name = 'Ctrl+Shift+G announces Story Lines'; Press = 'ctrl+shift+g'; Expect = 'Story Lines', 'no Byron kit imported yet' }
+        @{ Name = 'Esc returns to the grid from Story Lines'; Press = 'esc'; Expect = 'Segment grid' }
     )
 }

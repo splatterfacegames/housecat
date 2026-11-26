@@ -234,6 +234,7 @@ const STEPS: &[Step] = &[
     step("H-37", "a returns path inside the kit folder is refused, and nothing is written there", returns_inside_the_kit_are_refused),
     step("H-37", "the notes are written outside the kit and parse as Byron translator returns v1", returns_are_written),
     step("H-37", "Escape returns to the translation", kits_escape_returns),
+    step("H-35", "Ctrl+Shift+G opens Story Lines for the imported kit and Escape returns to the translation", open_storylines_view),
     step("H-35", "after the whole session every file of the three Byron folders is byte-identical, none added or removed", kits_are_untouched),
     // The cast (cast.rs).
     step("H-22", "a scene with speakers and two cards are seeded", seed_cast),
@@ -3321,6 +3322,22 @@ fn kits_escape_returns(app: &App, _dir: &Path) -> Result<String, String> {
         return Err(format!("{WAIT}the segment grid does not have the keyboard"));
     }
     Ok("Escape; the grid has the keyboard".into())
+}
+
+fn open_storylines_view(app: &App, dir: &Path) -> Result<String, String> {
+    check(!app.window.get_storylines_open(), "Story Lines was already open before Ctrl+Shift+G")?;
+    control_shift(app, "G");
+    check(app.window.get_storylines_open(), "Ctrl+Shift+G did not open Story Lines")?;
+    check(app.window.get_active_view() == "storylines", "active view did not switch to storylines")?;
+    check(app.window.get_storylines_has_kit(), "Story Lines did not load the imported Byron kit")?;
+    let cols = app.window.get_storylines_columns().row_count();
+    check(cols > 0, "Story Lines has no chapter columns for the imported kit")?;
+    press(app, Key::Escape);
+    check(!app.window.get_storylines_open(), "Escape did not close Story Lines")?;
+    check(app.window.get_active_view() == "editor", "Escape did not return active view to editor")?;
+    check(app.window.get_grid_focused(), "Escape from Story Lines did not return focus to the segment grid")?;
+    kits_unchanged(dir)?;
+    Ok(format!("Ctrl+Shift+G opened Story Lines ({cols} chapter column(s)); Escape returned to grid"))
 }
 
 fn kits_are_untouched(app: &App, dir: &Path) -> Result<String, String> {

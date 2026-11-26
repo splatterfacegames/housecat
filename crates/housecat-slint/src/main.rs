@@ -73,9 +73,9 @@ struct Options {
     selftest: Option<PathBuf>,
     /// The journeys to report on; empty means all of them.
     journeys: Vec<String>,
-    /// `--open characters` or `--open form:<action id>`: show that view or
-    /// action form on start, so an outside check (the IME and screen-reader
-    /// harness) finds its fields.
+    /// `--open characters`, `--open storylines`, or `--open form:<action id>`:
+    /// show that view or action form on start, so an outside check (the IME and
+    /// screen-reader harness) finds its fields.
     open: Option<String>,
     /// `--where`: print where this run's data and credentials would be, as
     /// JSON on stdout, and exit without opening anything.
@@ -1827,13 +1827,20 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             "Characters",
             Box::new(App::close_characters),
         ),
-        // The Kits view (H-35, H-36, H-37).
+        // The Kits view (H-35, H-36, H-37) and Story Lines view (X-01).
         action(
             "kits.open",
             "Byron kits: open a kit, compare a newer one, send notes back",
             "Ctrl Shift B",
             "Kits",
             Box::new(App::open_kits),
+        ),
+        action(
+            "storylines.open",
+            "Story Lines: Byron kit threads and beats",
+            "Ctrl Shift G",
+            "Kits",
+            Box::new(|app| app.switch_view("storylines")),
         ),
         action("kits.close", "Back to the translation from the kits", "", "Kits", Box::new(App::close_kits)),
     ];
@@ -1883,6 +1890,7 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
     let mut tools_items: Vec<&str> = vec![
         "view.theme",
         "kits.open",
+        "storylines.open",
         "action.kit_import",
         "action.kit_diff",
         "action.returns_export",
@@ -2475,6 +2483,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(app) = weak.upgrade() else { return };
             match view.as_str() {
                 "characters" => app.open_characters(),
+                "storylines" => app.switch_view("storylines"),
                 form => match form.strip_prefix("form:").and_then(housecat_core::services::actions::find) {
                     Some(action) => app.open_action_form(action.spec.id),
                     None => eprintln!("--open: no view or action {form}"),
