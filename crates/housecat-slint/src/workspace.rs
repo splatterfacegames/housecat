@@ -116,6 +116,28 @@ pub fn describe_result(value: &serde_json::Value) -> String {
         let label = key.replace('_', " ");
         match value {
             Value::Null => {}
+            Value::Array(items) if key == "drafts" => {
+                if items.is_empty() {
+                    lines.push("drafts: 0".to_string());
+                } else {
+                    lines.push(format!("drafts ({}):", items.len()));
+                    for (idx, item) in items.iter().enumerate() {
+                        let text = item["text"]
+                            .as_str()
+                            .or_else(|| item["target"].as_str())
+                            .unwrap_or_default();
+                        let rationale = item["rationale"]
+                            .as_str()
+                            .or_else(|| item["notes"].as_str())
+                            .unwrap_or_default();
+                        if rationale.is_empty() {
+                            lines.push(format!("  {}. {}", idx + 1, text));
+                        } else {
+                            lines.push(format!("  {}. {} — {}", idx + 1, text, rationale));
+                        }
+                    }
+                }
+            }
             Value::Array(items) => lines.push(format!("{label}: {}", items.len())),
             Value::Object(inner) => {
                 let parts: Vec<String> = inner
@@ -1194,5 +1216,21 @@ mod tests {
         assert_eq!(RowStatus::of(&segment), RowStatus::Reviewed);
         segment.status = SegmentStatus::Rejected;
         assert_eq!(RowStatus::of(&segment), RowStatus::Rejected);
+    }
+
+    #[test]
+    fn describe_result_renders_character_draft_candidates_and_rationales() {
+        let report = serde_json::json!({
+            "changed": false,
+            "provider": "ollama",
+            "drafts": [
+                { "text": "考えすぎだって！", "rationale": "Keeps Mika's casual tone." },
+                { "text": "気にしすぎじゃん！" }
+            ]
+        });
+        let text = describe_result(&report);
+        assert!(text.contains("drafts (2):"), "unexpected output: {text}");
+        assert!(text.contains("1. 考えすぎだって！ — Keeps Mika's casual tone."), "{text}");
+        assert!(text.contains("2. 気にしすぎじゃん！"), "{text}");
     }
 }

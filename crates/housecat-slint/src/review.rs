@@ -413,7 +413,17 @@ impl App {
             workspace.findings.get(index).and_then(|finding| workspace.row_of(finding))
         };
         if let Some(row) = row {
-            self.window.invoke_select_row(row as i32);
+            let display = match self.model.display_index(row) {
+                Some(idx) => idx,
+                None => {
+                    *self.model.filter.borrow_mut() = "all".to_string();
+                    self.window.set_segment_filter("all".into());
+                    self.model.rebuild_filter();
+                    self.model.notify.reset();
+                    row
+                }
+            };
+            self.window.invoke_select_row(display as i32);
             self.window.invoke_focus_target();
         }
     }

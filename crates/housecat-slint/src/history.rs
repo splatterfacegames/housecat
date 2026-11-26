@@ -221,10 +221,11 @@ impl App {
         if !self.flush() {
             return;
         }
-        match self.workspace.borrow().action(
+        let result = self.workspace.borrow().action(
             "checkpoint_rollback",
             json!({ "checkpoint_id": id, "request_key": Uuid::new_v4().to_string() }),
-        ) {
+        );
+        match result {
             Ok(done) => {
                 let before = text(&done["saved_before"], "note");
                 let msg = format!(
@@ -254,10 +255,11 @@ impl App {
         };
         let op = self.history.borrow().batch_ops.get(index).cloned();
         let Some(op) = op else { return };
-        match self.workspace.borrow().action(
+        let result = self.workspace.borrow().action(
             "batch_undo",
             json!({ "project_id": project, "operation_id": op, "request_key": Uuid::new_v4().to_string() }),
-        ) {
+        );
+        match result {
             Ok(done) => {
                 self.reload_open_file();
                 self.window
@@ -295,10 +297,11 @@ impl App {
                 json!({ "project_id": project, "operation_id": row["operation_id"] }),
             )
         } else {
-            self.workspace.borrow().action(
-                "batch_undo",
-                json!({ "project_id": project, "operation_id": row["operation_id"], "request_key": Uuid::new_v4().to_string() }),
-            )
+            self.window.set_history_recovered_result(
+                "Unfinished batches must be finished before they can be undone from Batch Undo.".into(),
+            );
+            self.window.set_history_recovered_failed(true);
+            return;
         };
         match res {
             Ok(_) => {

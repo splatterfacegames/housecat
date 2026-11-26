@@ -29,23 +29,25 @@ use uuid::Uuid;
 
 use crate::{write_snapshot, App};
 
-/// Prepare an isolated scratch DB path for `--screenshots`.
-pub fn prepare_db(out_dir: &Path) -> Result<PathBuf, String> {
-    let scratch = out_dir.join("_scratch");
-    if scratch.exists() {
-        let _ = std::fs::remove_dir_all(&scratch);
-    }
+/// Create a fresh uniquely-named temporary scratch directory for `--screenshots`
+/// so pre-existing files in the caller's output directory are never deleted.
+pub fn prepare_db() -> Result<(PathBuf, PathBuf), String> {
+    let scratch = std::env::temp_dir().join(format!(
+        "housecat-screenshots-{}-{}",
+        std::process::id(),
+        Uuid::new_v4()
+    ));
     std::fs::create_dir_all(&scratch).map_err(|e| format!("creating scratch dir: {e}"))?;
-    Ok(scratch.join("screenshots.db"))
+    let db = scratch.join("screenshots.db");
+    Ok((scratch, db))
 }
 
 /// Seed a rich synthetic project ("Lantern Street · EN → JA") with speakers,
 /// TM matches (102/100/out-of-voice/fuzzy/client quarantined), glossary terms,
 /// QA findings, Mika & Sora character cards with r1→r2 revision diff, checkpoints,
 /// a Byron kit Story Lines projection, and a folder watcher alert.
-fn seed_demo_workspace(app: &Rc<App>, out_dir: &Path) -> Result<(), String> {
+fn seed_demo_workspace(app: &Rc<App>, scratch: &Path) -> Result<(), String> {
     let db = app.workspace.borrow().database();
-    let scratch = out_dir.join("_scratch");
     let proj_dir = scratch.join("lantern-street");
     std::fs::create_dir_all(&proj_dir).map_err(|e| e.to_string())?;
 
@@ -501,8 +503,9 @@ fn seed_demo_workspace(app: &Rc<App>, out_dir: &Path) -> Result<(), String> {
 }
 
 /// Drive the window through every key screen in Dark and Light themes (1440×900)
-/// plus a 1024×700 narrow check, saving PNGs into `out_dir`, then quit cleanly.
-pub fn run(app: Rc<App>, out_dir: PathBuf) {
+/// plus a 1024×700 narrow check, saving PNGs into `out_dir`, then quit cleanly
+/// and remove only our freshly created `scratch_dir`.
+pub fn run(app: Rc<App>, out_dir: PathBuf, scratch_dir: PathBuf) {
     let _ = std::fs::create_dir_all(&out_dir);
     let step = Rc::new(std::cell::Cell::new(0usize));
     let timer = Rc::new(slint::Timer::default());
@@ -535,7 +538,7 @@ pub fn run(app: Rc<App>, out_dir: PathBuf) {
 
             // 4: Seed demo workspace -> Editor with TM & InlineDiff (Dark)
             4 => {
-                if let Err(err) = seed_demo_workspace(&app, &out_dir) {
+                if let Err(err) = seed_demo_workspace(&app, &scratch_dir) {
                     eprintln!("screenshots: seed error: {err}");
                 }
                 app.set_theme(true);
@@ -637,4 +640,21 @@ pub fn run(app: Rc<App>, out_dir: PathBuf) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_db_uses_unique_temp_dir_and_never_deletes_caller_files() {
+        let (dir1, db1) = prepare_db().expect("first scratch dir");
+        let (dir2, db2) = prepare_db().expect("second scratch dir");
+        assert_ne!(dir1, dir2);
+        assert_ne!(db1, db2);
+        assert!(dir1.is_dir());
+        assert!(dir2.is_dir());
+        let _ = std::fs::remove_dir_all(dir1);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
 }

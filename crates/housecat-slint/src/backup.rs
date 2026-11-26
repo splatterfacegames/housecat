@@ -93,11 +93,12 @@ impl App {
             self.window.set_restore_failed(true);
             return;
         }
-        match self.workspace.borrow_mut().run_action_with(
+        let result = self.workspace.borrow_mut().run_action_with(
             "project_restore",
             &[("archive".to_string(), archive)],
             dry_run,
-        ) {
+        );
+        match result {
             Ok(val) => {
                 let msg = if dry_run {
                     format!(

@@ -113,7 +113,7 @@ impl App {
     }
 
     fn current_segment(&self) -> Option<housecat_core::models::Segment> {
-        let row = self.window.get_current_row().max(0) as usize;
+        let row = self.current_real_row()?;
         self.workspace.borrow().segments.get(row).cloned()
     }
 

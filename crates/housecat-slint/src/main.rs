@@ -187,6 +187,14 @@ impl SegmentModel {
             self.visible.borrow().get(display_row).copied()
         }
     }
+
+    pub(crate) fn display_index(&self, real_row: usize) -> Option<usize> {
+        if self.filter.borrow().as_str() == "all" {
+            (real_row < self.workspace.borrow().segments.len()).then_some(real_row)
+        } else {
+            self.visible.borrow().iter().position(|&idx| idx == real_row)
+        }
+    }
 }
 
 impl Model for SegmentModel {
@@ -578,7 +586,7 @@ impl App {
         self.refresh_nav_bar();
     }
 
-    /// Run a Concordance search across all linked TMs (H-11 step 4).
+    /// Run a Concordance search across the active project's linked TMs (H-11 step 4).
     fn run_concordance(&self, query: &str) {
         let q = query.trim();
         if q.is_empty() {
@@ -587,49 +595,93 @@ impl App {
                 .set_concordance_empty("Type a word and press Enter to search every linked TM.".into());
             return;
         }
-        let Some((src_lang, tgt_lang)) = self.workspace.borrow().current_project().map(|p| {
+        let Some((project_id, src_lang, tgt_lang)) = self.workspace.borrow().current_project().map(|p| {
             (
+                p.id,
                 p.source_lang.as_str().to_string(),
                 p.target_lang.as_str().to_string(),
             )
         }) else {
             return;
         };
-        match self.workspace.borrow().action(
+        let links_val = match self
+            .workspace
+            .borrow()
+            .action("project_tm_links", serde_json::json!({ "project_id": project_id }))
+        {
+            Ok(v) => v,
+            Err(err) => {
+                self.window.set_concordance_hits(ModelRc::default());
+                self.window.set_concordance_empty(err.into());
+                return;
+            }
+        };
+        let links = links_val["links"].as_array().cloned().unwrap_or_default();
+        if links.is_empty() {
+            self.window.set_concordance_hits(ModelRc::default());
+            self.window
+                .set_concordance_empty("No translation memories are linked to this project.".into());
+            return;
+        }
+        let db = self.workspace.borrow().database();
+        let tm_repo = housecat_core::db::TmRepository::new(&db);
+        let mut tm_ids = Vec::new();
+        let mut tm_meta: std::collections::HashMap<String, (String, bool)> = std::collections::HashMap::new();
+        for link in &links {
+            let Some(tm_id) = link["tm_id"].as_str() else { continue };
+            tm_ids.push(tm_id.to_string());
+            let tm_type = link["tm_type"].as_str().unwrap_or_default();
+            let quarantined = tm_type.eq_ignore_ascii_case("client");
+            let name = uuid::Uuid::parse_str(tm_id)
+                .ok()
+                .and_then(|id| tm_repo.get_tm(&id).ok().flatten())
+                .map(|tm| tm.name)
+                .unwrap_or_else(|| {
+                    if quarantined {
+                        "Client TM".to_string()
+                    } else if tm_type.eq_ignore_ascii_case("master") {
+                        "Master TM".to_string()
+                    } else {
+                        "Project TM".to_string()
+                    }
+                });
+            tm_meta.insert(tm_id.to_string(), (name, quarantined));
+        }
+        let result = self.workspace.borrow().action(
             "tm_concordance",
             serde_json::json!({
                 "query": q,
                 "source_lang": src_lang,
                 "target_lang": tgt_lang,
+                "tm_ids": tm_ids,
                 "limit": 40
             }),
-        ) {
+        );
+        match result {
             Ok(val) => {
-                let rows = val.as_array().cloned().unwrap_or_default();
+                let rows = val
+                    .as_array()
+                    .or_else(|| val["units"].as_array())
+                    .cloned()
+                    .unwrap_or_default();
                 let hits: Vec<ConcordanceHit> = rows
                     .iter()
                     .map(|row| {
-                        let tu = &row["tu"];
-                        let source = tu["source"]
+                        let tu = if row["tu"].is_object() { &row["tu"] } else { row };
+                        let source = tu["source"].as_str().unwrap_or_default();
+                        let target = tu["target"].as_str().unwrap_or_default();
+                        let tm_id = tu["tm_id"]
                             .as_str()
-                            .or_else(|| row["source"].as_str())
+                            .or_else(|| row["tm_id"].as_str())
                             .unwrap_or_default();
-                        let target = tu["target"]
-                            .as_str()
-                            .or_else(|| row["target"].as_str())
-                            .unwrap_or_default();
-                        let tm_name = row["tm_name"]
-                            .as_str()
-                            .or_else(|| row["origin"].as_str())
-                            .unwrap_or("Translation memory");
-                        let quarantined = row["tm_source"]
-                            .as_str()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("client"))
-                            || tm_name.to_ascii_lowercase().contains("client");
+                        let (origin, quarantined) = tm_meta
+                            .get(tm_id)
+                            .cloned()
+                            .unwrap_or_else(|| ("Translation memory".to_string(), false));
                         ConcordanceHit {
                             source: source.into(),
                             target: target.into(),
-                            origin: tm_name.into(),
+                            origin: origin.into(),
                             quarantined,
                         }
                     })
@@ -814,9 +866,39 @@ impl App {
             .set_status_items(ModelRc::new(VecModel::from(items)));
     }
 
-    /// Load `row` (display row index) into the source pane and the target editor.
+    /// Resolve the currently highlighted grid row (display index) to the
+    /// underlying segment index in `workspace.segments`. Returns `None` when
+    /// no rows are visible (for example, an active filter with 0 matches).
+    pub(crate) fn current_real_row(&self) -> Option<usize> {
+        let display = self.window.get_current_row();
+        if display < 0 {
+            return None;
+        }
+        self.model.real_index(display as usize)
+    }
+
+    /// Load `display_row` (filtered grid index) into the source pane and the target editor.
     fn show_row(&self, display_row: usize) {
-        let row = self.model.real_index(display_row).unwrap_or(display_row);
+        let Some(row) = self.model.real_index(display_row) else {
+            self.window.set_source_marks(slint::StyledText::default());
+            self.window.set_source_text("".into());
+            self.window.set_active_speaker("".into());
+            self.window.set_active_phase("".into());
+            self.window.set_active_speaker_color(0);
+            self.window.set_active_chunk_badge("".into());
+            self.window.set_active_origin("".into());
+            self.window.set_active_context_cue("".into());
+            self.window.set_target_read_only(true);
+            self.window.set_target_text("".into());
+            self.refresh_tags("", "");
+            self.refresh_terms("", "");
+            self.window.set_tm_matches(ModelRc::default());
+            self.window.set_plural_summary("".into());
+            self.window.set_plural_forms(ModelRc::default());
+            self.window.set_plural_notes(ModelRc::default());
+            self.refresh_status();
+            return;
+        };
         self.workspace.borrow_mut().active_row = row;
         let workspace = self.workspace.borrow();
         let (source, target, locked, spk, phase, spk_color, chunk, origin, cue) = workspace
@@ -895,7 +977,7 @@ impl App {
     /// Save plural form `index` of the open segment, then read the row and
     /// its forms again: form 0 is also the segment's target in the grid.
     pub fn save_plural_form(&self, index: usize) {
-        let row = self.window.get_current_row().max(0) as usize;
+        let Some(row) = self.current_real_row() else { return };
         let result = self.plurals.borrow().save(&self.workspace.borrow(), index);
         match result {
             Ok(said) => {
@@ -903,7 +985,9 @@ impl App {
                 if let Some(id) = id {
                     let _ = self.workspace.borrow_mut().reload_row(row, id);
                 }
-                self.model.notify.row_changed(row);
+                if let Some(display) = self.model.display_index(row) {
+                    self.model.notify.row_changed(display);
+                }
                 self.refresh_plurals(row);
                 self.window.set_current_announcement(said.as_str().into());
                 drop(self.toasts.success(said));
@@ -1038,7 +1122,9 @@ impl App {
 
     /// The source text of the current row.
     fn current_source(&self) -> String {
-        let row = self.window.get_current_row().max(0) as usize;
+        let Some(row) = self.current_real_row() else {
+            return String::new();
+        };
         self.workspace.borrow().segments.get(row).map(|segment| segment.source.clone()).unwrap_or_default()
     }
 
@@ -1106,7 +1192,12 @@ impl App {
             return true;
         };
         let result = self.workspace.borrow_mut().set_target(row, &text);
-        self.model.notify.row_changed(row);
+        if self.model.filter.borrow().as_str() == "all" {
+            self.model.notify.row_changed(row);
+        } else {
+            self.model.rebuild_filter();
+            self.model.notify.reset();
+        }
         let saved = match result {
             Ok(_) => {
                 self.workspace.borrow().clear_draft(row);
@@ -1122,7 +1213,7 @@ impl App {
     }
 
     fn typed(self: &Rc<Self>, text: String) {
-        let row = self.window.get_current_row().max(0) as usize;
+        let Some(row) = self.current_real_row() else { return };
         self.refresh_tags(&self.current_source(), &text);
         self.refresh_terms(&self.current_source(), &text);
         self.workspace.borrow().record_draft(row, &text);
@@ -1472,7 +1563,8 @@ impl App {
     /// the next untranslated segment, or the next segment when none is left.
     fn confirm(&self) {
         self.autosave.stop();
-        let row = self.window.get_current_row().max(0) as usize;
+        let Some(row) = self.current_real_row() else { return };
+        let display_before = self.window.get_current_row().max(0) as usize;
         let text = self
             .pending
             .borrow_mut()
@@ -1480,17 +1572,33 @@ impl App {
             .map(|(_, text)| text)
             .unwrap_or_else(|| self.window.get_target_text().to_string());
         let result = self.workspace.borrow_mut().confirm(row, &text);
-        self.model.notify.row_changed(row);
+        let filtered = self.model.filter.borrow().as_str() != "all";
+        if filtered {
+            self.model.rebuild_filter();
+            self.model.notify.reset();
+        } else {
+            self.model.notify.row_changed(row);
+        }
         self.recheck_row(row);
         match result {
             Ok(_) => {
                 self.show_learned();
-                let next = self.workspace.borrow().next_untranslated(row);
-                let count = self.workspace.borrow().segments.len();
-                match next {
-                    Some(next) => self.window.invoke_select_row(next as i32),
-                    None if row + 1 < count => self.window.invoke_select_row(row as i32 + 1),
-                    None => self.show_row(row),
+                if filtered {
+                    let vis_count = self.model.row_count();
+                    if vis_count == 0 {
+                        self.show_row(0);
+                    } else {
+                        let next_display = display_before.min(vis_count - 1);
+                        self.window.invoke_select_row(next_display as i32);
+                    }
+                } else {
+                    let next = self.workspace.borrow().next_untranslated(row);
+                    let count = self.workspace.borrow().segments.len();
+                    match next {
+                        Some(next) => self.window.invoke_select_row(next as i32),
+                        None if row + 1 < count => self.window.invoke_select_row(row as i32 + 1),
+                        None => self.show_row(row),
+                    }
                 }
             }
             Err(problem @ workspace::EditProblem::Blocked(_)) => {
@@ -1503,7 +1611,7 @@ impl App {
             }
             Err(problem) => {
                 self.toasts.error(problem.to_string());
-                self.show_row(row);
+                self.show_row(self.model.display_index(row).unwrap_or(0));
             }
         }
     }
@@ -1927,9 +2035,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // deleted on exit.
         housecat_core::secrets::use_isolated_service(&format!("com.housecat.selftest.{}", std::process::id()));
     }
-    if let Some(out_dir) = options.screenshots.clone() {
-        match screenshots::prepare_db(&out_dir) {
-            Ok(db) => options.db = Some(db),
+    let mut screenshot_scratch: Option<std::path::PathBuf> = None;
+    if options.screenshots.is_some() {
+        match screenshots::prepare_db() {
+            Ok((scratch_dir, db)) => {
+                screenshot_scratch = Some(scratch_dir);
+                options.db = Some(db);
+            }
             Err(message) => {
                 eprintln!("housecat-slint: screenshots refused: {message}");
                 std::process::exit(2);
@@ -2238,7 +2350,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     on_kits!(on_tm_match_chosen, |app, index| app.insert_match(index.max(0) as usize));
     on_kits!(on_concordance_search, |app, query| app.run_concordance(query.as_str()));
     on_kits!(on_new_project_clicked, |app| app.first_run_step("project"));
-    on_kits!(on_import_file_clicked, |app| app.open_action_form("project_import_file"));
+    on_kits!(on_import_file_clicked, |app| app.open_action_form("file_import"));
     on_kits!(on_watcher_scan_clicked, |app| app.refresh_watcher_alerts());
     on_kits!(on_watcher_dismiss_clicked, |app| app.dismiss_watcher_alerts());
     on_kits!(on_segment_filter_changed, |app, filter| {
@@ -2410,9 +2522,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selftest::run(app.clone(), dir, options.journeys.clone(), selftest_failed.clone());
     } else if let Some(out_dir) = options.screenshots.clone() {
         let out_dir = std::path::absolute(&out_dir).unwrap_or(out_dir);
-        screenshots::run(app.clone(), out_dir);
+        if let Some(scratch_dir) = screenshot_scratch.clone() {
+            screenshots::run(app.clone(), out_dir, scratch_dir);
+        }
     }
     slint::run_event_loop()?;
+    if let Some(scratch_dir) = screenshot_scratch {
+        let _ = std::fs::remove_dir_all(scratch_dir);
+    }
     if housecat_core::secrets::is_isolated() {
         housecat_core::secrets::delete_isolated_entries();
     }
