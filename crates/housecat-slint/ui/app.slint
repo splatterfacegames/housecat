@@ -11,7 +11,7 @@
 //   Backup & Restore (H-29), Settings (H-42), and Typed Action Form (zero 30ms focus timers!)
 import { ListView } from "std-widgets.slint";
 import {
-    Theme, Icons, Icon, WorkspaceShell, Label, Paragraph, Announcement,
+    Theme, Icons, Icon, WorkspaceShell, ShellRuntime, Label, Paragraph, Announcement,
     ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize,
     DialogButtonKind, TextField, EditorMark, Button, ButtonVariant, ControlSize,
     Badge, BadgeTone, Banner, BannerTone, Chip,
@@ -233,10 +233,10 @@ export component AppWindow inherits WorkspaceShell {
     preferred-width: 1440px;
     preferred-height: 900px;
     title-text: "HouseCat";
-    subtitle-text: root.project-subtitle;
+    subtitle-text: ShellRuntime.window-width >= 1180px ? root.project-subtitle : "";
     nav-items: root.header-nav-items;
     active-nav <=> root.active-view;
-    context-badge: root.header-context-badge;
+    context-badge: ShellRuntime.window-width >= 1180px ? root.header-context-badge : "";
     context-badge-tone: root.header-context-tone;
     status: root.status-items;
 
@@ -995,10 +995,10 @@ export component AppWindow inherits WorkspaceShell {
                             note-good: root.tags-complete;
                             hint: target.composing ? "IME composing: " + target.preedit-text : "Esc grid · F9 tag · F8 term · Ctrl+Enter confirm";
                             Button { text: "Tag"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-insert-tag(); } }
-                            Button { text: "Copy"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-copy-source(); } }
+                            if ShellRuntime.window-width >= 1180px: Button { text: "Copy"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-copy-source(); } }
                             Button { text: "MT"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-mt-draft(); } }
-                            Button { text: "Ask"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-ask-llm(); } }
-                            Button { text: "Draft"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-draft-voice(); } }
+                            if ShellRuntime.window-width >= 1180px: Button { text: "Ask"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-ask-llm(); } }
+                            if ShellRuntime.window-width >= 1180px: Button { text: "Draft"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-draft-voice(); } }
                             Button { text: "Voice"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-check-voice(); } }
                             Button { text: "Confirm"; variant: ButtonVariant.primary; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-confirm(); } }
                         }

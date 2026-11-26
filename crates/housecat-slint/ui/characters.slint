@@ -245,7 +245,7 @@ export component CharactersView inherits Rectangle {
     public function focus-export-path() { path.focus-input(); }
 
     private property <bool> has-card: root.current-card >= 0;
-    private property <length> left-width: 256px;
+    private property <length> left-width: 276px;
     private property <length> right-width: 360px;
 
     background: Theme.color.canvas;
@@ -290,10 +290,9 @@ export component CharactersView inherits Rectangle {
                     vertical-stretch: 0;
                     // Exact Tab order right after card-list: New card -> Import card…
                     HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button { text: "New card"; left-icon: Icons.plus; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.new-card(); } }
-                        Button { text: "Import card…"; left-icon: Icons.upload; variant: ButtonVariant.primary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.import-card(); } }
+                        spacing: 6px;
+                        Button { horizontal-stretch: 1; min-width: 0px; text: "New card"; left-icon: Icons.plus; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.new-card(); } }
+                        Button { horizontal-stretch: 1; min-width: 0px; text: "Import card…"; left-icon: Icons.upload; variant: ButtonVariant.primary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.import-card(); } }
                     }
                     Paragraph { text: "SillyTavern V2 or V3, as JSON or PNG."; font-size: 11px; color: Theme.color.text-muted; }
                     Rectangle { height: 1px; background: Theme.color.border-subtle; }
@@ -308,9 +307,9 @@ export component CharactersView inherits Rectangle {
             SplitHandle {
                 orientation: SplitOrientation.horizontal;
                 size <=> root.left-width;
-                min-size: 210px;
-                max-size: 360px;
-                default-size: 256px;
+                min-size: 268px;
+                max-size: 380px;
+                default-size: 276px;
                 label: "Resize character list";
             }
 
