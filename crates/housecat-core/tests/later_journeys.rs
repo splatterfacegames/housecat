@@ -893,4 +893,370 @@ fn h41_deterministic_sync_bundle_and_conflict_policies() {
         json!({ "project_id": proj_b.id, "bundle_path": tampered }),
     )
     .is_err());
+
+    // Regression (BUG_0006): language-pair mismatch is refused.
+    let (db_ja, proj_ja) = new_project(dir.path(), "device-ja", "en", "ja");
+    assert!(call(
+        &db_ja,
+        "sync_bundle_import",
+        json!({ "project_id": proj_ja.id, "bundle_path": bundle_path }),
+    )
+    .is_err());
+}
+
+#[test]
+fn devin_review_regressions_reimport_3way_merge_csv_and_sync_ancestry() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. BUG_0001 + SEC_0001 + BUG_0005: reimport preserves LQA issues & context cues,
+    //    CSV export neutralizes formula injection, and review advances edit_revision.
+    let (db, project) = new_project(dir.path(), "reimport-lqa", "en", "fr");
+    let xlf_path = project.path.join("ui.xlf");
+    std::fs::write(
+        &xlf_path,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="fr" datatype="plaintext" original="ui.txt">
+    <body>
+      <trans-unit id="u1"><source>=SUM(A1:A2) Press start</source><target>Appuyez</target></trans-unit>
+    </body>
+  </file>
+</xliff>"#,
+    )
+    .unwrap();
+    let imp = call(
+        &db,
+        "file_import",
+        json!({ "project_id": project.id, "file_path": xlf_path }),
+    )
+    .unwrap();
+    let file_id: Uuid = imp["file_id"].as_str().unwrap().parse().unwrap();
+    let seg_before = SegmentRepository::new(&db)
+        .list_segments_by_file(&file_id)
+        .unwrap()
+        .remove(0);
+    let rev_before = seg_before.revision;
+
+    call(
+        &db,
+        "lqa_issue_add",
+        json!({
+            "segment_id": seg_before.id,
+            "category": "accuracy",
+            "severity": "major",
+            "comment": "=HYPERLINK(\"http://evil\") check wording",
+        }),
+    )
+    .unwrap();
+    call(
+        &db,
+        "segment_context_cue_set",
+        json!({
+            "segment_id": seg_before.id,
+            "screenshot": "assets/title.png",
+            "scene_ref": "title_screen",
+        }),
+    )
+    .unwrap();
+    call(
+        &db,
+        "segment_review_set",
+        json!({ "segment_id": seg_before.id, "status": "approved" }),
+    )
+    .unwrap();
+
+    // Stale edit using pre-review revision must be rejected (BUG_0005).
+    assert!(call(
+        &db,
+        "segment_update",
+        json!({
+            "id": seg_before.id,
+            "target": "Stale overwrite",
+            "expected_revision": rev_before,
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .is_err());
+
+    // CSV formula injection neutralized (SEC_0001).
+    let csv_path = dir.path().join("formula-safe.csv");
+    call(
+        &db,
+        "lqa_report_export",
+        json!({ "project_id": project.id, "output_path": csv_path, "format": "csv" }),
+    )
+    .unwrap();
+    let csv_text = std::fs::read_to_string(&csv_path).unwrap();
+    assert!(csv_text.contains("'=SUM(A1:A2) Press start"), "{csv_text}");
+    assert!(csv_text.contains("'=HYPERLINK("), "{csv_text}");
+
+    // Source reimport adding a second unit preserves LQA issue & context cues on u1 (BUG_0001).
+    std::fs::write(
+        &xlf_path,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="fr" datatype="plaintext" original="ui.txt">
+    <body>
+      <trans-unit id="u1"><source>=SUM(A1:A2) Press start</source><target>Appuyez</target></trans-unit>
+      <trans-unit id="u2"><source>Quit game</source></trans-unit>
+    </body>
+  </file>
+</xliff>"#,
+    )
+    .unwrap();
+    call(
+        &db,
+        "file_reimport",
+        json!({ "file_id": file_id }),
+    )
+    .unwrap();
+    let rep_after = call(&db, "lqa_report", json!({ "project_id": project.id })).unwrap();
+    assert_eq!(rep_after["open_issues"], json!(1));
+    let cues_after = call(
+        &db,
+        "segment_context_cues",
+        json!({ "segment_id": seg_before.id }),
+    )
+    .unwrap();
+    assert_eq!(cues_after["scene_ref"], json!("title_screen"));
+
+    // 2. BUG_0004: 3-way card branch merge preserves parent-only edits and detects conflicts.
+    let parent_id: Uuid = call(
+        &db,
+        "card_create",
+        json!({ "project_id": project.id, "name": "Vex" }),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    call(
+        &db,
+        "card_save",
+        json!({
+            "card_id": parent_id,
+            "personality": "Base personality",
+            "mes_example": "Base example",
+        }),
+    )
+    .unwrap();
+    let branch_id: Uuid = call(
+        &db,
+        "card_branch_create",
+        json!({
+            "card_id": parent_id,
+            "branch_name": "snarky",
+            "personality": "Snarky personality",
+        }),
+    )
+    .unwrap()["branch"]["branch_card_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Parent updates `mes_example` independently after the fork.
+    call(
+        &db,
+        "card_save",
+        json!({
+            "card_id": parent_id,
+            "mes_example": "Updated parent example",
+        }),
+    )
+    .unwrap();
+    // Default 3-way merge adopts branch's `personality` WITHOUT reverting parent's `mes_example`!
+    let merged = call(
+        &db,
+        "card_branch_merge",
+        json!({ "branch_card_id": branch_id }),
+    )
+    .unwrap();
+    assert_eq!(merged["merged_fields"], json!(["personality"]));
+    let parent_card = CharacterCardRepository::new(&db)
+        .get_card(&parent_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent_card.data.personality, "Snarky personality");
+    assert_eq!(parent_card.data.mes_example, "Updated parent example");
+
+    // 3. BUG_0002 + BUG_0003 + BUG_0005 + BUG_0007 + BUG_0008:
+    //    External in-place paths, multi-section duplicate unit IDs, notes merge,
+    //    clean second sync fast-forward, stale replay protection, and revision bump.
+    let multi_xlf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="fr" datatype="plaintext" original="menu.txt">
+    <body><trans-unit id="1"><source>Open</source></trans-unit></body>
+  </file>
+  <file source-language="en" target-language="fr" datatype="plaintext" original="chest.txt">
+    <body><trans-unit id="1"><source>Open</source></trans-unit></body>
+  </file>
+</xliff>"#;
+    let ext_a = dir.path().join("alice-downloads").join("shared.xlf");
+    let ext_b = dir.path().join("bob-downloads").join("shared.xlf");
+    std::fs::create_dir_all(ext_a.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(ext_b.parent().unwrap()).unwrap();
+    std::fs::write(&ext_a, multi_xlf).unwrap();
+    std::fs::write(&ext_b, multi_xlf).unwrap();
+
+    let (db_a, proj_a) = new_project(dir.path(), "alice", "en", "fr");
+    let (db_b, proj_b) = new_project(dir.path(), "bob", "en", "fr");
+    let fa: Uuid = call(
+        &db_a,
+        "file_import",
+        json!({ "project_id": proj_a.id, "file_path": ext_a }),
+    )
+    .unwrap()["file_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let fb: Uuid = call(
+        &db_b,
+        "file_import",
+        json!({ "project_id": proj_b.id, "file_path": ext_b }),
+    )
+    .unwrap()["file_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let segs_a = SegmentRepository::new(&db_a)
+        .list_segments_by_file(&fa)
+        .unwrap();
+    let segs_b = SegmentRepository::new(&db_b)
+        .list_segments_by_file(&fb)
+        .unwrap();
+    assert_eq!(segs_a.len(), 2);
+    assert_eq!(segs_b.len(), 2);
+    let bob_rev0 = segs_b[0].revision;
+
+    // Alice translates the two distinct "Open" units differently and adds a note.
+    call(
+        &db_a,
+        "segment_update",
+        json!({
+            "id": segs_a[0].id,
+            "target": "Ouvrir (menu)",
+            "expected_revision": segs_a[0].revision,
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .unwrap();
+    call(
+        &db_a,
+        "segment_update",
+        json!({
+            "id": segs_a[1].id,
+            "target": "Ouvrir le coffre",
+            "expected_revision": segs_a[1].revision,
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .unwrap();
+    call(
+        &db_a,
+        "segment_review_set",
+        json!({
+            "segment_id": segs_a[0].id,
+            "status": "translated",
+            "comment": "Keep menu verb short",
+        }),
+    )
+    .unwrap();
+
+    // First sync Alice -> Bob (different Downloads folders + duplicate unit IDs + note).
+    let bundle_1 = dir.path().join("sync-1.json");
+    call(
+        &db_a,
+        "sync_bundle_export",
+        json!({ "project_id": proj_a.id, "output_path": bundle_1 }),
+    )
+    .unwrap();
+    let imp_1 = call(
+        &db_b,
+        "sync_bundle_import",
+        json!({ "project_id": proj_b.id, "bundle_path": bundle_1 }),
+    )
+    .unwrap();
+    assert_eq!(imp_1["segments_updated"], json!(2));
+    assert_eq!(imp_1["notes_added"], json!(1));
+    assert_eq!(imp_1["conflict_count"], json!(0));
+
+    let bob_after_1 = SegmentRepository::new(&db_b)
+        .list_segments_by_file(&fb)
+        .unwrap();
+    assert_eq!(bob_after_1[0].target, "Ouvrir (menu)");
+    assert_eq!(bob_after_1[1].target, "Ouvrir le coffre");
+    assert!(bob_after_1[0]
+        .notes
+        .iter()
+        .any(|n| n.content == "Keep menu verb short"));
+    // Sync bumped Bob's edit_revision so stale edit fails (BUG_0005).
+    assert!(bob_after_1[0].revision > bob_rev0);
+
+    // Alice corrects unit 0; Bob has NOT edited unit 0 -> clean 2nd sync fast-forwards without conflict!
+    let a0_cur = SegmentRepository::new(&db_a)
+        .get_segment(&segs_a[0].id)
+        .unwrap()
+        .unwrap();
+    call(
+        &db_a,
+        "segment_update",
+        json!({
+            "id": a0_cur.id,
+            "target": "Ouvrir",
+            "expected_revision": a0_cur.revision,
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .unwrap();
+    // Meanwhile Bob approves unit 1; replaying older bundle_1 must NOT downgrade Bob's approval!
+    call(
+        &db_b,
+        "segment_review_set",
+        json!({ "segment_id": bob_after_1[1].id, "status": "approved" }),
+    )
+    .unwrap();
+    let stale_replay = call(
+        &db_b,
+        "sync_bundle_import",
+        json!({ "project_id": proj_b.id, "bundle_path": bundle_1 }),
+    )
+    .unwrap();
+    assert_eq!(stale_replay["conflict_count"], json!(0));
+    assert_eq!(
+        SegmentRepository::new(&db_b)
+            .get_segment(&bob_after_1[1].id)
+            .unwrap()
+            .unwrap()
+            .status,
+        SegmentStatus::Approved,
+        "stale replay must not overwrite Bob's approval"
+    );
+
+    let bundle_2 = dir.path().join("sync-2.json");
+    call(
+        &db_a,
+        "sync_bundle_export",
+        json!({ "project_id": proj_a.id, "output_path": bundle_2 }),
+    )
+    .unwrap();
+    let imp_2 = call(
+        &db_b,
+        "sync_bundle_import",
+        json!({ "project_id": proj_b.id, "bundle_path": bundle_2 }),
+    )
+    .unwrap();
+    assert_eq!(imp_2["conflict_count"], json!(0));
+    assert_eq!(
+        SegmentRepository::new(&db_b)
+            .get_segment(&bob_after_1[0].id)
+            .unwrap()
+            .unwrap()
+            .target,
+        "Ouvrir",
+        "clean second sync must fast-forward Alice's correction when Bob did not edit"
+    );
 }

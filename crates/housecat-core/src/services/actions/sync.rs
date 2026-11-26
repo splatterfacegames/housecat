@@ -73,6 +73,9 @@ fn sync_failure(error: SyncError) -> Failure {
         SyncError::InvalidBundle(_) => {
             "Provide an unmodified `housecat-sync-v1` file exported by sync_bundle_export."
         }
+        SyncError::LanguageMismatch { .. } => {
+            "Import this sync bundle into a project with the matching source and target languages."
+        }
         SyncError::InvalidPolicy(_) => {
             "Pass `conflict_policy` as `flag_review`, `keep_local`, or `take_incoming`."
         }

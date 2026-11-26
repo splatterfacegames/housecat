@@ -27,6 +27,8 @@ pub enum CardBranchError {
     EmptyBranchName,
     #[error("unknown card field `{0}`")]
     UnknownField(String),
+    #[error("merge conflict on fields edited on both parent and branch: {0}")]
+    MergeConflict(String),
     #[error("card service error: {0}")]
     CardService(String),
 }
@@ -261,9 +263,18 @@ pub fn diff_card_branch(db: &Database, branch_card_id: Uuid) -> Result<BranchDif
 }
 
 /// Merge changed fields (or a specific `fields` subset) from `branch_card_id`
-/// cleanly back onto its parent card as a new revision.
-/// Note: `name` is excluded by default unless explicitly listed in `fields`, so
-/// merging `"Kestrel (rough-take)"` into `"Kestrel"` keeps the parent's canonical name!
+/// cleanly back onto its parent card as a new revision using 3-way merge
+/// against the recorded `base_revision`:
+///
+/// - When `fields` is omitted, ONLY fields that the branch modified relative
+///   to `base_revision` are considered, so parent-only edits made after the
+///   fork are never reverted. If both parent and branch modified the same field
+///   differently, returns [`CardBranchError::MergeConflict`] naming those
+///   fields so the caller can pass `fields` explicitly to resolve them.
+/// - When `fields` is supplied explicitly, each listed field is taken from the
+///   branch when it differs from the parent.
+/// - `name` is excluded by default unless explicitly listed in `fields`, so
+///   merging `"Kestrel (rough-take)"` into `"Kestrel"` keeps the parent's canonical name.
 pub fn merge_card_branch(
     db: &Database,
     branch_card_id: Uuid,
@@ -280,7 +291,15 @@ pub fn merge_card_branch(
         .get_card(&meta.parent_card_id)?
         .ok_or(CardBranchError::CardNotFound(meta.parent_card_id))?;
 
-    let allowed_fields: Vec<String> = match fields {
+    let base_data: CharacterCardData = repo
+        .list_revisions(&parent.id)?
+        .into_iter()
+        .find(|r| r.revision == meta.base_revision)
+        .map(|r| r.data)
+        .unwrap_or_else(|| parent.data.clone());
+
+    let explicit_fields = fields.is_some_and(|list| !list.is_empty());
+    let candidate_fields: Vec<String> = match fields {
         Some(list) if !list.is_empty() => {
             for f in list {
                 if !is_mergeable_field(f) {
@@ -294,10 +313,30 @@ pub fn merge_card_branch(
 
     let mut merged_data = parent.data.clone();
     let mut merged_fields = Vec::new();
-    for field in &allowed_fields {
-        if copy_field_if_different(field, &branch.data, &mut merged_data) {
-            merged_fields.push(field.clone());
+    let mut conflicts = Vec::new();
+    for field in &candidate_fields {
+        if explicit_fields {
+            if copy_field_if_different(field, &branch.data, &mut merged_data) {
+                merged_fields.push(field.clone());
+            }
+        } else {
+            let branch_changed = field_value(field, &branch.data) != field_value(field, &base_data);
+            if !branch_changed {
+                // Branch did not touch this field — keep parent's current value untouched!
+                continue;
+            }
+            let parent_changed = field_value(field, &parent.data) != field_value(field, &base_data);
+            let same_result = field_value(field, &branch.data) == field_value(field, &parent.data);
+            if parent_changed && !same_result {
+                conflicts.push(field.clone());
+            } else if copy_field_if_different(field, &branch.data, &mut merged_data) {
+                merged_fields.push(field.clone());
+            }
         }
+    }
+
+    if !conflicts.is_empty() {
+        return Err(CardBranchError::MergeConflict(conflicts.join(", ")));
     }
 
     if merged_fields.is_empty() {
@@ -369,6 +408,24 @@ const DEFAULT_MERGE_FIELDS: &[&str] = &[
 
 fn is_mergeable_field(field: &str) -> bool {
     field == "name" || DEFAULT_MERGE_FIELDS.contains(&field)
+}
+
+fn field_value(field: &str, data: &CharacterCardData) -> Value {
+    match field {
+        "name" => json!(data.name),
+        "description" => json!(data.description),
+        "personality" => json!(data.personality),
+        "scenario" => json!(data.scenario),
+        "first_mes" => json!(data.first_mes),
+        "mes_example" => json!(data.mes_example),
+        "creator_notes" => json!(data.creator_notes),
+        "system_prompt" => json!(data.system_prompt),
+        "post_history_instructions" => json!(data.post_history_instructions),
+        "creator" => json!(data.creator),
+        "character_version" => json!(data.character_version),
+        "tags" => json!(data.tags),
+        _ => Value::Null,
+    }
 }
 
 fn apply_edit_to_data(data: &mut CharacterCardData, edit: &CardEdit, include_name: bool) {

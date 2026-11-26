@@ -290,6 +290,14 @@ pub fn set_segment_review(
                 repo.add_segment_note(&segment_id, &note)?;
             }
         }
+        // Advance optimistic-concurrency revision so stale clients holding a
+        // pre-review snapshot cannot silently overwrite this review decision.
+        let conn = db.get()?;
+        conn.execute(
+            "UPDATE segments SET edit_revision = edit_revision + 1 WHERE id = ?1",
+            [segment_id.to_string()],
+        )
+        .map_err(DbError::from)?;
     }
 
     Ok(ReviewSetReport {
@@ -510,10 +518,19 @@ pub fn compute_lqa_report(
 }
 
 fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    // Neutralize spreadsheet formula injection (CSV/Excel/Calc DDE & formulas).
+    let trimmed_start = s.trim_start_matches([' ', '\t']);
+    let dangerous = s.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || trimmed_start.starts_with(['=', '+', '-', '@']);
+    let safe = if dangerous {
+        format!("'{s}")
     } else {
         s.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 

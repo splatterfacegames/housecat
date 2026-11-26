@@ -1798,5 +1798,5 @@ Branch `core/later-backend-journeys` (144 registry actions, 145 MCP tools).
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --locked --no-fail-fast` | 1635 passed, 0 failed (28 test binaries) |
+| `cargo test --workspace --locked --no-fail-fast` | 1636 passed, 0 failed (28 test binaries, including all Devin Review regressions) |
 | `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |

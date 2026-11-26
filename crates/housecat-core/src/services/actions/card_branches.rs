@@ -93,6 +93,9 @@ fn branch_failure(error: CardBranchError) -> Failure {
         CardBranchError::UnknownField(_) => {
             "Pass valid SillyTavern card field names (description, personality, scenario, mes_example, creator_notes, system_prompt, tags, etc.)."
         }
+        CardBranchError::MergeConflict(_) => {
+            "Inspect the differences with card_branch_diff, then call card_branch_merge with an explicit `fields` list naming which branch fields should win."
+        }
         _ => NEXT_RETRY,
     };
     Failure::new(error.to_string(), next)
