@@ -391,6 +391,11 @@ mod tests {
         "kit_upgrade",
         "kit_qa_check",
         "kit_relocate",
+        "kit_deliver_byron",
+        "obsidian_export",
+        "obsidian_import",
+        "package_import",
+        "package_export",
         "project_folder_scan",
         "project_alert_dismiss",
         "tm_create",
@@ -510,10 +515,10 @@ mod tests {
     /// `settings_get`, `settings_set` and `settings_test_provider`: 118.
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 124);
-        assert_eq!(EXPECTED.len(), 124);
+        assert_eq!(tools().len(), 129);
+        assert_eq!(EXPECTED.len(), 129);
         assert_eq!(hand_written_tools().len(), 1);
-        assert_eq!(housecat_core::services::actions::all().len(), 123);
+        assert_eq!(housecat_core::services::actions::all().len(), 128);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds

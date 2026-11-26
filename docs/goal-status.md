@@ -1766,3 +1766,19 @@ Branch `core/ship-adjacent-gaps`.
 |---|---|
 | `cargo test --workspace --locked --no-fail-fast` | 1625 passed, 0 failed (26 test binaries) |
 | `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |
+
+## Obsidian interop, Byron-layout delivery & agency packages (2026-11-26)
+
+Branch `core/obsidian-and-byron-delivery` (128 registry actions, 129 MCP tools).
+
+- **Obsidian Interop (#7):**
+  - `obsidian_export` (`services::obsidian::export_obsidian_vault`): exports a browsable Obsidian reference vault (`Characters/`, `Glossary/`, `Notes/`, `README.md`) with YAML frontmatter and `[[wikilinks]]`. Never exports Master TM, never writes into any `.byron` or imported kit folder, supports `dry_run` and idempotency (`changed: false`).
+  - `obsidian_import` (`services::obsidian::import_obsidian_vault`): imports Obsidian `.md` notes with YAML frontmatter into project glossary entries and character cards (idempotent, preserves multi-phase card identities via `obsidian_card_id`, supports `dry_run`).
+  - **Obsidian Markdown safety (`parser::markdown`):** preserves YAML frontmatter, `[[wikilinks]]`, `[[target|display]]`, `![[embeds]]`, `%%comments%%` (single & multi-line), and `> [!callout]` headers byte-identical when untouched and cleanly intact when translated; adds `obsidian_protected_spans` & `validate_obsidian_wikilinks` helpers.
+- **H-38 Byron-layout delivery (`kit_deliver_byron`):** `services::byron_kit_ext::deliver_byron_layout` exports translated Byron-kit segments into a clean, fresh Byron-shaped manuscript folder (`prose/book-XX/ch-XXXXXX/scene-XXXX.md` + `delivery-manifest.json`). Refuses any `.byron` or source kit folder, supports `dry_run` and idempotency, and leaves source kits byte-identical.
+- **H-07 Agency packages (`package_import`, `package_export`):** `services::agency_package` imports `.sdlppx`, `.mqxlz`, `.wsxz`, and ZIP-bundled XLIFF/SDLXLIFF packages (with zip-slip & hostile-entry refusal) and exports lossless return packages that splice translated bilingual members back into their exact archive paths while keeping every non-bilingual metadata/skeleton member byte-for-byte identical.
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1630 passed, 0 failed (27 test binaries) |
+| `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |

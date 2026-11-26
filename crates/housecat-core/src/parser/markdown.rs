@@ -99,12 +99,38 @@ impl BilingualParser for MarkdownParser {
         let blockquote_re = Regex::new(r"^>\s*(.*)$").unwrap();
         let code_fence_re = Regex::new(r"^```").unwrap();
         let table_row_re = Regex::new(r"^\|(.+)\|$").unwrap();
+        let callout_header_re = Regex::new(r"^(\[![A-Za-z0-9_-]+\][+-]?)(?:\s+(.*))?$").unwrap();
+        let standalone_embed_re = Regex::new(r"^!\[\[[^\]]+\]\]$").unwrap();
+        let single_line_comment_re = Regex::new(r"^%%.*%%$").unwrap();
 
         while i < lines.len() {
             let line = lines[i];
 
             // Skip empty lines
             if line.trim().is_empty() {
+                i += 1;
+                continue;
+            }
+
+            // Obsidian block/line comments (`%% ... %%`) — preserve byte-identical untouched.
+            let trimmed_line = line.trim();
+            if single_line_comment_re.is_match(trimmed_line) {
+                i += 1;
+                continue;
+            }
+            if trimmed_line.starts_with("%%") {
+                i += 1;
+                while i < lines.len() && !lines[i].trim().ends_with("%%") {
+                    i += 1;
+                }
+                if i < lines.len() {
+                    i += 1;
+                }
+                continue;
+            }
+
+            // Obsidian standalone embed (`![[Note]]` / `![[image.png|300]]`) — preserve untouched.
+            if standalone_embed_re.is_match(trimmed_line) {
                 i += 1;
                 continue;
             }
@@ -212,8 +238,9 @@ impl BilingualParser for MarkdownParser {
                 continue;
             }
 
-            // Block quotes - can span multiple lines
+            // Block quotes - can span multiple lines (including Obsidian `> [!callout]`)
             if blockquote_re.is_match(line) {
+                let start_line_idx = i;
                 let mut quote_lines = Vec::new();
                 while i < lines.len() {
                     if let Some(caps) = blockquote_re.captures(lines[i]) {
@@ -224,15 +251,42 @@ impl BilingualParser for MarkdownParser {
                     }
                 }
 
-                let text = quote_lines.join("\n").trim().to_string();
+                let mut callout_marker: Option<String> = None;
+                let mut callout_has_title = false;
+                let text = if let Some(first) = quote_lines.first() {
+                    if let Some(caps) = callout_header_re.captures(first.trim()) {
+                        callout_marker = Some(caps.get(1).unwrap().as_str().to_string());
+                        let title = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+                        let mut parts: Vec<&str> = Vec::new();
+                        if !title.is_empty() {
+                            callout_has_title = true;
+                            parts.push(title);
+                        }
+                        parts.extend_from_slice(&quote_lines[1..]);
+                        parts.join("\n").trim().to_string()
+                    } else {
+                        quote_lines.join("\n").trim().to_string()
+                    }
+                } else {
+                    String::new()
+                };
+
                 if !text.is_empty() {
                     segment_index += 1;
                     let mut properties = HashMap::new();
                     properties.insert("type".to_string(), "blockquote".to_string());
-                    properties.insert(
-                        "original_line".to_string(),
-                        (i - quote_lines.len() + 1).to_string(),
-                    );
+                    properties.insert("original_line".to_string(), (start_line_idx + 1).to_string());
+                    let context = if let Some(marker) = callout_marker {
+                        properties.insert("callout_marker".to_string(), marker.clone());
+                        properties.insert(
+                            "callout_has_title".to_string(),
+                            if callout_has_title { "true" } else { "false" }.to_string(),
+                        );
+                        Some(format!("Obsidian callout {marker}"))
+                    } else {
+                        Some("Block quote".to_string())
+                    };
+                    annotate_obsidian_properties(&text, &mut properties);
 
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
@@ -241,7 +295,7 @@ impl BilingualParser for MarkdownParser {
                         target_present: false,
                         state: None,
                         notes: Vec::new(),
-                        context: Some("Block quote".to_string()),
+                        context,
                         max_length: None,
                         speaker: None,
                         properties,
@@ -301,12 +355,16 @@ impl BilingualParser for MarkdownParser {
             let start_line = i;
             while i < lines.len() {
                 let current = lines[i];
-                if current.trim().is_empty()
+                let current_trimmed = current.trim();
+                if current_trimmed.is_empty()
                     || heading_re.is_match(current)
                     || list_re.is_match(current)
                     || blockquote_re.is_match(current)
                     || code_fence_re.is_match(current)
                     || table_row_re.is_match(current)
+                    || standalone_embed_re.is_match(current_trimmed)
+                    || single_line_comment_re.is_match(current_trimmed)
+                    || current_trimmed.starts_with("%%")
                 {
                     break;
                 }
@@ -321,6 +379,7 @@ impl BilingualParser for MarkdownParser {
                     let mut properties = HashMap::new();
                     properties.insert("type".to_string(), "paragraph".to_string());
                     properties.insert("original_line".to_string(), (start_line + 1).to_string());
+                    annotate_obsidian_properties(&text, &mut properties);
 
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
@@ -389,7 +448,8 @@ impl BilingualParser for MarkdownParser {
                 let replacement = match kind {
                     // The captured span includes each line's `>` marker, so the
                     // translated lines need it re-applied or they escape the
-                    // quote block.
+                    // quote block. Obsidian callouts also preserve their
+                    // `[!TYPE][+-]?` header token untouched.
                     "blockquote" => {
                         let mut marker = String::from(">");
                         for ch in output[start + 1..].chars() {
@@ -399,18 +459,51 @@ impl BilingualParser for MarkdownParser {
                                 break;
                             }
                         }
-                        normalized
-                            .split('\n')
-                            .map(|line| {
+                        if let Some(callout_marker) = segment.properties.get("callout_marker") {
+                            let has_title = segment
+                                .properties
+                                .get("callout_has_title")
+                                .map(String::as_str)
+                                == Some("true");
+                            let mut out_lines: Vec<String> = Vec::new();
+                            let mut split = normalized.split('\n');
+                            if has_title {
+                                if let Some(first) = split.next() {
+                                    let first = first.trim_end_matches('\r');
+                                    if first.is_empty() {
+                                        out_lines.push(format!("{marker}{callout_marker}"));
+                                    } else {
+                                        out_lines.push(format!("{marker}{callout_marker} {first}"));
+                                    }
+                                } else {
+                                    out_lines.push(format!("{marker}{callout_marker}"));
+                                }
+                            } else {
+                                out_lines.push(format!("{marker}{callout_marker}"));
+                            }
+                            for line in split {
                                 let line = line.trim_end_matches('\r');
                                 if line.is_empty() {
-                                    ">".to_string()
+                                    out_lines.push(">".to_string());
                                 } else {
-                                    format!("{marker}{line}")
+                                    out_lines.push(format!("{marker}{line}"));
                                 }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(eol)
+                            }
+                            out_lines.join(eol)
+                        } else {
+                            normalized
+                                .split('\n')
+                                .map(|line| {
+                                    let line = line.trim_end_matches('\r');
+                                    if line.is_empty() {
+                                        ">".to_string()
+                                    } else {
+                                        format!("{marker}{line}")
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(eol)
+                        }
                     }
                     // The span ends where the closing fence begins, so the
                     // replacement must carry its own trailing terminator.
@@ -600,7 +693,13 @@ fn locate_markdown_segment(text: &str, segment: &ParsedSegment) -> Option<(usize
 
 fn is_markdown_structural_line(line: &str) -> bool {
     let line = line.trim_start();
-    if line.starts_with('>') || line.starts_with("```") || line.starts_with('|') {
+    let trimmed = line.trim_end();
+    if line.starts_with('>')
+        || line.starts_with("```")
+        || line.starts_with('|')
+        || line.starts_with("%%")
+        || (trimmed.starts_with("![[") && trimmed.ends_with("]]"))
+    {
         return true;
     }
     let Some(first) = line.chars().next() else {
@@ -620,6 +719,131 @@ fn is_markdown_structural_line(line: &str) -> bool {
             .chars()
             .nth(digits + 1)
             .is_some_and(char::is_whitespace)
+}
+
+/// Kind of Obsidian inline syntax span detected inside Markdown text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObsidianSpanKind {
+    /// `[[Target]]`
+    Wikilink,
+    /// `[[Target|Display]]` (target must be preserved; display may be localized)
+    AliasedWikilink,
+    /// `![[Embed]]`
+    Embed,
+    /// `%%inline comment%%`
+    Comment,
+}
+
+/// One protected Obsidian syntax span inside a Markdown segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObsidianSpan {
+    pub kind: ObsidianSpanKind,
+    pub raw: String,
+    /// Link/embed target (for `Wikilink`, `AliasedWikilink`, `Embed`).
+    pub target: Option<String>,
+    /// Optional display alias (for `AliasedWikilink`).
+    pub display: Option<String>,
+}
+
+/// Extract all Obsidian inline syntax spans (`[[wikilinks]]`, `[[target|display]]`,
+/// `![[embeds]]`, and `%%comments%%`) from a Markdown segment.
+pub fn obsidian_protected_spans(text: &str) -> Vec<ObsidianSpan> {
+    let re = Regex::new(r"!\[\[([^\]]+)\]\]|\[\[([^\]]+)\]\]|(%%.*?%%)").unwrap();
+    let mut out = Vec::new();
+    for caps in re.captures_iter(text) {
+        let raw = caps.get(0).unwrap().as_str().to_string();
+        if let Some(embed) = caps.get(1) {
+            let inner = embed.as_str();
+            let target = inner.split('|').next().unwrap_or(inner).trim().to_string();
+            out.push(ObsidianSpan {
+                kind: ObsidianSpanKind::Embed,
+                raw,
+                target: Some(target),
+                display: None,
+            });
+        } else if let Some(wiki) = caps.get(2) {
+            let inner = wiki.as_str();
+            if let Some((target, display)) = inner.split_once('|') {
+                out.push(ObsidianSpan {
+                    kind: ObsidianSpanKind::AliasedWikilink,
+                    raw,
+                    target: Some(target.trim().to_string()),
+                    display: Some(display.trim().to_string()),
+                });
+            } else {
+                out.push(ObsidianSpan {
+                    kind: ObsidianSpanKind::Wikilink,
+                    raw,
+                    target: Some(inner.trim().to_string()),
+                    display: None,
+                });
+            }
+        } else if caps.get(3).is_some() {
+            out.push(ObsidianSpan {
+                kind: ObsidianSpanKind::Comment,
+                raw,
+                target: None,
+                display: None,
+            });
+        }
+    }
+    out
+}
+
+/// Validate that every Obsidian wikilink target and embed in `source` is preserved
+/// in `target` (allowing localized display text after `|`, e.g. `[[Aldric]]` ->
+/// `[[Aldric|アルドリック]]`). Returns a list of human-readable warning strings.
+pub fn validate_obsidian_wikilinks(source: &str, target: &str) -> Vec<String> {
+    let src_spans = obsidian_protected_spans(source);
+    let tgt_spans = obsidian_protected_spans(target);
+    let mut warnings = Vec::new();
+    for span in &src_spans {
+        match span.kind {
+            ObsidianSpanKind::Wikilink | ObsidianSpanKind::AliasedWikilink => {
+                if let Some(link_target) = &span.target {
+                    let preserved = tgt_spans.iter().any(|t| {
+                        matches!(
+                            t.kind,
+                            ObsidianSpanKind::Wikilink | ObsidianSpanKind::AliasedWikilink
+                        ) && t.target.as_deref() == Some(link_target.as_str())
+                    });
+                    if !preserved {
+                        warnings.push(format!(
+                            "Obsidian wikilink target `[[{link_target}]]` is missing from translation"
+                        ));
+                    }
+                }
+            }
+            ObsidianSpanKind::Embed => {
+                if let Some(embed_target) = &span.target {
+                    let preserved = tgt_spans.iter().any(|t| {
+                        t.kind == ObsidianSpanKind::Embed
+                            && t.target.as_deref() == Some(embed_target.as_str())
+                    });
+                    if !preserved {
+                        warnings.push(format!(
+                            "Obsidian embed `![[{embed_target}]]` is missing from translation"
+                        ));
+                    }
+                }
+            }
+            ObsidianSpanKind::Comment => {}
+        }
+    }
+    warnings
+}
+
+fn annotate_obsidian_properties(text: &str, properties: &mut HashMap<String, String>) {
+    let spans = obsidian_protected_spans(text);
+    if !spans.is_empty() {
+        let targets: Vec<String> = spans
+            .iter()
+            .filter_map(|s| s.target.clone())
+            .collect();
+        if !targets.is_empty() {
+            properties.insert("obsidian_links".to_string(), targets.join(","));
+        }
+    }
 }
 
 fn markdown_lines(text: &str) -> Vec<(usize, usize)> {
@@ -795,5 +1019,122 @@ World
         let _ = std::fs::remove_file(path);
         assert!(output.starts_with("Bonjour\nmonde\n\n"), "{output:?}");
         assert!(output.contains("other paragraph"), "{output:?}");
+    }
+
+    #[test]
+    fn obsidian_markdown_preserves_frontmatter_wikilinks_embeds_comments_and_callouts() {
+        let input = "\
+---
+tags:
+  - lore
+  - chapter-1
+aliases:
+  - KeepMe
+---
+
+# Arrival at [[Ironkeep]]
+
+%% Translator note: do not translate this hidden Obsidian comment %%
+
+![[maps/ironkeep-overview.png|400]]
+
+Talk to [[Aldric|Captain Aldric]] near the gate.
+
+> [!warning] Guard Patrol
+> Watch out for [[Watchtower]] sentries.
+
+> [!note]
+> Plain callout body without custom title.
+
+%%
+Multi-line hidden comment
+must stay untouched.
+%%
+";
+        let parser = MarkdownParser::new();
+
+        // Untouched round-trip must be byte-identical.
+        let untouched = parser.parse_bytes(input.as_bytes()).unwrap();
+        let path_untouched = std::env::temp_dir().join(format!(
+            "housecat-obsidian-untouched-{}.md",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path_untouched, &untouched).unwrap();
+        let untouched_out = std::fs::read_to_string(&path_untouched).unwrap();
+        let _ = std::fs::remove_file(&path_untouched);
+        assert_eq!(untouched_out, input, "untouched Obsidian markdown must stay byte-identical");
+
+        // Ensure hidden comments & standalone embeds were NOT extracted as translatable segments.
+        assert!(
+            !untouched.segments.iter().any(|s| s.source.contains("do not translate")),
+            "inline %% comment should not be extracted"
+        );
+        assert!(
+            !untouched.segments.iter().any(|s| s.source.contains("Multi-line hidden")),
+            "multi-line %% comment should not be extracted"
+        );
+        assert!(
+            !untouched.segments.iter().any(|s| s.source.contains("ironkeep-overview.png")),
+            "standalone ![[embed]] should not be extracted"
+        );
+
+        // Translate paragraph + both callouts while keeping wikilink targets intact.
+        let mut translated = untouched;
+        for seg in &mut translated.segments {
+            if seg.source.contains("Captain Aldric") {
+                assert_eq!(
+                    seg.properties.get("obsidian_links").map(String::as_str),
+                    Some("Aldric")
+                );
+                seg.target = "Parlez à [[Aldric|Capitaine Aldric]] près de la porte.".into();
+                seg.target_present = true;
+            } else if seg.source.contains("Guard Patrol") {
+                assert_eq!(
+                    seg.properties.get("callout_marker").map(String::as_str),
+                    Some("[!warning]")
+                );
+                seg.target = "Patrouille de garde\nMéfiez-vous des sentinelles de [[Watchtower|Tour de guet]].".into();
+                seg.target_present = true;
+            } else if seg.source.contains("Plain callout body") {
+                assert_eq!(
+                    seg.properties.get("callout_marker").map(String::as_str),
+                    Some("[!note]")
+                );
+                assert_eq!(
+                    seg.properties.get("callout_has_title").map(String::as_str),
+                    Some("false")
+                );
+                seg.target = "Corps de note sans titre.".into();
+                seg.target_present = true;
+            }
+        }
+
+        let path_tx = std::env::temp_dir().join(format!(
+            "housecat-obsidian-tx-{}.md",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path_tx, &translated).unwrap();
+        let out = std::fs::read_to_string(&path_tx).unwrap();
+        let _ = std::fs::remove_file(&path_tx);
+
+        assert!(out.starts_with("---\ntags:\n  - lore\n"), "YAML frontmatter preserved");
+        assert!(out.contains("%% Translator note: do not translate this hidden Obsidian comment %%"));
+        assert!(out.contains("![[maps/ironkeep-overview.png|400]]"));
+        assert!(out.contains("Parlez à [[Aldric|Capitaine Aldric]] près de la porte."));
+        assert!(out.contains("> [!warning] Patrouille de garde\n> Méfiez-vous des sentinelles de [[Watchtower|Tour de guet]]."));
+        assert!(out.contains("> [!note]\n> Corps de note sans titre."));
+        assert!(out.contains("Multi-line hidden comment\nmust stay untouched."));
+
+        // Validate wikilink target preservation helper.
+        assert!(validate_obsidian_wikilinks(
+            "Talk to [[Aldric|Captain Aldric]] near [[Ironkeep]].",
+            "Parlez à [[Aldric|Capitaine Aldric]] près de [[Ironkeep|Fort-Fer]]."
+        )
+        .is_empty());
+        let broken = validate_obsidian_wikilinks(
+            "Talk to [[Aldric|Captain Aldric]] near [[Ironkeep]].",
+            "Parlez à Capitaine Aldric près de Fort-Fer.",
+        );
+        assert_eq!(broken.len(), 2);
     }
 }

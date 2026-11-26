@@ -43,6 +43,8 @@ mod jobs;
 mod kit;
 mod links;
 mod mt;
+mod obsidian;
+mod package;
 mod plural;
 mod project;
 mod prompt;
@@ -91,6 +93,8 @@ const AREAS: &[&[Action]] = &[
     archive::ACTIONS,
     watcher::ACTIONS,
     cards::ACTIONS,
+    obsidian::ACTIONS,
+    package::ACTIONS,
     settings::ACTIONS,
 ];
 
