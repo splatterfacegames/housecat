@@ -588,20 +588,38 @@ impl<'a> CharacterCardRepository<'a> {
     /// check and the rework queue.
     pub fn card_for_segment(&self, segment_id: &Uuid) -> DbResult<Option<CharacterCard>> {
         let conn = self.db.get()?;
-        let segment: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
+        let segment: Option<(String, Option<String>, Option<String>, Option<String>, Option<String>)> = conn
             .query_row(
-                "SELECT project_id, speaker_raw, metadata, phase_id FROM segments WHERE id = ?",
+                "SELECT project_id, speaker_id, speaker_raw, metadata, phase_id FROM segments WHERE id = ?",
                 [segment_id.to_string()],
-                |row| Ok((row.get("project_id")?, row.get("speaker_raw")?, row.get("metadata")?, row.get("phase_id")?)),
+                |row| {
+                    Ok((
+                        row.get("project_id")?,
+                        row.get("speaker_id")?,
+                        row.get("speaker_raw")?,
+                        row.get("metadata")?,
+                        row.get("phase_id")?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((project_id, speaker_raw, metadata, phase_id)) = segment else {
+        let Some((project_id, speaker_id, speaker_raw, metadata, phase_id)) = segment else {
             return Ok(None);
         };
-        let Some(speaker) = Self::speaker_from(speaker_raw, metadata.as_deref()) else {
-            return Ok(None);
+        let card_id = if let Some(character_id) = speaker_id {
+            super::card_sheet::card_for_character_phase_on(
+                &conn,
+                &project_id,
+                &character_id,
+                phase_id.as_deref(),
+            )?
+        } else {
+            let Some(speaker) = Self::speaker_from(speaker_raw, metadata.as_deref()) else {
+                return Ok(None);
+            };
+            super::card_sheet::card_for_speaker_on(&conn, &project_id, &speaker, phase_id.as_deref())?
         };
-        match super::card_sheet::card_for_speaker_on(&conn, &project_id, &speaker, phase_id.as_deref())? {
+        match card_id {
             Some(card_id) => match Uuid::parse_str(&card_id) {
                 Ok(card_id) => Self::card_on(&conn, &card_id),
                 Err(_) => Ok(None),

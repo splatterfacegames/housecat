@@ -79,6 +79,12 @@ const EXPECTED_TOOLS: &[&str] = &[
     "returns_export",
     "kit_segment_list",
     "kit_record_list",
+    "kit_story_lines",
+    "kit_upgrade",
+    "kit_qa_check",
+    "kit_relocate",
+    "project_folder_scan",
+    "project_alert_dismiss",
     "tm_create",
     "glossary_create",
     // Journey H-19: character cards.

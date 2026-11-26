@@ -355,7 +355,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "project_tm_links", "project_glossary_links", "qa_check", "qa_findings", "prompt_list",
             "voice_list_characters", "voice_import_card",
             "voice_list_boundaries", "voice_unattributed_speakers", "voice_few_shot",
-            "schema_report", "card_migrate_files", "speaker_list", "settings_get",
+            "schema_report", "project_folder_scan", "card_migrate_files", "speaker_list", "settings_get",
         ]
     );
 
@@ -373,7 +373,7 @@ fn the_palette_offers_what_the_open_project_and_file_can_supply() {
             "project_glossary_links", "qa_check", "qa_findings", "prompt_list",
             "voice_list_characters", "voice_import_card", "voice_list_boundaries",
             "voice_unattributed_speakers", "voice_few_shot", "schema_report",
-            "card_migrate_files", "speaker_list", "settings_get",
+            "project_folder_scan", "card_migrate_files", "speaker_list", "settings_get",
         ]
     );
     // An edit that carries an operation id and an expected revision is a

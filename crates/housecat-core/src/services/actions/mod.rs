@@ -33,6 +33,7 @@
 //! Operations that predate the registry are still hand-written in the front
 //! ends; they move here one journey at a time.
 
+mod archive;
 mod batch;
 mod cards;
 mod checkpoint;
@@ -51,6 +52,7 @@ mod settings;
 mod tm;
 mod voice;
 mod voice_review;
+mod watcher;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -86,6 +88,8 @@ const AREAS: &[&[Action]] = &[
     voice_review::ACTIONS,
     mt::ACTIONS,
     workspace::ACTIONS,
+    archive::ACTIONS,
+    watcher::ACTIONS,
     cards::ACTIONS,
     settings::ACTIONS,
 ];

@@ -109,6 +109,25 @@ pub(super) const ACTIONS: &[Action] = &[
         run: file_restore_removed,
     },
     Action {
+        spec: write(
+            "file_export_preserved",
+            "Export a preserved Word document",
+            "Export a preserved DOCX through the accepted engine: the translated package is \
+             rendered from the committed target pairs of every segment under an export lease \
+             and published atomically; an untouched import exports byte-identical to the \
+             original. Refuses a legacy DOCX project (no preserved epoch) with `legacy_project`, \
+             naming its explicit conversion entry. Never falls back to the string writer. With \
+             `dry_run`, verifies the file and its preserved epoch without writing. Returns \
+             `path`, `changed_paragraph_count`, `witnesses` and `changed`.",
+            "H-04",
+            &[
+                from_context("file_id", Context::File, "Project file UUID (from project_files or file_import)"),
+                required("output_path", ParamKind::Path, "Path to write; untouched on any failure"),
+            ],
+        ),
+        run: file_export_preserved,
+    },
+    Action {
         spec: read(
             "segmentation_preview",
             "Preview sentence segmentation",
@@ -326,6 +345,77 @@ fn file_reimport(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         result.insert("would_change".into(), json!(changed));
     }
     result.insert("changed".into(), json!(changed));
+    Ok(Value::Object(result))
+}
+
+fn file_export_preserved(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
+    use crate::db::archive_store::AssetStore;
+    use crate::services::docx_delivery::{export_docx_preserved, DocxExportRequest};
+
+    let file_id = args.uuid("file_id");
+    let out = args.path("output_path");
+    let file = ProjectRepository::new(db)
+        .get_file(&file_id)
+        .map_err(storage_failure)?
+        .ok_or_else(|| file_failure(FileIoError::FileNotFound))?;
+    if file.format != FileFormat::Docx {
+        return Err(Failure::new(
+            format!("File {file_id} is {}, not a preserved DOCX document.", file.format.as_str()),
+            "Use file_export for non-DOCX files, or pass a DOCX `file_id` from project_files.",
+        ));
+    }
+
+    let store = AssetStore::for_database(db);
+    if args.dry_run {
+        // Verify preserved epoch exists without writing to `out`.
+        let conn = db.get().map_err(storage_failure)?;
+        let has_epoch: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM preserved_documents WHERE file_id = ?1)",
+                [file_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage_failure)?;
+        if !has_epoch {
+            return Err(Failure::new(
+                format!("legacy_project: DOCX file {file_id} has no preserved document epoch."),
+                "Convert the legacy DOCX project explicitly, or use file_export with `format: xliff`.",
+            ));
+        }
+        let segments = SegmentRepository::new(db)
+            .list_segments_by_file(&file_id)
+            .map_err(storage_failure)?;
+        return Ok(json!({
+            "would_export": true,
+            "file_id": file_id,
+            "path": out,
+            "exists": out.is_file(),
+            "segment_count": segments.len(),
+            "changed": false,
+        }));
+    }
+
+    let before = std::fs::read(&out).ok();
+    let receipt = export_docx_preserved(
+        db,
+        &store,
+        &DocxExportRequest {
+            file_id,
+            destination: &out,
+            expected_revisions: &[],
+        },
+    )
+    .map_err(|error| {
+        let next = if error.code() == "legacy_project" {
+            "A Word document imported before the preserved engine has no original package to rebuild: convert it as the error says, or pass `format: xliff` to file_export."
+        } else {
+            "A translated line does not fit the document's structure: keep the source's tags, in the source's order, then confirm and export again."
+        };
+        Failure::new(format!("{}: {error}", error.code()), next)
+    })?;
+    let mut result = object(to_value(&receipt)?);
+    result.insert("path".into(), json!(out));
+    result.insert("changed".into(), json!(before != std::fs::read(&out).ok()));
     Ok(Value::Object(result))
 }
 

@@ -330,6 +330,28 @@ pub fn character_card_on(conn: &Connection, project_id: &str, character_id: &str
 /// When it belongs to the resolved character only that phase's card answers;
 /// a line in a phase that has no card has no card, rather than borrowing
 /// another phase's. Without it, [`character_card_on`] picks the phase.
+/// Resolve the card for a known `character_id` and optional `segment_phase`
+/// in `project_id`: if `segment_phase` belongs to `character_id`, use that
+/// phase's card; otherwise fall back to [`character_card_on`].
+pub fn card_for_character_phase_on(
+    conn: &Connection,
+    project_id: &str,
+    character_id: &str,
+    segment_phase: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    if let Some(phase) = segment_phase {
+        let belongs: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM character_phases WHERE id = ?1 AND character_id = ?2)",
+            params![phase, character_id],
+            |row| row.get(0),
+        )?;
+        if belongs {
+            return phase_card_on(conn, project_id, phase);
+        }
+    }
+    character_card_on(conn, project_id, character_id)
+}
+
 pub fn card_for_speaker_on(
     conn: &Connection,
     project_id: &str,
@@ -339,17 +361,7 @@ pub fn card_for_speaker_on(
     let Some(character) = alias_character_on(conn, project_id, &normalize_alias(speaker))? else {
         return Ok(None);
     };
-    if let Some(phase) = segment_phase {
-        let belongs: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM character_phases WHERE id = ?1 AND character_id = ?2)",
-            params![phase, character],
-            |row| row.get(0),
-        )?;
-        if belongs {
-            return phase_card_on(conn, project_id, phase);
-        }
-    }
-    character_card_on(conn, project_id, &character)
+    card_for_character_phase_on(conn, project_id, &character, segment_phase)
 }
 
 /// Insert a card's sheet rows: the character, its one phase, and the link of

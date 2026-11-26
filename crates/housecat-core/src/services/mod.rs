@@ -38,4 +38,6 @@ pub mod checkpoints;
 pub mod drafts;
 pub mod onboarding;
 pub mod byron_kit;
+pub mod byron_kit_ext;
 pub mod cards;
+pub mod watcher;

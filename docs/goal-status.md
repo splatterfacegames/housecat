@@ -1720,3 +1720,49 @@ Branch `core/docx-translated-export`.
 | clippy | clean |
 | Slint unit tests | 17 passed |
 | `housecat-slint --selftest` (release, with corpus and live) | 29 of 29 journeys; corpus 15 of 15; live passed |
+
+## Ship-adjacent & cross-app backend gaps (2026-11-26)
+
+Branch `core/ship-adjacent-gaps`.
+
+- **Housekeeping:** removed all 16 stale worktrees under `B:\lab\worktrees\*`
+  (15 already merged on `origin/master`; `hc-settings` / `slint/settings-keys`
+  `1dd60055` confirmed pushed on `origin` and superseded by PR #74 before
+  removal) and cleaned all 10 untracked scratch items from `B:\lab\housecat`.
+- **X-01 Story Lines projection (`kit_story_lines`):** `services::byron_kit_ext::kit_story_lines`
+  projects an imported Byron kit into structured Story Lines data (scenes,
+  threads, spans, beats, shared scenes, kit bound label, withheld labels,
+  load-bearing/foreshadow notes) for Wave 2 `ThreadMap` rendering. Read-only,
+  verifies kit hash unchanged, and degrades gracefully to DB-only when the kit
+  folder is absent after restore.
+- **H-36 Kit upgrade / carry-over (`kit_upgrade`):** `services::byron_kit_ext::upgrade_kit`
+  imports a newer Byron kit read-only, carries translations, statuses, locks,
+  notes, and speaker attributions across unchanged chunk IDs, flags chunks
+  implicated by `diff_kit` for review (`rejected` + review note), carries
+  eligible translator notes, supports `dry_run` and idempotency, and proves
+  both kit folders remain byte-identical.
+- **X-04 Cross-app voice test & fix (`tests/cross_app_voice.rs`):** end-to-end
+  test from Byron fixture kit voice phases through HouseCat human-decided
+  boundaries to voice-scoped TM match hierarchy (100% in-voice vs penalized
+  out-of-voice) and voice-scoped MT drafts sending distinct phase cards.
+  Uncovered and fixed a bug in `CharacterCardRepository::card_for_segment`:
+  explicitly attributed lines (`speaker_id` + `phase_id`, without raw subtitle
+  tags) now resolve directly through `card_sheet::card_for_character_phase_on`.
+- **Byron-kit QA checks (`byron#83–#86`, `kit_qa_check`):** kit glossary
+  compliance (#83), alias visibility windows (#84), `register.yaml` register
+  consistency (#85), and marker coverage (#86).
+- **Complete Action Registry Migration + H-29 Backup & Restore:** moved the
+  last three domain MCP tools (`project_backup`, `project_restore`,
+  `file_export_preserved`) plus `kit_relocate` onto `services::actions` (123
+  registry actions, only session-state `project_open` hand-written on MCP).
+  `project_backup` and `project_restore` support `dry_run`, `changed`, Byron
+  kit tables, `.byron` destination refusal, and hostile-archive refusal.
+- **H-32 Folder watcher alert feed:** Tauri-free `services::watcher`
+  (`scan_project_folder`, `dismiss_alert`, live `ProjectWatcher` over `notify`
+  emitting `WatchEvent`) + actions `project_folder_scan` and
+  `project_alert_dismiss`.
+
+| Gate | Result |
+|---|---|
+| `cargo test --workspace --locked --no-fail-fast` | 1625 passed, 0 failed (26 test binaries) |
+| `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |
