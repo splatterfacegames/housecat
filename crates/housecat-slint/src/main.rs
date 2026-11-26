@@ -428,7 +428,23 @@ impl App {
                 if self.storylines.borrow().data.is_none() {
                     self.refresh_storylines();
                 }
-                self.window.invoke_focus_storylines();
+                // When opened from CommandPalette (Ctrl+K), palette dismissal at the end
+                // of this tick restores parent focus; deferring focus to the next event-loop
+                // turn keeps keyboard focus on the Story Lines map/surface.
+                if self.window.global::<ShellRuntime>().get_modal_depth() > 0
+                    || self.window.global::<ShellCommands>().get_palette_open()
+                {
+                    let weak = self.window.as_weak();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade()
+                            && w.get_storylines_open()
+                        {
+                            w.invoke_focus_storylines();
+                        }
+                    });
+                } else {
+                    self.window.invoke_focus_storylines();
+                }
             }
             "history" => {
                 if !self.flush() {

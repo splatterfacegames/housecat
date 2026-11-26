@@ -235,6 +235,9 @@ const STEPS: &[Step] = &[
     step("H-37", "the notes are written outside the kit and parse as Byron translator returns v1", returns_are_written),
     step("H-37", "Escape returns to the translation", kits_escape_returns),
     step("H-35", "Ctrl+Shift+G opens Story Lines for the imported kit and Escape returns to the translation", open_storylines_view),
+    step("H-35", "Ctrl+K opens the command palette to launch Story Lines", open_palette),
+    step("H-35", "typing finds Story Lines in the command palette", find_storylines_command),
+    step("H-35", "Enter opens Story Lines from the palette with immediate keyboard focus and Escape returns", open_storylines_from_palette),
     step("H-35", "after the whole session every file of the three Byron folders is byte-identical, none added or removed", kits_are_untouched),
     // The cast (cast.rs).
     step("H-22", "a scene with speakers and two cards are seeded", seed_cast),
@@ -3338,6 +3341,35 @@ fn open_storylines_view(app: &App, dir: &Path) -> Result<String, String> {
     check(app.window.get_grid_focused(), "Escape from Story Lines did not return focus to the segment grid")?;
     kits_unchanged(dir)?;
     Ok(format!("Ctrl+Shift+G opened Story Lines ({cols} chapter column(s)); Escape returned to grid"))
+}
+
+fn find_storylines_command(app: &App, _dir: &Path) -> Result<String, String> {
+    type_text(app, "Story Lines: Byron kit");
+    Ok("typed Story Lines command name".into())
+}
+
+fn open_storylines_from_palette(app: &App, dir: &Path) -> Result<String, String> {
+    if !app.window.get_storylines_open() {
+        if !app.selftest_flag.replace(true) {
+            press(app, Key::Return);
+        }
+        if !app.window.get_storylines_open() {
+            return Err(format!("{WAIT}Enter in the palette did not open Story Lines"));
+        }
+        // Wait one tick so the deferred post-palette focus callback runs before testing Escape.
+        return Err(format!("{WAIT}waiting for post-palette Story Lines focus"));
+    }
+    app.selftest_flag.set(false);
+    check(app.window.get_storylines_has_kit(), "Story Lines from palette did not load the imported kit")?;
+    press(app, Key::RightArrow);
+    press(app, Key::Escape);
+    check(
+        !app.window.get_storylines_open(),
+        "Escape did not close Story Lines opened from palette (focus was lost after palette dismissal)",
+    )?;
+    check(app.window.get_grid_focused(), "Escape from palette-opened Story Lines did not return focus to the grid")?;
+    kits_unchanged(dir)?;
+    Ok("palette Enter opened Story Lines with live keyboard focus; Right+Escape returned to grid".into())
 }
 
 fn kits_are_untouched(app: &App, dir: &Path) -> Result<String, String> {

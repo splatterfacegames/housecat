@@ -1832,7 +1832,7 @@ Branch `qa/storylines-shortcut-and-evidence`.
 - **Story Lines Keyboard, CLI & Screen-Reader Prep:**
   - Added collision-free keyboard shortcut `Ctrl+Shift+G`, command palette / `Tools` menu action `storylines.open` (`"Story Lines: Byron kit threads and beats"`), and `--open storylines` CLI flag for `StoryLinesView`.
   - Fixed empty-state keyboard focus & screen-reader announcement in `ui/storylines.slint` (`storylines-keys` focus + `Announcement` when no kit is imported so Escape and NVDA work in both empty and populated states).
-  - Added H-35 selftest step exercising `Ctrl+Shift+G` -> loaded kit Story Lines -> `Escape` -> grid focus with zero Byron kit modifications (**206/206 steps, 29/29 journeys passed**, 0 Ctrl-loss on release binary).
+  - Added H-35 selftest steps exercising both `Ctrl+Shift+G` and `Ctrl+K` palette launch -> loaded kit Story Lines (with deferred post-palette focus preservation) -> `Right` / `Escape` -> grid focus with zero Byron kit modifications (**209/209 steps, 29/29 journeys passed**, 0 Ctrl-loss on release binary).
   - Extended `crates/housecat-slint/checks/housecat-nvda.psd1` for Story Lines (`Ctrl+Shift+G` / `Esc`).
 - **Interactive Desktop Rerun Owed (`WinSta0\Default`):**
   - Automated workers run in an isolated `WinSta0\exebox-*` desktop where `GetForegroundWindow()` returns `0` and `tools/ui-harness` (`SendInput` / `SetForegroundWindow`) rightly refuses to send keys. Run on an interactive desktop against isolated scratch data (zero rebuild needed; NEVER touches `%APPDATA%\housecat`):
