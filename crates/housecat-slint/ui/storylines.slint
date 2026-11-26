@@ -5,7 +5,7 @@
 //
 // Strictly story/translation vocabulary only (thread, beat, shared scene, kit bound,
 // withheld, load-bearing, foreshadow — never railway terminology).
-import { Theme, Icons, Icon, Label, Paragraph, Badge, BadgeTone, BannerTone, CalloutCard, Card, Button, ButtonVariant, ControlSize, SegmentedControl, SplitHandle, SplitOrientation, FitScrollArea, EmptyState, ThreadMap, ThreadGrid, MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand } from "@jethaforge";
+import { Theme, Icons, Icon, Label, Paragraph, Announcement, Badge, BadgeTone, BannerTone, CalloutCard, Card, Button, ButtonVariant, ControlSize, SegmentedControl, SplitHandle, SplitOrientation, FitScrollArea, EmptyState, ThreadMap, ThreadGrid, MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand } from "@jethaforge";
 
 export struct StoryInspectorThread {
     title: string,
@@ -56,7 +56,9 @@ export component StoryLinesView inherits Rectangle {
     callback open-kits();
     callback close-requested();
     public function focus-story-map() {
-        if (root.view-mode == "grid") {
+        if (!root.has-kit) {
+            storylines-keys.focus();
+        } else if (root.view-mode == "grid") {
             grid.focus-grid();
         } else {
             map.focus-map();
@@ -67,9 +69,15 @@ export component StoryLinesView inherits Rectangle {
 
     background: Theme.color.canvas;
 
-    FocusScope {
+    Announcement {
+        text: root.visible ? (root.has-kit ? "Story Lines, " + root.kit-label : "Story Lines, no Byron kit imported yet") : "";
+    }
+
+    storylines-keys := FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
+        accessible-role: groupbox;
+        accessible-label: root.has-kit ? "Story Lines" : "Story Lines, no Byron kit imported yet";
         key-pressed(event) => {
             if (event.text == Key.Escape) { root.close-requested(); return accept; }
             reject

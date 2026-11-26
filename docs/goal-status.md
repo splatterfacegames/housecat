@@ -1820,3 +1820,37 @@ Branch `ui/design-system-overhaul`.
 | `cargo clippy --workspace --all-targets --locked` | exit 0 |
 | `crates/housecat-slint/checks/selftest.sh` (Windows) | 29 of 29 journeys passed (205/205 steps, 0 Ctrl-loss, 0 30ms timers) |
 | `cargo build --manifest-path crates/housecat-slint/Cargo.toml --release --locked` | pass (release binary verified) |
+
+## Wave 3 final verification & Story Lines keyboard/NVDA prep (2026-11-26)
+
+Branch `qa/storylines-shortcut-and-evidence`.
+
+- **Fresh Flagship Release Builds (`96db07a4` + Story Lines shortcut/NVDA prep, `--locked`, `D:\build\qa\*`):**
+  - `housecat-headless.exe` (`D:\build\qa\housecat\release\housecat-headless.exe`) and `housecat-slint.exe` (`D:\build\qa\housecat-slint\release\housecat-slint.exe`) built cleanly in release profile.
+  - **Cross-App Voice & Kit Backend (`X-01`, `X-04`, `H-29`, `H-32`, `H-36`, Kit QA):** `cargo test --release -p housecat-core --test cross_app_voice --locked` passed **6/6** (0.46s).
+  - **Cross-App MCP (`X-01..X-03`, `A-05`):** Byron's `HOUSECAT_HEADLESS=D:\build\qa\housecat\release\housecat-headless.exe cargo test --release -p byron-cli --test cross_app_mcp --locked -- --ignored` passed **1/1** (10.54s) against `96db07a4`.
+- **Story Lines Keyboard, CLI & Screen-Reader Prep:**
+  - Added collision-free keyboard shortcut `Ctrl+Shift+G`, command palette / `Tools` menu action `storylines.open` (`"Story Lines: Byron kit threads and beats"`), and `--open storylines` CLI flag for `StoryLinesView`.
+  - Fixed empty-state keyboard focus & screen-reader announcement in `ui/storylines.slint` (`storylines-keys` focus + `Announcement` when no kit is imported so Escape and NVDA work in both empty and populated states).
+  - Added H-35 selftest steps exercising both `Ctrl+Shift+G` and `Ctrl+K` palette launch -> loaded kit Story Lines (with deferred post-palette focus preservation) -> `Right` / `Escape` -> grid focus with zero Byron kit modifications (**209/209 steps, 29/29 journeys passed**, 0 Ctrl-loss on release binary).
+  - Extended `crates/housecat-slint/checks/housecat-nvda.psd1` for Story Lines (`Ctrl+Shift+G` / `Esc`).
+- **Interactive Desktop Rerun Owed (`WinSta0\Default`):**
+  - Automated workers run in an isolated `WinSta0\exebox-*` desktop where `GetForegroundWindow()` returns `0` and `tools/ui-harness` (`SendInput` / `SetForegroundWindow`) rightly refuses to send keys. Run on an interactive desktop against isolated scratch data (zero rebuild needed; NEVER touches `%APPDATA%\housecat`):
+    ```bash
+    # In Git Bash on WinSta0\Default (from /b/lab/housecat):
+    mkdir -p /d/build/scratch/qa-hc-ime/project
+    printf 'おはよう。\nブリッジは静かだった。\n' > /d/build/scratch/qa-hc-ime/project/scene.txt
+    PID=$(/d/build/qa/housecat/release/housecat-headless.exe --db D:/build/scratch/qa-hc-ime/check.db project create "IME check" ja en D:/build/scratch/qa-hc-ime/project 2>/dev/null | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+    /d/build/qa/housecat/release/housecat-headless.exe --db D:/build/scratch/qa-hc-ime/check.db file import "$PID" D:/build/scratch/qa-hc-ime/project/scene.txt >/dev/null
+    /d/build/qa/housecat/release/housecat-headless.exe --db D:/build/scratch/qa-hc-ime/check.db card create "$PID" "Mika" >/dev/null 2>&1 || true
+    # Google + Microsoft Japanese IME across Target text, Action form, and Characters card editor:
+    crates/housecat-slint/checks/ime-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/scratch/qa-hc-ime/check.db /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-ime/ime-target-google.txt User "Target text"
+    crates/housecat-slint/checks/ime-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/scratch/qa-hc-ime/check.db /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-ime/ime-target-ms.txt Microsoft "Target text"
+    crates/housecat-slint/checks/ime-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/scratch/qa-hc-ime/check.db /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-ime/ime-form-google.txt User "Name" form:card_create
+    crates/housecat-slint/checks/ime-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/scratch/qa-hc-ime/check.db /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-ime/ime-form-ms.txt Microsoft "Name" form:card_create
+    crates/housecat-slint/checks/ime-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/scratch/qa-hc-ime/check.db /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-ime/ime-char-google.txt User "Description" characters
+    crates/housecat-slint/checks/ime-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/scratch/qa-hc-ime/check.db /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-ime/ime-char-ms.txt Microsoft "Description" characters
+    # NVDA (Editor, Palette, Menu, Cast dialogs, Characters, Story Lines) + Real-key Editor Check:
+    crates/housecat-slint/checks/nvda-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/qa/housecat/release/housecat-headless.exe /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-nvda
+    crates/housecat-slint/checks/editor-check.sh /d/build/qa/housecat-slint/release/housecat-slint.exe /d/build/qa/housecat/release/housecat-headless.exe /b/dev/atelier-ws/jethaforge/tools/ui-harness /d/build/scratch/qa-hc-editor
+    ```
