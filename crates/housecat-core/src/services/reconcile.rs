@@ -974,6 +974,13 @@ fn file_owned_metadata(stored: &SegmentMetadata, incoming: &ParsedSegment) -> Se
     metadata.max_length = incoming.max_length;
     metadata.state_qualifier = incoming.state.clone();
     metadata.properties = incoming.properties.clone();
+    // Preserve project/translator-owned `housecat:*` annotations (LQA issues,
+    // context cues, sync baselines) across source file reconciliation.
+    for (k, v) in &stored.properties {
+        if k.starts_with("housecat:") {
+            metadata.properties.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     if let Some(state) = &incoming.state {
         metadata
             .properties

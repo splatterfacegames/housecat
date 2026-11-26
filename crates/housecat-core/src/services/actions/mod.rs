@@ -34,14 +34,18 @@
 //! ends; they move here one journey at a time.
 
 mod archive;
+mod assist;
 mod batch;
+mod card_branches;
 mod cards;
 mod checkpoint;
+mod context_cues;
 mod file;
 mod glossary;
 mod jobs;
 mod kit;
 mod links;
+mod lqa;
 mod mt;
 mod obsidian;
 mod package;
@@ -51,6 +55,7 @@ mod prompt;
 mod qa;
 mod segment;
 mod settings;
+mod sync;
 mod tm;
 mod voice;
 mod voice_review;
@@ -93,6 +98,11 @@ const AREAS: &[&[Action]] = &[
     archive::ACTIONS,
     watcher::ACTIONS,
     cards::ACTIONS,
+    card_branches::ACTIONS,
+    assist::ACTIONS,
+    lqa::ACTIONS,
+    context_cues::ACTIONS,
+    sync::ACTIONS,
     obsidian::ACTIONS,
     package::ACTIONS,
     settings::ACTIONS,
