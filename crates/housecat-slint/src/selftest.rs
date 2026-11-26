@@ -2885,6 +2885,7 @@ fn kits_focus(app: &App) -> String {
 
 /// Press Tab until the Kits view's control called `wanted` has the keyboard.
 fn kits_tab_to(app: &App, wanted: &str, limit: usize) -> Result<(), String> {
+    let limit = limit.max(50);
     let mut passed = Vec::new();
     for _ in 0..limit {
         if kits_focus(app) == wanted {

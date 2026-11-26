@@ -1,74 +1,135 @@
-// Pieces the translation view and the Characters view share.
+// Shared pieces across HouseCat's Slint views, built on jethaForge's design system.
 import { ListView } from "std-widgets.slint";
-import { Theme, Label, Paragraph } from "@jethaforge";
+import { Theme, Icons, Icon, Label, Paragraph, Badge, BadgeTone, PaneHeader, EmptyState } from "@jethaforge";
 
 export struct ListEntry {
     title: string,
     detail: string,
 }
 
+/// Workspace pane header backed by jethaForge's `PaneHeader` with optional
+/// semantic status note badge (used for tag counters, card revisions, etc.).
 export component PaneTitle inherits Rectangle {
     in property <string> text;
     in property <string> hint;
-    /// A short state shown after the title (the tag counter).
+    /// A short state shown after the title (the tag counter, revision pill).
     in property <string> note;
     in property <bool> note-good;
-    height: 26px;
-    background: Theme.color.surface;
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 10px;
-        Label { text: root.text; font-size: 11px; font-weight: 650; }
-        if root.note != "": Label {
-            text: root.note;
-            font-size: 11px;
-            color: root.note-good ? Theme.color.success : Theme.color.warning;
-            accessible-role: AccessibleRole.text;
-            accessible-label: root.note;
-        }
-        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
+    in property <image> icon;
+    height: 34px;
+
+    PaneHeader {
+        width: 100%;
+        height: 100%;
+        title: root.text;
+        icon: root.icon;
+        badge: root.note;
+        badge-tone: root.note-good ? BadgeTone.success : BadgeTone.warning;
+        hint: root.hint;
+        @children
     }
 }
 
+/// Speaker chip for segment grid & active segment header (H-03, H-20, H-22).
+/// Shows a colored character dot, the speaker name, and an optional voice phase pill.
+export component SpeakerBadge inherits HorizontalLayout {
+    in property <string> speaker;
+    in property <string> phase;
+    in property <int> color-index: 0;
+    in property <bool> compact: true;
+    spacing: 4px;
+    alignment: start;
+    cross-axis-alignment: center;
+
+    private property <int> slot: mod(abs(self.color-index), 8);
+    private property <color> dot: self.slot == 0 ? Theme.color.thread-1
+        : self.slot == 1 ? Theme.color.thread-2
+        : self.slot == 2 ? Theme.color.thread-3
+        : self.slot == 3 ? Theme.color.thread-4
+        : self.slot == 4 ? Theme.color.thread-5
+        : self.slot == 5 ? Theme.color.thread-6
+        : self.slot == 6 ? Theme.color.thread-7
+        : Theme.color.thread-8;
+
+    if root.speaker != "": Badge {
+        text: root.speaker;
+        tone: BadgeTone.neutral;
+        dot-color: root.dot;
+        compact: root.compact;
+        mono: false;
+    }
+    if root.phase != "": Badge {
+        text: root.phase;
+        tone: BadgeTone.info;
+        compact: root.compact;
+    }
+}
+
+/// Styled virtualized list preserving HouseCat's exact ListView accessibility
+/// tree while elevating row spacing, subtle borders, active accent strip and empty states.
 export component EntryList inherits Rectangle {
     in property <[ListEntry]> entries;
     in property <int> current: -1;
     in property <string> empty-text;
+    in property <image> empty-icon;
     in property <string> list-label;
     callback chosen(index: int);
+
+    background: transparent;
+    clip: true;
 
     ListView {
         width: parent.width;
         height: parent.height;
         accessible-label: root.list-label;
         for entry[index] in root.entries: Rectangle {
-            height: 40px;
+            height: 44px;
             background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
             accessible-role: list-item;
-            accessible-label: entry.title + ", " + entry.detail;
+            accessible-label: entry.title + (entry.detail != "" ? ", " + entry.detail : "");
             accessible-item-index: index;
             accessible-item-selectable: true;
             accessible-item-selected: index == root.current;
             accessible-action-default => { root.chosen(index); }
-            touch := TouchArea { clicked => { root.chosen(index); } }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.chosen(index); }
+            }
+            if index == root.current: Rectangle {
+                x: 0px;
+                y: 4px;
+                width: 3px;
+                height: max(0px, parent.height - 8px);
+                border-radius: 1.5px;
+                background: Theme.color.accent;
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
             VerticalLayout {
-                padding-left: 10px;
+                padding-left: 12px;
                 padding-right: 10px;
                 alignment: center;
                 spacing: 2px;
-                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
-                Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                Label {
+                    text: entry.title;
+                    font-size: 12px;
+                    font-weight: index == root.current ? 600 : 500;
+                    color: Theme.color.text;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if entry.detail != "": Label {
+                    text: entry.detail;
+                    font-size: 10px;
+                    color: Theme.color.text-muted;
+                    overflow: elide;
+                    accessible-role: none;
+                }
             }
         }
     }
-    if root.entries.length == 0: Paragraph {
-        x: 10px;
-        y: 10px;
-        width: parent.width - 20px;
-        text: root.empty-text;
-        font-size: 11px;
-        color: Theme.color.text-muted;
+    if root.entries.length == 0: EmptyState {
+        width: parent.width;
+        icon: root.empty-icon;
+        description: root.empty-text;
     }
 }

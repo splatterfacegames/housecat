@@ -1,0 +1,270 @@
+// Dedicated History & Checkpoints view (journeys H-26, H-13/14 batch undo, H-30 recovery).
+// Strictly translator vocabulary: Checkpoint, Compare, Roll back, Version, Batch, Draft.
+// NEVER uses git terminology.
+import { Theme, Icons, Label, Paragraph, TextField, Button, ButtonVariant, ControlSize, Badge, BadgeTone, Banner, BannerTone, CalloutCard, Card, SegmentedControl, SplitHandle, SplitOrientation, FitScrollArea, DiffBlock, DiffRow, EmptyState } from "@jethaforge";
+import { ListEntry, PaneTitle, EntryList } from "parts.slint";
+
+export component HistoryView inherits Rectangle {
+    in property <bool> project-open;
+    in-out property <string> active-tab: "checkpoints";
+    // Checkpoints (H-26)
+    in-out property <string> checkpoint-note;
+    in property <[ListEntry]> checkpoints;
+    in property <int> current-checkpoint: -1;
+    in property <string> compare-title;
+    in property <[DiffRow]> compare-rows;
+    in property <string> rollback-banner;
+    in property <bool> rollback-failed;
+    // Batch Undo (H-13/14)
+    in property <[ListEntry]> batches;
+    in property <int> current-batch: -1;
+    in property <string> batch-result;
+    in property <bool> batch-failed;
+    // Recovered Work (H-30)
+    in property <[ListEntry]> recovered;
+    in property <int> current-recovered: -1;
+    in property <string> recovered-result;
+    in property <bool> recovered-failed;
+
+    callback tab-changed(tab: string);
+    callback create-checkpoint(note: string);
+    callback checkpoint-chosen(index: int);
+    callback rollback-checkpoint();
+    callback batch-chosen(index: int);
+    callback batch-undo(index: int);
+    callback recovered-chosen(index: int);
+    callback recovered-restore(index: int);
+    callback recovered-discard(index: int);
+    callback close-requested();
+
+    private property <length> list-width: 340px;
+    background: Theme.color.canvas;
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.close-requested(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+
+            PaneTitle {
+                text: "History & Checkpoints";
+                icon: Icons.history;
+                hint: "Esc back to Editor";
+                SegmentedControl {
+                    compact: true;
+                    label: "History section";
+                    value <=> root.active-tab;
+                    changed(v) => { root.tab-changed(v); }
+                    options: [
+                        { id: "checkpoints", label: "Checkpoints" },
+                        { id: "batches", label: "Batch Undo" },
+                        { id: "recovered", label: "Recovered Work" },
+                    ];
+                }
+            }
+
+            if !root.project-open: EmptyState {
+                vertical-stretch: 1;
+                icon: Icons.history;
+                title: "No project open";
+                description: "Open a project to view its checkpoints, undo recent batches, or review recovered drafts.";
+            }
+
+            // Tab 1: Checkpoints & segment-by-segment DiffBlock (H-26)
+            if root.project-open && root.active-tab == "checkpoints": HorizontalLayout {
+                vertical-stretch: 1;
+
+                Rectangle {
+                    width: root.list-width;
+                    background: Theme.color.surface;
+                    VerticalLayout {
+                        Rectangle {
+                            vertical-stretch: 0;
+                            height: save-box.preferred-height;
+                            save-box := VerticalLayout {
+                                padding: Theme.space-3;
+                                spacing: Theme.space-2;
+                                Label { text: "Save a checkpoint"; font-size: 12px; font-weight: 650; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    TextField {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        size: ControlSize.sm;
+                                        placeholder: "What is this point? (e.g. Before tone pass)";
+                                        text <=> root.checkpoint-note;
+                                        accepted(t) => { root.create-checkpoint(t); }
+                                    }
+                                    Button {
+                                        text: "Save";
+                                        left-icon: Icons.save;
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        clicked => { root.create-checkpoint(root.checkpoint-note); }
+                                    }
+                                }
+                                Label {
+                                    text: "Saves every line, note, and status as they stand now.";
+                                    font-size: 10px;
+                                    color: Theme.color.text-muted;
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.color.border; }
+                        EntryList {
+                            vertical-stretch: 1;
+                            entries: root.checkpoints;
+                            current: root.current-checkpoint;
+                            list-label: "Project checkpoints";
+                            empty-text: "No checkpoints saved yet.";
+                            empty-icon: Icons.history;
+                            chosen(index) => { root.checkpoint-chosen(index); }
+                        }
+                    }
+                }
+
+                SplitHandle {
+                    orientation: SplitOrientation.horizontal;
+                    size <=> root.list-width;
+                    min-size: 260px;
+                    max-size: 480px;
+                    default-size: 340px;
+                    label: "Resize checkpoints list and comparison";
+                }
+
+                FitScrollArea {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: Theme.space-4;
+                        spacing: Theme.space-3;
+                        alignment: start;
+
+                        if root.rollback-banner != "": Banner {
+                            tone: root.rollback-failed ? BannerTone.danger : BannerTone.success;
+                            body: root.rollback-banner;
+                        }
+
+                        if root.current-checkpoint >= 0: CalloutCard {
+                            tone: BannerTone.info;
+                            icon: Icons.undo;
+                            title: "Safe rollback";
+                            body: "Rolling back returns every line to the selected checkpoint. Where you are now is saved as a checkpoint first, so nothing is lost.";
+                            primary-action: "Roll back to this checkpoint";
+                            primary-clicked => { root.rollback-checkpoint(); }
+                        }
+
+                        if root.compare-rows.length > 0: DiffBlock {
+                            title: root.compare-title != "" ? root.compare-title : "Differences against now";
+                            before-label: "Checkpoint";
+                            after-label: "Now";
+                            rows: root.compare-rows;
+                        }
+
+                        if root.current-checkpoint >= 0 && root.compare-rows.length == 0: EmptyState {
+                            icon: Icons.circle-check;
+                            title: "Everything matches";
+                            description: "No segments differ between this checkpoint and your current work.";
+                        }
+
+                        if root.current-checkpoint < 0: EmptyState {
+                            icon: Icons.history;
+                            title: "Select a checkpoint to compare";
+                            description: "Choose any saved checkpoint on the left to inspect every changed segment side by side.";
+                        }
+                    }
+                }
+            }
+
+            // Tab 2: Batch Undo (H-13 / H-14)
+            if root.project-open && root.active-tab == "batches": VerticalLayout {
+                vertical-stretch: 1;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                if root.batch-result != "": Banner {
+                    tone: root.batch-failed ? BannerTone.danger : BannerTone.success;
+                    body: root.batch-result;
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    alignment: start;
+                    Button {
+                        text: "Undo selected batch";
+                        left-icon: Icons.undo;
+                        variant: ButtonVariant.primary;
+                        size: ControlSize.sm;
+                        enabled: root.current-batch >= 0;
+                        clicked => { root.batch-undo(root.current-batch); }
+                    }
+                    Label {
+                        vertical-alignment: center;
+                        text: "Batch operations (Replace all, Pretranslate, Fill repeats) undo atomically as a single step.";
+                        font-size: 11px;
+                        color: Theme.color.text-muted;
+                    }
+                }
+                Card {
+                    vertical-stretch: 1;
+                    card-padding: 0px;
+                    EntryList {
+                        vertical-stretch: 1;
+                        entries: root.batches;
+                        current: root.current-batch;
+                        list-label: "Batch operations";
+                        empty-text: "No batch operations recorded in this project yet.";
+                        empty-icon: Icons.undo;
+                        chosen(index) => { root.batch-chosen(index); }
+                    }
+                }
+            }
+
+            // Tab 3: Recovered Work (H-30)
+            if root.project-open && root.active-tab == "recovered": VerticalLayout {
+                vertical-stretch: 1;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                if root.recovered-result != "": Banner {
+                    tone: root.recovered-failed ? BannerTone.danger : BannerTone.success;
+                    body: root.recovered-result;
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    alignment: start;
+                    Button {
+                        text: "Restore / Finish selected";
+                        variant: ButtonVariant.primary;
+                        size: ControlSize.sm;
+                        enabled: root.current-recovered >= 0;
+                        clicked => { root.recovered-restore(root.current-recovered); }
+                    }
+                    Button {
+                        text: "Discard / Undo selected";
+                        variant: ButtonVariant.outline;
+                        size: ControlSize.sm;
+                        enabled: root.current-recovered >= 0;
+                        clicked => { root.recovered-discard(root.current-recovered); }
+                    }
+                }
+                Card {
+                    vertical-stretch: 1;
+                    card-padding: 0px;
+                    EntryList {
+                        vertical-stretch: 1;
+                        entries: root.recovered;
+                        current: root.current-recovered;
+                        list-label: "Recovered drafts and unfinished batches";
+                        empty-text: "Nothing pending recovery: no unsaved drafts and no unfinished batches.";
+                        empty-icon: Icons.circle-check;
+                        chosen(index) => { root.recovered-chosen(index); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,18 +1,12 @@
-// The Characters view (journey H-19, "Keep a card for each character"):
-// the project's cards, an editor for the voice fields of one, its revisions
-// with a compare, and the export.
+// The Characters view (journey H-19, matching H-19.png):
+// the project's cards, a scrollable 2-column editor for the voice fields of one,
+// its revisions with a structured DiffBlock compare, and round-trip export.
 //
-// The view holds no data of its own. Every list and field is a property the
-// Rust side fills from the registry's card actions (`card_list`, `card_get`,
-// `card_save`, `card_revision_list`, `card_revision_compare`, `card_export`).
-//
-// Keyboard: Tab walks cards, New, Import, the fields in reading order, the
-// save note, Save, the revisions, Compare, the export path and the two
-// export buttons. In a list, Up and Down move and Enter acts (opens the card
-// for editing; compares the revision with the one before it). Enter in the
-// save note saves; Enter in the export path exports. Escape leaves the view.
+// Preserves exact `focus-name` strings and Tab order (`cards` -> `New card` ->
+// `Import card…` -> fields -> `note` -> `Save` -> `revisions` -> `Compare` ->
+// `export-path` -> export buttons) for H-19 self-tests and NVDA.
 import { ListView } from "std-widgets.slint";
-import { Theme, Label, Paragraph, Announcement, ProseEditor, TextField, Button, ButtonVariant, ControlSize } from "@jethaforge";
+import { Theme, Icons, Label, Paragraph, Announcement, ProseEditor, TextField, Button, ButtonVariant, ControlSize, Badge, BadgeTone, Banner, BannerTone, CalloutCard, SplitHandle, SplitOrientation, FitScrollArea, DiffBlock, DiffRow, EmptyState } from "@jethaforge";
 import { ListEntry, PaneTitle } from "parts.slint";
 
 /// The fields of a card the view edits, by their SillyTavern names. `tags`
@@ -40,16 +34,15 @@ export struct DifferenceView {
 
 /// A list driven from the keyboard: the focus stays on the list while the
 /// selection moves, and each row arrived at is announced.
-component KeyList inherits FocusScope {
+component CardKeyList inherits FocusScope {
     in property <[ListEntry]> entries;
     in property <int> current: -1;
     in property <string> list-label;
     in property <string> empty-text;
+    in property <bool> show-dots: false;
     /// What Enter does, for the accessible description.
     in property <string> enter-does;
-    /// The selection moved to `index`.
     callback chosen(index: int);
-    /// Enter on the current row.
     callback activated(index: int);
 
     accessible-role: groupbox;
@@ -68,8 +61,17 @@ component KeyList inherits FocusScope {
         width: parent.width;
         height: parent.height;
         accessible-label: root.list-label + ", " + root.entries.length + " rows";
-        for entry[index] in root.entries: Rectangle {
-            height: 40px;
+        for entry[index] in root.entries: row-box := Rectangle {
+            private property <int> slot: mod(index, 8);
+            private property <color> dot: self.slot == 0 ? Theme.color.thread-1
+                : self.slot == 1 ? Theme.color.thread-2
+                : self.slot == 2 ? Theme.color.thread-3
+                : self.slot == 3 ? Theme.color.thread-4
+                : self.slot == 4 ? Theme.color.thread-5
+                : self.slot == 5 ? Theme.color.thread-6
+                : self.slot == 6 ? Theme.color.thread-7
+                : Theme.color.thread-8;
+            height: 44px;
             background: index == root.current ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
             accessible-role: list-item;
             accessible-label: entry.title + ", " + entry.detail;
@@ -78,19 +80,52 @@ component KeyList inherits FocusScope {
             accessible-item-selected: index == root.current;
             accessible-action-default => { root.chosen(index); }
             touch := TouchArea {
+                mouse-cursor: pointer;
                 clicked => {
                     root.focus();
                     root.chosen(index);
                 }
                 double-clicked => { root.activated(index); }
             }
-            VerticalLayout {
-                padding-left: 10px;
+            if index == root.current: Rectangle {
+                x: 0px;
+                y: 4px;
+                width: 3px;
+                height: max(0px, parent.height - 8px);
+                border-radius: 1.5px;
+                background: Theme.color.accent;
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+            HorizontalLayout {
+                padding-left: 12px;
                 padding-right: 10px;
-                alignment: center;
-                spacing: 2px;
-                Label { text: entry.title; font-size: 12px; overflow: elide; accessible-role: none; }
-                Label { text: entry.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                spacing: 8px;
+                cross-axis-alignment: center;
+                if root.show-dots: Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: row-box.dot;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Label {
+                        text: entry.title;
+                        font-size: 12px;
+                        font-weight: index == root.current ? 600 : 500;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    Label {
+                        text: entry.detail;
+                        font-size: 10px;
+                        color: Theme.color.text-muted;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
             }
         }
     }
@@ -98,37 +133,34 @@ component KeyList inherits FocusScope {
     Announcement {
         text: root.current >= 0 && root.current < root.entries.length ? root.entries[root.current].title + ", " + root.entries[root.current].detail : "";
     }
-    if root.entries.length == 0: Paragraph {
-        x: 10px;
-        y: 10px;
-        width: parent.width - 20px;
-        text: root.empty-text;
-        font-size: 11px;
-        color: Theme.color.text-muted;
+    if root.entries.length == 0: EmptyState {
+        width: parent.width;
+        icon: Icons.users;
+        description: root.empty-text;
     }
 }
 
-/// A multi-line field of the card: its name above a scrolling editor. The
-/// editor carries the name for a screen reader.
+/// A multi-line field of the card: its name above a scrolling editor.
 component VoiceField inherits VerticalLayout {
     in property <string> label;
     in property <string> hint;
     in-out property <string> text <=> editor.text;
-    in property <length> editor-height: 64px;
+    in property <length> editor-height: 70px;
     in property <bool> enabled: true;
     out property <bool> has-focus: editor.has-focus;
     callback edited();
     public function focus-input() { editor.focus-input(); }
-    spacing: 3px;
+    spacing: 4px;
     HorizontalLayout {
         spacing: 8px;
-        Label { text: root.label; font-size: 14px; font-weight: 500; accessible-role: none; }
-        Label { text: root.hint; font-size: 11px; vertical-alignment: center; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; accessible-role: none; }
+        cross-axis-alignment: center;
+        Label { text: root.label; font-size: 12px; font-weight: 600; accessible-role: none; }
+        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; accessible-role: none; }
     }
     Rectangle {
         height: root.editor-height;
         border-width: 1px;
-        border-radius: 4px;
+        border-radius: Theme.radius-sm;
         border-color: editor.has-focus ? Theme.color.accent : Theme.color.border;
         background: Theme.color.surface;
         clip: true;
@@ -140,7 +172,7 @@ component VoiceField inherits VerticalLayout {
             label: root.label;
             read-only: !root.enabled;
             font-size: 13px;
-            content-padding: 6px;
+            content-padding: 7px;
             measure: 2000px;
             edited(text) => { root.edited(); }
         }
@@ -167,15 +199,14 @@ export component CharactersView inherits Rectangle {
     in property <string> compare-label;
     in property <string> compare-title;
     in property <[DifferenceView]> differences;
+    in property <[DiffRow]> diff-rows;
     in-out property <string> export-path <=> path.text;
-    /// What the card holds that HouseCat does not use: "extensions.depth_prompt · character_book (12 entries) · 2 unknown keys".
+    /// What the card holds that HouseCat does not use.
     in property <string> kept;
     in property <string> export-result;
     in property <bool> export-failed;
 
-    /// Which control has the keyboard, by name, for the self-test: `cards`,
-    /// a field's name, `note`, `revisions`, `export-path`, or empty (a
-    /// button, or nothing in this view).
+    /// Exact focus-name strings preserved for H-19 self-test.
     out property <string> focus-name: card-list.has-focus ? "cards"
         : name.has-focus ? "name"
         : tags.has-focus ? "tags"
@@ -197,9 +228,12 @@ export component CharactersView inherits Rectangle {
     callback card-chosen(index: int);
     callback new-card();
     callback import-card();
+    callback open-speakers();
+    callback open-stale-lines();
     callback save-requested();
     callback revision-chosen(index: int);
     callback compare-requested();
+    callback browse-export-path();
     /// `format` is "json", "png" or empty (go by the path's extension).
     callback export-requested(format: string);
     callback close-requested();
@@ -211,11 +245,11 @@ export component CharactersView inherits Rectangle {
     public function focus-export-path() { path.focus-input(); }
 
     private property <bool> has-card: root.current-card >= 0;
+    private property <length> left-width: 256px;
+    private property <length> right-width: 360px;
 
     background: Theme.color.canvas;
 
-    // Escape from anywhere in the view goes back to the translation. It is
-    // not a stop of its own: the lists and fields inside take the keyboard.
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
@@ -225,233 +259,258 @@ export component CharactersView inherits Rectangle {
         }
 
         HorizontalLayout {
-            // The project's cards.
+            width: 100%;
+            height: 100%;
+
+            // Pane 1: Character cards list + New / Import
             VerticalLayout {
-                width: 250px;
-                PaneTitle { text: "Characters"; hint: "Esc back"; }
-                card-list := KeyList {
+                width: root.left-width;
+                PaneTitle {
+                    text: "Characters";
+                    icon: Icons.users;
+                    note: root.cards.length > 0 ? "" + root.cards.length : "";
+                    note-good: true;
+                    hint: "Esc back";
+                }
+                card-list := CardKeyList {
                     vertical-stretch: 1;
                     entries: root.cards;
                     current: root.current-card;
+                    show-dots: true;
                     list-label: "Character cards";
                     enter-does: "edits the card";
-                    empty-text: root.project-open ? "This project has no character cards yet. Create one, or import a SillyTavern card." : "Open a project to see its character cards.";
+                    empty-text: root.project-open ? "No character cards yet. Create one, or import a SillyTavern card." : "Open a project to see its character cards.";
                     chosen(index) => { root.card-chosen(index); }
                     activated(index) => { name.focus-input(); }
                 }
                 Rectangle { height: 1px; background: Theme.color.border; }
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
+                    padding: Theme.space-3;
+                    spacing: Theme.space-2;
                     vertical-stretch: 0;
+                    // Exact Tab order right after card-list: New card -> Import card…
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
-                        Button { text: "New card"; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.new-card(); } }
-                        Button { text: "Import card…"; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.import-card(); } }
+                        Button { text: "New card"; left-icon: Icons.plus; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.new-card(); } }
+                        Button { text: "Import card…"; left-icon: Icons.upload; variant: ButtonVariant.primary; size: ControlSize.sm; enabled: root.project-open; disabled-reason: "Open a project first"; clicked => { root.import-card(); } }
                     }
                     Paragraph { text: "SillyTavern V2 or V3, as JSON or PNG."; font-size: 11px; color: Theme.color.text-muted; }
+                    Rectangle { height: 1px; background: Theme.color.border-subtle; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { horizontal-stretch: 1; text: "Speakers"; variant: ButtonVariant.outline; size: ControlSize.xs; enabled: root.project-open; clicked => { root.open-speakers(); } }
+                        Button { horizontal-stretch: 1; text: "Stale lines"; variant: ButtonVariant.outline; size: ControlSize.xs; enabled: root.project-open; clicked => { root.open-stale-lines(); } }
+                    }
                 }
             }
-            Rectangle { width: 1px; background: Theme.color.border; }
 
-            // The card's voice fields, and the save.
+            SplitHandle {
+                orientation: SplitOrientation.horizontal;
+                size <=> root.left-width;
+                min-size: 210px;
+                max-size: 360px;
+                default-size: 256px;
+                label: "Resize character list";
+            }
+
+            // Pane 2: Card voice fields + sticky save footer
             VerticalLayout {
                 horizontal-stretch: 1;
-                PaneTitle {
-                    text: root.has-card ? root.card-title : "No card open";
-                    note: root.has-card ? root.card-revision : "";
-                    note-good: true;
-                    hint: "Tab between fields · Ctrl+S save · Ctrl+R revisions · Ctrl+E export";
-                }
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 10px;
-                    vertical-stretch: 1;
-                    HorizontalLayout {
-                        spacing: 14px;
+                    PaneTitle {
+                        text: root.has-card ? root.card-title : "No card open";
+                        icon: Icons.pencil;
+                        note: root.has-card ? root.card-revision : "";
+                        note-good: true;
+                        hint: "Ctrl+S save · Ctrl+R revisions · Ctrl+E export";
+                    }
+                    FitScrollArea {
                         vertical-stretch: 1;
                         VerticalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            spacing: 8px;
-                            alignment: start;
+                            padding: Theme.space-3;
+                            spacing: Theme.space-3;
                             HorizontalLayout {
-                                spacing: 10px;
-                                name := TextField { label: "Name"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.name; horizontal-stretch: 1; }
-                                tags := TextField { label: "Tags"; size: ControlSize.sm; enabled: root.has-card; placeholder: "Comma separated"; text <=> root.fields.tags; horizontal-stretch: 1; }
-                            }
-                            description := VoiceField { label: "Description"; hint: "Who they are"; editor-height: 86px; enabled: root.has-card; text <=> root.fields.description; }
-                            personality := VoiceField { label: "Personality"; hint: "How they speak"; editor-height: 86px; enabled: root.has-card; text <=> root.fields.personality; }
-                            mes-example := VoiceField { label: "Example lines"; hint: "mes_example"; editor-height: 110px; enabled: root.has-card; text <=> root.fields.mes-example; }
-                            creator-notes := VoiceField { label: "Translator notes"; hint: "creator_notes"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.creator-notes; }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            spacing: 8px;
-                            alignment: start;
-                            scenario := VoiceField { label: "Scenario"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.scenario; }
-                            first-mes := VoiceField { label: "First message"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.first-mes; }
-                            system-prompt := VoiceField { label: "System prompt"; hint: "Put before this character's lines for a model"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.system-prompt; }
-                            post-history := VoiceField { label: "Post-history instructions"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.post-history-instructions; }
-                            HorizontalLayout {
-                                spacing: 10px;
-                                creator := TextField { label: "Creator"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.creator; horizontal-stretch: 1; }
-                                character-version := TextField { label: "Character version"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.character-version; horizontal-stretch: 1; }
-                            }
-                        }
-                    }
-                    Rectangle { height: 1px; background: Theme.color.border; }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        note := TextField {
-                            label: "Save note";
-                            size: ControlSize.sm;
-                            enabled: root.has-card;
-                            placeholder: "What changed, in a few words";
-                            horizontal-stretch: 1;
-                            // Enter in the note saves, as the button does.
-                            accepted(text) => { root.save-requested(); }
-                        }
-                        VerticalLayout {
-                            alignment: end;
-                            Button {
-                                text: root.save-label;
-                                size: ControlSize.sm;
-                                enabled: root.has-card;
-                                disabled-reason: "Open a card first";
-                                clicked => { root.save-requested(); }
-                            }
-                        }
-                    }
-                    if root.save-result != "": Rectangle {
-                        accessible-role: text;
-                        accessible-label: (root.save-failed ? "Not saved: " : "") + root.save-result;
-                        min-height: said.preferred-height;
-                        said := Paragraph {
-                            width: parent.width;
-                            text: root.save-result;
-                            font-size: 11px;
-                            color: root.save-failed ? Theme.color.danger : Theme.color.text-muted;
-                            accessible-role: none;
-                        }
-                    }
-                }
-            }
-            Rectangle { width: 1px; background: Theme.color.border; }
-
-            // Revisions, compare and export.
-            VerticalLayout {
-                width: 360px;
-                PaneTitle { text: "Revisions"; hint: root.has-card ? root.card-title : ""; }
-                revision-list := KeyList {
-                    height: 170px;
-                    entries: root.revisions;
-                    current: root.current-revision;
-                    list-label: "Revisions";
-                    enter-does: "compares the revision with the one before it";
-                    empty-text: "Open a card to see its revisions.";
-                    chosen(index) => { root.revision-chosen(index); }
-                    activated(index) => { root.compare-requested(); }
-                }
-                Rectangle { height: 1px; background: Theme.color.border; }
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    vertical-stretch: 1;
-                    HorizontalLayout {
-                        alignment: start;
-                        Button {
-                            text: root.compare-label == "" ? "Compare" : root.compare-label;
-                            variant: ButtonVariant.secondary;
-                            size: ControlSize.sm;
-                            enabled: root.compare-label != "";
-                            disabled-reason: "This card has only one revision";
-                            clicked => { root.compare-requested(); }
-                        }
-                    }
-                    if root.compare-title != "": Label {
-                        text: root.compare-title;
-                        font-size: 11px;
-                        font-weight: 600;
-                        accessible-role: text;
-                        accessible-label: root.compare-title;
-                    }
-                    Rectangle {
-                        vertical-stretch: 1;
-                        min-height: 60px;
-                        clip: true;
-                        ListView {
-                            width: parent.width;
-                            height: parent.height;
-                            accessible-label: "Differences, " + root.differences.length + " fields";
-                            for difference in root.differences: Rectangle {
-                                height: 58px;
-                                accessible-role: list-item;
-                                accessible-label: difference.field + " was: " + difference.before + ". Now: " + difference.after;
+                                spacing: 14px;
                                 VerticalLayout {
-                                    padding-top: 2px;
-                                    padding-bottom: 4px;
-                                    spacing: 1px;
-                                    Label { text: difference.field; font-size: 11px; font-weight: 600; accessible-role: none; }
-                                    Label { text: "− " + difference.before; font-size: 11px; color: Theme.color.danger; overflow: elide; accessible-role: none; }
-                                    Label { text: "+ " + difference.after; font-size: 11px; color: Theme.color.success; overflow: elide; accessible-role: none; }
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        name := TextField { label: "Name"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.name; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                                        tags := TextField { label: "Tags"; size: ControlSize.sm; enabled: root.has-card; placeholder: "Comma separated"; text <=> root.fields.tags; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                                    }
+                                    description := VoiceField { label: "Description"; hint: "Who they are"; editor-height: 82px; enabled: root.has-card; text <=> root.fields.description; }
+                                    personality := VoiceField { label: "Personality"; hint: "How they speak"; editor-height: 82px; enabled: root.has-card; text <=> root.fields.personality; }
+                                    mes-example := VoiceField { label: "Example lines"; hint: "mes_example"; editor-height: 104px; enabled: root.has-card; text <=> root.fields.mes-example; }
+                                    creator-notes := VoiceField { label: "Translator notes"; hint: "creator_notes"; editor-height: 64px; enabled: root.has-card; text <=> root.fields.creator-notes; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    scenario := VoiceField { label: "Scenario"; editor-height: 68px; enabled: root.has-card; text <=> root.fields.scenario; }
+                                    first-mes := VoiceField { label: "First message"; editor-height: 68px; enabled: root.has-card; text <=> root.fields.first-mes; }
+                                    system-prompt := VoiceField { label: "System prompt"; hint: "Put before this character's lines for a model"; editor-height: 68px; enabled: root.has-card; text <=> root.fields.system-prompt; }
+                                    post-history := VoiceField { label: "Post-history instructions"; editor-height: 68px; enabled: root.has-card; text <=> root.fields.post-history-instructions; }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        creator := TextField { label: "Creator"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.creator; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                                        character-version := TextField { label: "Version"; size: ControlSize.sm; enabled: root.has-card; text <=> root.fields.character-version; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Rectangle { height: 1px; background: Theme.color.border; }
-                PaneTitle { text: "Export card"; }
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    path := TextField {
-                        label: "Export to";
-                        size: ControlSize.sm;
-                        enabled: root.has-card;
-                        placeholder: "A path ending in .json or .png";
-                        helper-text: "Enter writes the format the path's ending names.";
-                        accepted(text) => { root.export-requested(""); }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button { text: "SillyTavern V2 JSON"; size: ControlSize.sm; enabled: root.has-card; disabled-reason: "Open a card first"; clicked => { root.export-requested("json"); } }
-                        Button { text: "PNG"; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.has-card; disabled-reason: "Open a card first"; clicked => { root.export-requested("png"); } }
-                    }
+                    Rectangle { height: 1px; background: Theme.color.border; }
                     Rectangle {
-                        accessible-role: text;
-                        accessible-label: "Kept as imported: " + (root.kept == "" ? "nothing HouseCat does not use" : root.kept) + ". Unrecognised fields are written back verbatim.";
-                        background: Theme.color.surface-raised;
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: Theme.color.border;
-                        VerticalLayout {
-                            padding: 8px;
-                            spacing: 3px;
-                            Label { text: "Kept as imported"; font-size: 11px; font-weight: 600; accessible-role: none; }
-                            Paragraph { text: root.kept == "" ? "This card holds nothing HouseCat does not use." : root.kept; font-size: 11px; color: Theme.color.text-muted; accessible-role: none; }
-                            Paragraph { text: "Unrecognised fields are written back verbatim."; font-size: 11px; accessible-role: none; }
-                        }
-                    }
-                    if root.export-result != "": Rectangle {
-                        accessible-role: text;
-                        accessible-label: (root.export-failed ? "Not exported: " : "Exported: ") + root.export-result;
-                        min-height: wrote.preferred-height;
-                        wrote := Paragraph {
-                            width: parent.width;
-                            text: root.export-result;
-                            font-size: 11px;
-                            color: root.export-failed ? Theme.color.danger : Theme.color.text-muted;
-                            accessible-role: none;
+                        background: Theme.color.surface;
+                        min-height: save-bar.preferred-height;
+                        preferred-height: save-bar.preferred-height;
+                        save-bar := VerticalLayout {
+                            padding: Theme.space-3;
+                            spacing: Theme.space-2;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                note := TextField {
+                                    label: "Save note";
+                                    size: ControlSize.sm;
+                                    enabled: root.has-card;
+                                    placeholder: "What changed, in a few words";
+                                    horizontal-stretch: 1;
+                                    accepted(text) => { root.save-requested(); }
+                                }
+                                VerticalLayout {
+                                    alignment: end;
+                                    Button {
+                                        text: root.save-label;
+                                        left-icon: Icons.save;
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        enabled: root.has-card;
+                                        disabled-reason: "Open a card first";
+                                        clicked => { root.save-requested(); }
+                                    }
+                                }
+                            }
+                            if root.save-result != "": Banner {
+                                compact: true;
+                                tone: root.save-failed ? BannerTone.danger : BannerTone.success;
+                                body: root.save-result;
+                            }
                         }
                     }
                 }
-            }
+
+                SplitHandle {
+                    orientation: SplitOrientation.horizontal;
+                    reverse: true;
+                    size <=> root.right-width;
+                    min-size: 280px;
+                    max-size: 520px;
+                    default-size: 360px;
+                    label: "Resize revisions and export pane";
+                }
+
+                // Pane 3: Revisions, DiffBlock compare, and Export
+                VerticalLayout {
+                    width: root.right-width;
+                    PaneTitle { text: "Revisions"; icon: Icons.history; hint: root.has-card ? root.card-title : ""; }
+                    revision-list := CardKeyList {
+                        height: 156px;
+                        entries: root.revisions;
+                        current: root.current-revision;
+                        list-label: "Revisions";
+                        enter-does: "compares the revision with the one before it";
+                        empty-text: "Open a card to see its revisions.";
+                        chosen(index) => { root.revision-chosen(index); }
+                        activated(index) => { root.compare-requested(); }
+                    }
+                    Rectangle { height: 1px; background: Theme.color.border; }
+                    FitScrollArea {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: Theme.space-3;
+                            spacing: Theme.space-2;
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: root.compare-label == "" ? "Compare" : root.compare-label;
+                                    variant: ButtonVariant.secondary;
+                                    size: ControlSize.sm;
+                                    enabled: root.compare-label != "";
+                                    disabled-reason: "This card has only one revision";
+                                    clicked => { root.compare-requested(); }
+                                }
+                            }
+                            if root.compare-title != "" && root.diff-rows.length == 0: Label {
+                                text: root.compare-title;
+                                font-size: 11px;
+                                font-weight: 600;
+                                accessible-role: text;
+                                accessible-label: root.compare-title;
+                            }
+                            if root.diff-rows.length > 0: DiffBlock {
+                                title: root.compare-title;
+                                rows: root.diff-rows;
+                                compact: true;
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.color.border; }
+                    PaneTitle { text: "Export card"; icon: Icons.download; }
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: Theme.space-2;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: end;
+                            path := TextField {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                label: "Export to";
+                                size: ControlSize.sm;
+                                enabled: root.has-card;
+                                placeholder: "Path ending in .json or .png";
+                                helper-text: "Enter writes the format the path's ending names.";
+                                accepted(text) => { root.export-requested(""); }
+                            }
+                            VerticalLayout {
+                                padding-bottom: 18px;
+                                Button {
+                                    text: "…";
+                                    left-icon: Icons.folder-open;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.has-card;
+                                    clicked => { root.browse-export-path(); }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Button { text: "SillyTavern V2 JSON"; variant: ButtonVariant.primary; size: ControlSize.sm; enabled: root.has-card; disabled-reason: "Open a card first"; clicked => { root.export-requested("json"); } }
+                            Button { text: "PNG"; variant: ButtonVariant.secondary; size: ControlSize.sm; enabled: root.has-card; disabled-reason: "Open a card first"; clicked => { root.export-requested("png"); } }
+                        }
+                        CalloutCard {
+                            compact: true;
+                            tone: BannerTone.neutral;
+                            title: "Kept as imported";
+                            body: (root.kept == "" ? "This card holds nothing HouseCat does not use." : root.kept) + " Unrecognised fields are written back verbatim.";
+                        }
+                        if root.export-result != "": Banner {
+                            compact: true;
+                            tone: root.export-failed ? BannerTone.danger : BannerTone.success;
+                            body: root.export-result;
+                        }
+                    }
+                }
         }
     }
 }

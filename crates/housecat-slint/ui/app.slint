@@ -1,22 +1,52 @@
-// HouseCat on jethaForge's Slint shell. Slice 1: open a project, pick a file,
-// walk the segment grid, edit and confirm the target.
+// HouseCat desktop shell on jethaForge's Slint design system.
 //
-// Layout follows examples/slint-text-tools in jethaForge: a virtualised
-// ListView with one fixed row height over a lazy Rust model, and one
-// ProseEditor for the active segment's target.
+// Features:
+// - Top NavBar (Editor, Characters, Kits, Story Lines, History, Backup) + context pill
+// - Full-canvas H-01 First-Run Onboarding
+// - Resizable 3-column Translation Workspace (Projects/Files + H-32 watcher alerts |
+//   Segment Grid with column headers, filter chips & colored SpeakerBadges + Source/Target/Plurals |
+//   TM & Concordance with score badges & InlineDiff + Glossary & QA)
+// - Read-only Byron Kit Story Lines view (ThreadMap + ThreadGrid, Translator.png)
+// - Elevated Characters, Kits (with H-36 kit_upgrade), History/Checkpoints (DiffBlock),
+//   Backup & Restore (H-29), Settings (H-42), and Typed Action Form (zero 30ms focus timers!)
 import { ListView } from "std-widgets.slint";
-import { Theme, WorkspaceShell, Label, Paragraph, Announcement, ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize, DialogButtonKind, TextField, EditorMark, Button, ButtonVariant, ControlSize } from "@jethaforge";
-import { ListEntry, PaneTitle, EntryList } from "parts.slint";
+import {
+    Theme, Icons, Icon, WorkspaceShell, Label, Paragraph, Announcement,
+    ProseEditor, MarkedText, StatusBadge, SegmentStatus, Modal, ModalSize,
+    DialogButtonKind, TextField, EditorMark, Button, ButtonVariant, ControlSize,
+    Badge, BadgeTone, Banner, BannerTone, Chip,
+    SplitHandle, SplitOrientation, EmptyState, NavItem, DiffRow,
+    MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand,
+    MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapTone, MapGridCell
+} from "@jethaforge";
+import { ListEntry, PaneTitle, EntryList, SpeakerBadge } from "parts.slint";
+import { OnboardingView } from "onboarding.slint";
 import { CharactersView, CardFields, DifferenceView } from "characters.slint";
 import { KitsView } from "kits.slint";
+import { StoryLinesView, StoryInspectorThread, StoryInspectorNote } from "storylines.slint";
+import { HistoryView } from "history.slint";
+import { BackupView } from "backup.slint";
 import { ReviewPanel } from "review.slint";
-import { TmPane, TmMatchView } from "tm.slint";
+import { TmPane, TmMatchView, ConcordanceHit } from "tm.slint";
 import { PickerBody } from "picker.slint";
 import { PluralPane, PluralFormView } from "plurals.slint";
 import { SettingsDialog } from "settings.slint";
-export { ListEntry, CardFields, DifferenceView, TmMatchView, PluralFormView }
-// The globals and structs the Rust side drives.
-export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle } from "@jethaforge";
+
+export {
+    ListEntry, CardFields, DifferenceView, TmMatchView, ConcordanceHit,
+    PluralFormView, StoryInspectorThread, StoryInspectorNote
+}
+// The globals and structs the Rust side drives (shell_window!, thread_map!, editor_marks!).
+export {
+    Theme, Icons, ShellRuntime, ShellCommands, ShellToasts, ShellSettings,
+    ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition,
+    ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection,
+    SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView,
+    ShellViewports, ViewportFrame, SegmentStatus, EditorMark, MarkStyle,
+    NavItem, BadgeTone, BannerTone, DiffRow,
+    MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand,
+    MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapTone, MapGridCell
+} from "@jethaforge";
 
 export struct SegmentRow {
     number: int,
@@ -25,45 +55,199 @@ export struct SegmentRow {
     source-plain: string,
     target: string,
     locked: bool,
-    /// Who speaks the line and in which phase ("Mika · Before the fire"),
-    /// or empty.
+    /// Full speaker + phase label ("Mika · Before the fire") for NVDA & compatibility.
     speaker: string,
+    /// Short speaker chip text ("MIKA" / "Mika").
+    speaker-name: string,
+    /// Optional phase badge ("Before the fire").
+    phase-name: string,
+    /// Deterministic color slot (0..7) for the speaker chip dot.
+    speaker-color: int,
+    /// Tag count badge when the source carries tags/placeholders.
+    tag-count: int,
+    /// Short Byron chunk badge ("01JF…Q7") when from a Byron kit.
+    chunk-badge: string,
 }
 
-/// One argument of a registry action, as the action form asks for it.
+/// One argument of a registry action, as the typed action form asks for it.
 export struct ActionField {
     name: string,
     label: string,
     hint: string,
     value: string,
+    /// "text", "path", "bool", or "int".
+    kind: string,
 }
 
-/// A field of the action form. The first one takes the keyboard once the
-/// dialog is on screen: a popup's content cannot be focused while it is still
-/// being created (focusing it in `init` from inside the form's repeater does
-/// not take), so this waits one timer tick, and then says so through
-/// `took-focus`. Typing sent before that would still go to whatever had the
-/// focus before the form opened, so the self-test waits for it.
+/// A text field of the action form: takes keyboard focus natively on `init`
+/// inside the Modal popup (jethac/slint#85 + `Modal.content-takes-focus: true`)
+/// with zero 30ms Timer workaround!
 component FormField inherits TextField {
     in property <bool> grab-focus;
     callback took-focus();
-    private property <bool> grabbed;
-    Timer {
-        interval: 30ms;
-        running: root.grab-focus && !root.grabbed;
-        triggered => {
-            root.grabbed = true;
-            root.focus-input();
-            root.took-focus();
+    init => {
+        if (self.grab-focus) {
+            self.focus-input();
+            self.took-focus();
+        }
+    }
+}
+
+/// A path field of the action form: `TextField` + native `Browse…` button,
+/// focusing the text input immediately on `init` when `grab-focus` is true.
+component FormPathField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <string> helper-text;
+    in property <bool> grab-focus;
+    callback edited(text: string);
+    callback accepted(text: string);
+    callback browse-clicked();
+    callback took-focus();
+    spacing: 4px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        cross-axis-alignment: end;
+        field := TextField {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            label: root.label;
+            text <=> root.text;
+            helper-text: root.helper-text;
+            edited(t) => { root.edited(t); }
+            accepted(t) => { root.accepted(t); }
+            init => {
+                if (root.grab-focus) {
+                    self.focus-input();
+                    root.took-focus();
+                }
+            }
+        }
+        VerticalLayout {
+            padding-bottom: root.helper-text != "" ? 18px : 0px;
+            // Clickable browse chip kept out of Tab order so Tab steps cleanly
+            // from one form field straight to the next (H-02/H-06/H-01).
+            browse-btn := Rectangle {
+                height: 36px;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.color.border;
+                background: browse-touch.pressed ? Theme.color.surface-raised
+                    : browse-touch.has-hover ? Theme.color.surface-hover : Theme.color.surface;
+                accessible-role: button;
+                accessible-label: "Browse for " + root.label;
+                accessible-action-default => { root.browse-clicked(); }
+                browse-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.browse-clicked(); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+                    Icon { icon: Icons.folder-open; size: 14px; color: Theme.color.text-muted; }
+                    Label { text: "Browse…"; font-size: 12px; font-weight: 500; }
+                }
+            }
+        }
+    }
+}
+
+/// A boolean field of the action form: combines a live `Switch` toggle with a
+/// synced `TextField` so clicking the switch OR typing "true"/"false" + Enter
+/// both work seamlessly with native `init` focus.
+component FormBoolField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> helper-text;
+    in-out property <string> text;
+    in property <bool> grab-focus;
+    callback edited(text: string);
+    callback accepted(text: string);
+    callback took-focus();
+    spacing: 4px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        cross-axis-alignment: end;
+        field := TextField {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            label: root.label;
+            text <=> root.text;
+            placeholder: "true or false";
+            helper-text: root.helper-text;
+            edited(t) => { root.edited(t); }
+            accepted(t) => { root.accepted(t); }
+            init => {
+                if (root.grab-focus) {
+                    self.focus-input();
+                    root.took-focus();
+                }
+            }
+        }
+        VerticalLayout {
+            padding-bottom: root.helper-text != "" ? 24px : 6px;
+            // Clickable toggle pill kept out of Tab order so Tab steps cleanly
+            // between form inputs while mouse users get an instant switch.
+            Rectangle {
+                private property <bool> is-on: root.text == "true" || root.text == "yes" || root.text == "1";
+                width: 40px;
+                height: 22px;
+                border-radius: 11px;
+                background: self.is-on ? Theme.color.accent : Theme.color.surface-raised;
+                border-width: 1px;
+                border-color: self.is-on ? Theme.color.accent : Theme.color.border;
+                accessible-role: checkbox;
+                accessible-label: root.label;
+                accessible-checked: self.is-on;
+                accessible-action-default => {
+                    root.text = self.is-on ? "false" : "true";
+                    root.edited(root.text);
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.text = parent.is-on ? "false" : "true";
+                        root.edited(root.text);
+                    }
+                }
+                Rectangle {
+                    x: parent.is-on ? 20px : 2px;
+                    y: 2px;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: parent.is-on ? Theme.color.on-accent : Theme.color.text-muted;
+                    animate x { duration: Theme.reduced-motion ? 0ms : 120ms; }
+                }
+            }
         }
     }
 }
 
 export component AppWindow inherits WorkspaceShell {
-    preferred-width: 1280px;
-    preferred-height: 800px;
+    preferred-width: 1440px;
+    preferred-height: 900px;
     title-text: "HouseCat";
+    subtitle-text: root.project-subtitle;
+    nav-items: root.header-nav-items;
+    active-nav <=> root.active-view;
+    context-badge: root.header-context-badge;
+    context-badge-tone: root.header-context-tone;
     status: root.status-items;
+
+    // Header navigation & context pill
+    in property <string> project-subtitle;
+    in property <[NavItem]> header-nav-items;
+    in-out property <string> active-view: "editor";
+    in property <string> header-context-badge;
+    in property <BadgeTone> header-context-tone: BadgeTone.neutral;
+    callback view-selected(id: string);
+    nav-selected(id) => { root.view-selected(id); }
 
     in property <[string]> status-items;
     in property <[ListEntry]> projects;
@@ -71,8 +255,19 @@ export component AppWindow inherits WorkspaceShell {
     in property <[ListEntry]> files;
     in property <int> current-file: -1;
     in property <[SegmentRow]> segments;
-    /// What a screen reader should say for the current row (set from Rust
-    /// whenever the selection or the row's content changes).
+    /// Active segment filter chip ("all", "untranslated", "draft", "reviewed", "locked").
+    in-out property <string> segment-filter: "all";
+    /// Folder watcher alert banner (H-32).
+    in property <int> watcher-alert-count: 0;
+    in property <string> watcher-alert-summary;
+    /// Active segment header metadata.
+    in property <string> active-speaker;
+    in property <string> active-phase;
+    in property <int> active-speaker-color: 0;
+    in property <string> active-chunk-badge;
+    in property <string> active-origin;
+
+    /// What a screen reader should say for the current row.
     in property <string> current-announcement;
     in-out property <int> current-row: 0;
     in property <string> source-text;
@@ -80,45 +275,30 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> target-text <=> target.text;
     in property <bool> target-read-only;
     out property <bool> target-focused: target.has-focus;
-    /// For the self-test's diagnostics: whether the grid has the keyboard.
     out property <bool> grid-focused: grid-keys.has-focus;
-    /// For the self-test's diagnostics: the last key the target editor or the
-    /// grid was handed (so one the shell's shortcuts did not take), and
-    /// whether Control was held on it as the window saw it.
     out property <string> last-key-text;
     out property <bool> last-key-control;
     out property <int> last-key-count;
-    /// The tags and placeholders in the target, as atomic marks: the caret
-    /// steps over each and Backspace removes it whole.
     in property <[EditorMark]> target-decorations;
-    /// "Tags 2 of 3": how many of the source's tags and placeholders the
-    /// target has. Empty when the source has none.
     in property <string> tag-counter;
     in property <bool> tags-complete;
     out property <int> target-cursor: target.cursor-offset;
 
-    // The action form: a dialog generated from a registry action's
-    // description, for the arguments the window cannot supply by itself (a
-    // path, a name). Everything in it comes from the registry.
+    // Action form (typed controls from registry schemas)
     in-out property <bool> action-form-open;
     in property <string> action-form-title;
     in property <string> action-form-about;
     in property <[ActionField]> action-form-fields;
-    /// Whether the action writes, and so has a preview.
     in property <bool> action-form-writes;
-    /// What the last preview or run said.
     in property <string> action-form-result;
     in property <bool> action-form-failed;
-    /// Set once the form's first field has the keyboard; cleared by the Rust
-    /// side whenever a form opens.
     in-out property <bool> action-form-ready;
     callback action-form-edited(index: int, text: string);
+    callback action-form-browse(index: int);
     callback action-form-submitted(dry-run: bool);
     callback action-form-closed();
 
-    // The picker: one list dialog for the cast screens (speakers, who
-    // speaks a line, voice changes, stale lines, the voice check). The Rust
-    // side says what the list is and what choosing does.
+    // Picker modal (cast screens)
     in-out property <bool> picker-open;
     in property <string> picker-title;
     in property <bool> picker-has-query;
@@ -137,21 +317,28 @@ export component AppWindow inherits WorkspaceShell {
     callback picker-query-edited(text: string);
     callback picker-closed();
 
-    // The translation memory pane (ui/tm.slint, journeys H-11 and H-12).
+    // Translation memory & Concordance (ui/tm.slint)
     in property <[TmMatchView]> tm-matches;
     in property <string> tm-empty-text: "Open a segment to see what the memory holds for it.";
     in property <string> tm-announcement;
     in property <string> tm-learned;
+    in-out property <string> tm-mode: "matches";
+    in-out property <string> concordance-query;
+    in property <[ConcordanceHit]> concordance-hits;
+    in property <string> concordance-empty: "Type a word and press Enter to search every linked TM.";
     callback tm-match-chosen(index: int);
+    callback concordance-search(query: string);
 
-    // Plural forms of the open segment (H-10).
+    // Plural forms (H-10)
     in property <string> plural-summary;
     in property <[PluralFormView]> plural-forms;
     in property <[string]> plural-notes;
     callback plural-form-edited(index: int, text: string);
     callback plural-form-saved(index: int);
-    // Settings (H-42). Keys typed here go to the OS credential store.
+
+    // Settings (H-42)
     in-out property <bool> settings-open;
+    in-out property <string> settings-tab: "editor";
     in-out property <string> settings-theme;
     in-out property <string> settings-font-size;
     in-out property <string> settings-ollama-endpoint;
@@ -167,8 +354,8 @@ export component AppWindow inherits WorkspaceShell {
     callback settings-save();
     callback settings-test(provider: string);
     callback settings-cancel();
-    // The list screens: checkpoints, history, find, recovered work (H-13,
-    // H-14, H-26, H-30). Rust decides what is listed.
+
+    // Jobs modal (kept for Ctrl+Shift+K/Y, Ctrl+F, H-30 crash recovery)
     in-out property <bool> jobs-open;
     in property <string> jobs-title;
     in property <bool> jobs-has-query;
@@ -185,12 +372,13 @@ export component AppWindow inherits WorkspaceShell {
     callback jobs-removed(index: int);
     callback jobs-primary();
     callback jobs-closed();
-    /// First run (H-01): there is no project yet.
+
+    // First run (H-01)
     in property <bool> first-run;
+    in property <bool> has-master-tm;
     callback first-run-step(step: string);
 
-    // The Characters view (ui/characters.slint, journey H-19). Everything
-    // in it is filled from the registry's card actions.
+    // Characters view (H-19)
     in property <bool> characters-open;
     in property <[ListEntry]> cards;
     in property <int> current-card: -1;
@@ -206,19 +394,21 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> card-compare-label;
     in property <string> card-compare-title;
     in property <[DifferenceView]> card-differences;
+    in property <[DiffRow]> card-diff-rows;
     in-out property <string> card-export-path;
     in property <string> card-kept;
     in property <string> card-export-result;
     in property <bool> card-export-failed;
-    /// Which control of the Characters view has the keyboard (see
-    /// `CharactersView.focus-name`).
     out property <string> characters-focus: characters.focus-name;
     callback card-chosen(index: int);
     callback card-new();
     callback card-import();
+    callback card-open-speakers();
+    callback card-open-stale();
     callback card-save();
     callback card-revision-chosen(index: int);
     callback card-compare();
+    callback card-browse-export();
     callback card-export(format: string);
     callback characters-close();
     public function focus-cards() { characters.focus-cards(); }
@@ -227,8 +417,7 @@ export component AppWindow inherits WorkspaceShell {
     public function focus-card-revisions() { characters.focus-revisions(); }
     public function focus-card-export() { characters.focus-export-path(); }
 
-    // The Kits view (ui/kits.slint, journeys H-35, H-36, H-37). Everything
-    // in it is filled from the registry's kit actions.
+    // Kits view (H-35, H-36, H-37)
     in property <bool> kits-open;
     in property <[ListEntry]> kit-entries;
     in property <int> current-kit: -1;
@@ -252,13 +441,17 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> kit-newer-path;
     in property <string> kit-diff-summary;
     in property <bool> kit-diff-failed;
+    in property <string> kit-upgrade-result;
+    in property <bool> kit-upgrade-failed;
     in property <[ListEntry]> kit-changes;
     in property <int> current-kit-change: -1;
-    /// Which control of the Kits view has the keyboard (see
-    /// `KitsView.focus-name`).
     out property <string> kits-focus: kits.focus-name;
     callback kit-chosen(index: int);
+    callback kit-browse-path();
     callback kit-import();
+    callback kit-open-storylines();
+    callback kit-run-qa();
+    callback kit-deliver-byron();
     callback kit-segment-chosen(index: int);
     callback kit-segment-activated(index: int);
     callback kit-record-chosen(index: int);
@@ -266,24 +459,135 @@ export component AppWindow inherits WorkspaceShell {
     callback kit-note-add();
     callback kit-note-chosen(index: int);
     callback kit-note-delete(index: int);
+    callback kit-browse-returns();
     callback kit-returns-export();
+    callback kit-browse-newer();
     callback kit-compare();
+    callback kit-upgrade();
     callback kit-change-chosen(index: int);
     callback kits-close();
     public function focus-kits() { kits.focus-kits(); }
     public function focus-kit-note() { kits.focus-note(); }
-    // The review column (ui/review.slint): the glossary terms of the current
-    // segment (H-15) and the open file's QA findings (H-16).
+
+    // Story Lines view (X-01 / Translator.png)
+    in property <bool> storylines-open;
+    in property <bool> storylines-has-kit;
+    in property <string> storylines-kit-label;
+    in property <string> storylines-banner;
+    in property <[string]> storylines-columns;
+    in property <[MapBand]> storylines-bands;
+    in property <[MapThread]> storylines-threads;
+    in property <[MapSpan]> storylines-spans;
+    in property <[MapBeat]> storylines-beats;
+    in property <[MapSharedScene]> storylines-shared;
+    in property <[MapNote]> storylines-notes;
+    in property <float> storylines-kit-bound: -1;
+    in property <string> storylines-bound-label;
+    in property <string> storylines-after-label;
+    in-out property <string> storylines-selected;
+    in-out property <string> storylines-selected-thread;
+    in-out property <string> storylines-mode: "map";
+    in property <string> storylines-kicker;
+    in property <string> storylines-title;
+    in property <string> storylines-subtitle;
+    in property <[StoryInspectorThread]> storylines-inspector-threads;
+    in property <[StoryInspectorNote]> storylines-inspector-notes;
+    in property <bool> storylines-can-go;
+    in property <bool> storylines-can-ask;
+    callback storylines-item-selected(id: string);
+    callback storylines-thread-selected(id: string);
+    callback storylines-go-segments();
+    callback storylines-ask-author();
+    callback storylines-open-kits();
+    callback storylines-close();
+    public function focus-storylines() { storylines.focus-story-map(); }
+
+    // Dedicated History & Checkpoints view (H-26 / H-13 / H-30)
+    in property <bool> history-open;
+    in-out property <string> history-tab: "checkpoints";
+    in-out property <string> history-checkpoint-note;
+    in property <[ListEntry]> history-checkpoints;
+    in property <int> history-current-checkpoint: -1;
+    in property <string> history-compare-title;
+    in property <[DiffRow]> history-compare-rows;
+    in property <string> history-rollback-banner;
+    in property <bool> history-rollback-failed;
+    in property <[ListEntry]> history-batches;
+    in property <int> history-current-batch: -1;
+    in property <string> history-batch-result;
+    in property <bool> history-batch-failed;
+    in property <[ListEntry]> history-recovered;
+    in property <int> history-current-recovered: -1;
+    in property <string> history-recovered-result;
+    in property <bool> history-recovered-failed;
+    callback history-tab-changed(tab: string);
+    callback history-create-checkpoint(note: string);
+    callback history-checkpoint-chosen(index: int);
+    callback history-rollback();
+    callback history-batch-chosen(index: int);
+    callback history-batch-undo(index: int);
+    callback history-recovered-chosen(index: int);
+    callback history-recovered-restore(index: int);
+    callback history-recovered-discard(index: int);
+    callback history-close();
+
+    // Dedicated Backup & Restore view (H-29)
+    in property <bool> backup-open;
+    in property <string> backup-project-name;
+    in-out property <string> backup-path;
+    in property <string> backup-result;
+    in property <bool> backup-failed;
+    in-out property <string> restore-path;
+    in property <string> restore-result;
+    in property <bool> restore-failed;
+    in-out property <string> relocate-path;
+    in property <string> relocate-result;
+    in property <bool> relocate-failed;
+    in-out property <string> obsidian-export-path;
+    in property <string> obsidian-export-result;
+    in property <bool> obsidian-export-failed;
+    in-out property <string> obsidian-import-path;
+    in property <string> obsidian-import-result;
+    in property <bool> obsidian-import-failed;
+    callback backup-browse();
+    callback backup-run(dry-run: bool);
+    callback restore-browse();
+    callback restore-run(dry-run: bool);
+    callback relocate-browse();
+    callback relocate-run();
+    callback obsidian-export-browse();
+    callback obsidian-export-run(dry-run: bool);
+    callback obsidian-import-browse();
+    callback obsidian-import-run(dry-run: bool);
+    callback agency-import-open();
+    callback agency-export-open();
+    callback sync-export-open();
+    callback sync-inspect-open();
+    callback sync-import-open();
+    callback backup-close();
+
+    // Review column (Glossary H-15 + QA H-16 + Kit QA)
     in property <[ListEntry]> glossary-terms;
     in property <string> glossary-note;
     in property <bool> glossary-complete;
     in property <[ListEntry]> qa-findings;
     in-out property <int> current-finding <=> review.current-finding;
     in property <string> qa-summary;
+    in property <int> qa-errors: 0;
+    in property <int> qa-warnings: 0;
+    in property <int> qa-notes: 0;
+    in property <int> qa-blocking: 0;
+    in property <bool> project-has-kit: false;
     in property <bool> qa-reason-open;
     in-out property <string> qa-reason <=> review.reason;
     out property <bool> qa-findings-focused: review.findings-focused;
     out property <bool> qa-reason-focused: review.reason-focused;
+    in property <string> active-context-cue;
+    callback glossary-term-chosen(index: int);
+    callback glossary-quick-add(source: string, target: string);
+    callback qa-run();
+    callback qa-run-kit();
+    callback qa-run-lqa();
     callback qa-finding-chosen(index: int);
     callback qa-finding-toggled(index: int);
     callback qa-reason-accepted(text: string);
@@ -291,17 +595,27 @@ export component AppWindow inherits WorkspaceShell {
     public function focus-qa-findings() { review.focus-findings(); }
     public function focus-qa-reason() { review.focus-reason(); }
 
+    // Editor toolbar & workspace callbacks
     callback project-chosen(index: int);
+    callback new-project-clicked();
     callback file-chosen(index: int);
+    callback import-file-clicked();
+    callback watcher-scan-clicked();
+    callback watcher-dismiss-clicked();
+    callback segment-filter-changed(filter: string);
+    callback find-clicked();
+    callback toolbar-insert-tag();
+    callback toolbar-copy-source();
+    callback toolbar-mt-draft();
+    callback toolbar-ask-llm();
+    callback toolbar-draft-voice();
+    callback toolbar-check-voice();
+    callback toolbar-confirm();
     callback target-edited(text: string);
-    /// The current row changed (from the grid or the keyboard).
     callback row-selected(index: int);
 
     public function focus-target() { target.focus-input(); }
-    /// Insert at the caret (replacing a selection), as one undo step.
     public function insert-in-target(text: string) { target.replace-selection(text); }
-    /// Replace the whole target, as one undo step (unlike assigning the text,
-    /// which loads a new document and forgets the undo history).
     public function replace-target(text: string) {
         target.select-all();
         target.replace-selection(text);
@@ -310,7 +624,6 @@ export component AppWindow inherits WorkspaceShell {
     public function select-row(index: int) {
         if (index < 0 || index >= root.segments.length) { return; }
         root.current-row = index;
-        // Keep the row in view.
         if (index * root.row-height < -grid.content-y) {
             grid.content-y = -index * root.row-height;
         } else if ((index + 1) * root.row-height > -grid.content-y + grid.visible-height) {
@@ -320,209 +633,469 @@ export component AppWindow inherits WorkspaceShell {
     }
     public function scroll-to-top() { grid.content-y = 0px; }
 
-    private property <length> row-height: 32px;
+    private property <length> row-height: 36px;
     private property <int> page-rows: max(1, floor(grid.visible-height / self.row-height) - 1);
+    private property <bool> editor-view-visible: !root.characters-open && !root.kits-open && !root.storylines-open && !root.history-open && !root.backup-open;
+    private property <length> rail-width: 240px;
+    private property <length> projects-height: 280px;
+    private property <length> inspector-width: 344px;
+    private property <length> workbench-height: 310px;
+    private property <length> tm-height: 360px;
 
-    // The translation view. It stays in the tree while the Characters view
-    // is shown over it (hidden, so it takes neither the pointer nor Tab); its
-    // contents keep their indentation so this wrapper is the only change.
+    // Full-canvas First-Run Onboarding (H-01) when there are no projects yet.
+    OnboardingView {
+        visible: root.first-run && root.editor-view-visible;
+        has-master-tm: root.has-master-tm;
+        step-chosen(step) => { root.first-run-step(step); }
+    }
+
+    // The Translation Workspace (resizable 3-column desktop IDE layout).
     Rectangle {
-    visible: !root.characters-open && !root.kits-open;
-    HorizontalLayout {
-        // Projects and files.
-        VerticalLayout {
-            width: 260px;
-            PaneTitle { text: "Projects"; hint: "Ctrl+O reload"; }
-            // H-01: the first launch says where work lives and what the two
-            // memories are, then sets up a Master TM and a first project.
-            if root.first-run: VerticalLayout {
-                padding: 10px;
-                spacing: 6px;
-                accessible-role: groupbox;
-                accessible-label: "Welcome to HouseCat";
-                Label { text: "Welcome to HouseCat"; font-weight: 650; }
-                Paragraph { font-size: 11px; text: "Your work stays on this computer: projects, memories and glossaries live in one local database. Nothing is uploaded unless you use machine translation."; }
-                Paragraph { font-size: 11px; text: "Two kinds of memory: the Master TM is your career corpus, read-only in projects and never in deliveries. Each job gets its own Project TM."; }
-                Paragraph { font-size: 11px; text: "History: checkpoints save the project as it stands, so you can always go back."; }
-                Button { text: "1. Set up your Master TM"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.first-run-step("master"); } }
-                Button { text: "2. Create your first project"; size: ControlSize.sm; clicked => { root.first-run-step("project"); } }
-            }
-            EntryList {
-                vertical-stretch: 1;
-                entries: root.projects;
-                current: root.current-project;
-                list-label: "Projects";
-                empty-text: "No projects yet.";
-                chosen(index) => { root.project-chosen(index); }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            PaneTitle { text: "Files"; }
-            EntryList {
-                vertical-stretch: 1;
-                entries: root.files;
-                current: root.current-file;
-                list-label: "Files";
-                empty-text: root.current-project < 0 ? "Open a project to see its files." : "This project has no files.";
-                chosen(index) => { root.file-chosen(index); }
-            }
-        }
-        Rectangle { width: 1px; background: Theme.color.border; }
-        // Segment grid and the active segment.
-        VerticalLayout {
-            horizontal-stretch: 1;
-            PaneTitle { text: "Segments"; hint: "Ctrl+G grid · ↑↓ PgUp PgDn Home End · Enter edit · Ctrl+Enter confirm"; }
-            grid-keys := FocusScope {
-                vertical-stretch: 1;
-                // The stop a screen reader lands on. Focus stays here while the
-                // selection moves, so each row is spoken through the
-                // Announcement below (without it NVDA is silent in the grid).
-                accessible-role: groupbox;
-                accessible-label: "Segment grid";
-                accessible-description: "Arrow keys move between segments, Enter edits the target";
-                key-pressed(event) => {
-                    root.last-key-text = event.text;
-                    root.last-key-control = event.modifiers.control;
-                    root.last-key-count += 1;
-                    if (event.text == Key.DownArrow) { root.select-row(root.current-row + 1); return accept; }
-                    if (event.text == Key.UpArrow) { root.select-row(root.current-row - 1); return accept; }
-                    if (event.text == Key.PageDown) { root.select-row(min(root.segments.length - 1, root.current-row + root.page-rows)); return accept; }
-                    if (event.text == Key.PageUp) { root.select-row(max(0, root.current-row - root.page-rows)); return accept; }
-                    if (event.text == Key.Home) { root.select-row(0); return accept; }
-                    if (event.text == Key.End) { root.select-row(root.segments.length - 1); return accept; }
-                    if (event.text == Key.Return) { target.focus-input(); return accept; }
-                    reject
+        visible: !root.first-run && root.editor-view-visible;
+
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
+
+            // Left column: Projects & Files
+            VerticalLayout {
+                width: root.rail-width;
+
+                // Projects pane
+                VerticalLayout {
+                    height: root.projects-height;
+                    PaneTitle {
+                        text: "Projects";
+                        icon: Icons.folder-open;
+                        note: root.projects.length > 0 ? "" + root.projects.length : "";
+                        note-good: true;
+                        Button {
+                            text: "+ New";
+                            variant: ButtonVariant.ghost;
+                            size: ControlSize.xs;
+                            clicked => { root.new-project-clicked(); }
+                        }
+                    }
+                    EntryList {
+                        vertical-stretch: 1;
+                        entries: root.projects;
+                        current: root.current-project;
+                        list-label: "Projects";
+                        empty-text: "No projects yet.";
+                        empty-icon: Icons.folder-open;
+                        chosen(index) => { root.project-chosen(index); }
+                    }
                 }
-                grid := ListView {
-                    width: parent.width;
-                    height: parent.height;
-                    accessible-label: "Segments, " + root.segments.length + " rows";
-                    for row[index] in root.segments: Rectangle {
-                        height: root.row-height;
-                        background: index == root.current-row ? Theme.color.accent-subtle : row-touch.has-hover ? Theme.color.surface-hover : transparent;
-                        accessible-role: list-item;
-                        accessible-label: "Segment " + row.number + ", " + badge.status-name + (row.locked ? ", locked" : "") + (row.speaker != "" ? ", " + row.speaker : "") + ": " + row.source-plain;
-                        accessible-item-index: index;
-                        accessible-item-selectable: true;
-                        accessible-item-selected: index == root.current-row;
-                        accessible-action-default => { root.select-row(index); }
-                        row-touch := TouchArea {
-                            clicked => {
-                                grid-keys.focus();
-                                root.select-row(index);
+
+                SplitHandle {
+                    orientation: SplitOrientation.vertical;
+                    size <=> root.projects-height;
+                    min-size: 130px;
+                    max-size: 520px;
+                    default-size: 280px;
+                    label: "Resize Projects and Files lists";
+                }
+
+                // Files pane + H-32 folder watcher alert banner
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    PaneTitle {
+                        text: "Files";
+                        icon: Icons.file-text;
+                        note: root.files.length > 0 ? "" + root.files.length : "";
+                        note-good: true;
+                        Button {
+                            text: "+ Import";
+                            variant: ButtonVariant.ghost;
+                            size: ControlSize.xs;
+                            enabled: root.current-project >= 0;
+                            clicked => { root.import-file-clicked(); }
+                        }
+                    }
+                    if root.watcher-alert-count > 0: Rectangle {
+                        vertical-stretch: 0;
+                        height: alert-box.preferred-height;
+                        alert-box := VerticalLayout {
+                            padding: 6px;
+                            Banner {
+                                compact: true;
+                                tone: BannerTone.warning;
+                                title: root.watcher-alert-count + (root.watcher-alert-count == 1 ? " folder alert" : " folder alerts");
+                                body: root.watcher-alert-summary;
+                                primary-action: "Import…";
+                                secondary-action: "Dismiss";
+                                primary-clicked => { root.import-file-clicked(); }
+                                secondary-clicked => { root.watcher-dismiss-clicked(); }
                             }
                         }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 8px;
-                            Label { width: 44px; text: row.number; font-size: 10px; color: Theme.color.text-muted; horizontal-alignment: right; accessible-role: none; }
-                            Label { width: 120px; text: row.speaker; font-size: 10px; overflow: elide; color: Theme.color.text-muted; accessible-role: none; }
-                            VerticalLayout {
-                                alignment: center;
-                                badge := StatusBadge { status: row.status; accessible-role: none; }
+                    }
+                    EntryList {
+                        vertical-stretch: 1;
+                        entries: root.files;
+                        current: root.current-file;
+                        list-label: "Files";
+                        empty-text: root.current-project < 0 ? "Open a project to see its files." : "No files yet. Click + Import or open Byron Kits.";
+                        empty-icon: Icons.file-text;
+                        chosen(index) => { root.file-chosen(index); }
+                    }
+                }
+            }
+
+            SplitHandle {
+                orientation: SplitOrientation.horizontal;
+                size <=> root.rail-width;
+                min-size: 190px;
+                max-size: 340px;
+                default-size: 240px;
+                label: "Resize Projects and Files sidebar";
+            }
+
+            // Center column: Segment Grid (top) + Source/Target/Plurals workbench (bottom)
+            VerticalLayout {
+                horizontal-stretch: 1;
+
+                // Top half: Segment Grid
+                VerticalLayout {
+                    vertical-stretch: 1;
+                        PaneTitle {
+                            text: "Segments";
+                            icon: Icons.list;
+                            note: root.segments.length > 0 ? "" + root.segments.length : "";
+                            note-good: true;
+                            Button {
+                                text: "Find (Ctrl+F)";
+                                left-icon: Icons.search;
+                                variant: ButtonVariant.ghost;
+                                size: ControlSize.xs;
+                                enabled: root.current-project >= 0;
+                                clicked => { root.find-clicked(); }
                             }
-                            // Source and target share the width evenly.
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                MarkedText { text: row.source; max-lines: 1; accessible-role: none; }
+                        }
+
+                        // Quick filter chip strip (H-14 / H-03)
+                        Rectangle {
+                            height: 34px;
+                            background: Theme.color.surface;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                Chip { text: "All"; selected: root.segment-filter == "all"; clicked => { root.segment-filter = "all"; root.segment-filter-changed("all"); } }
+                                Chip { text: "Untranslated"; tone: BadgeTone.neutral; selected: root.segment-filter == "untranslated"; clicked => { root.segment-filter = "untranslated"; root.segment-filter-changed("untranslated"); } }
+                                Chip { text: "Draft"; tone: BadgeTone.warning; selected: root.segment-filter == "draft"; clicked => { root.segment-filter = "draft"; root.segment-filter-changed("draft"); } }
+                                Chip { text: "Reviewed"; tone: BadgeTone.success; selected: root.segment-filter == "reviewed"; clicked => { root.segment-filter = "reviewed"; root.segment-filter-changed("reviewed"); } }
+                                Chip { text: "Locked"; tone: BadgeTone.info; selected: root.segment-filter == "locked"; clicked => { root.segment-filter = "locked"; root.segment-filter-changed("locked"); } }
                             }
-                            Label { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: row.target; overflow: elide; color: row.target == "" ? Theme.color.text-muted : Theme.color.text; accessible-role: none; }
-                            Label { width: 44px; text: row.locked ? "locked" : ""; font-size: 10px; color: Theme.color.text-muted; accessible-role: none; }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+                        }
+
+                        // Column header bar (matching H-03.png step 4)
+                        Rectangle {
+                            height: 24px;
+                            background: Theme.color.surface-sunken;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Label { width: 38px; text: "#"; font-size: 10px; font-weight: 650; color: Theme.color.text-muted; horizontal-alignment: right; accessible-role: none; }
+                                Label { width: 124px; text: "WHO"; font-size: 10px; font-weight: 650; color: Theme.color.text-muted; accessible-role: none; }
+                                Label { width: 22px; text: "ST"; font-size: 10px; font-weight: 650; color: Theme.color.text-muted; horizontal-alignment: center; accessible-role: none; }
+                                Label { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "SOURCE"; font-size: 10px; font-weight: 650; color: Theme.color.text-muted; accessible-role: none; }
+                                Label { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "TARGET"; font-size: 10px; font-weight: 650; color: Theme.color.text-muted; accessible-role: none; }
+                                Label { width: 52px; text: "FLAGS"; font-size: 10px; font-weight: 650; color: Theme.color.text-muted; horizontal-alignment: right; accessible-role: none; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                        }
+
+                        // Virtualized segment grid
+                        grid-keys := FocusScope {
+                            vertical-stretch: 1;
+                            accessible-role: groupbox;
+                            accessible-label: "Segment grid";
+                            accessible-description: "Arrow keys move between segments, Enter edits the target";
+                            key-pressed(event) => {
+                                root.last-key-text = event.text;
+                                root.last-key-control = event.modifiers.control;
+                                root.last-key-count += 1;
+                                if (event.text == Key.DownArrow) { root.select-row(root.current-row + 1); return accept; }
+                                if (event.text == Key.UpArrow) { root.select-row(root.current-row - 1); return accept; }
+                                if (event.text == Key.PageDown) { root.select-row(min(root.segments.length - 1, root.current-row + root.page-rows)); return accept; }
+                                if (event.text == Key.PageUp) { root.select-row(max(0, root.current-row - root.page-rows)); return accept; }
+                                if (event.text == Key.Home) { root.select-row(0); return accept; }
+                                if (event.text == Key.End) { root.select-row(root.segments.length - 1); return accept; }
+                                if (event.text == Key.Return) { target.focus-input(); return accept; }
+                                reject
+                            }
+                            grid := ListView {
+                                width: parent.width;
+                                height: parent.height;
+                                accessible-label: "Segments, " + root.segments.length + " rows";
+                                for row[index] in root.segments: Rectangle {
+                                    height: root.row-height;
+                                    background: index == root.current-row ? Theme.color.accent-subtle
+                                        : row-touch.has-hover ? Theme.color.surface-hover
+                                        : (mod(index, 2) == 1 ? Theme.color.surface.with-alpha(0.35) : transparent);
+                                    accessible-role: list-item;
+                                    accessible-label: "Segment " + row.number + ", " + badge.status-name + (row.locked ? ", locked" : "") + (row.speaker != "" ? ", " + row.speaker : "") + ": " + row.source-plain;
+                                    accessible-item-index: index;
+                                    accessible-item-selectable: true;
+                                    accessible-item-selected: index == root.current-row;
+                                    accessible-action-default => { root.select-row(index); }
+                                    row-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            grid-keys.focus();
+                                            root.select-row(index);
+                                        }
+                                        double-clicked => {
+                                            root.select-row(index);
+                                            target.focus-input();
+                                        }
+                                    }
+                                    if index == root.current-row: Rectangle {
+                                        x: 0px;
+                                        y: 2px;
+                                        width: 3px;
+                                        height: max(0px, parent.height - 4px);
+                                        border-radius: 1.5px;
+                                        background: Theme.color.accent;
+                                    }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        Label {
+                                            width: 38px;
+                                            text: row.number;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10px;
+                                            color: index == root.current-row ? Theme.color.accent : Theme.color.text-muted;
+                                            font-weight: index == root.current-row ? 650 : 400;
+                                            horizontal-alignment: right;
+                                            accessible-role: none;
+                                        }
+                                        Rectangle {
+                                            width: 124px;
+                                            clip: true;
+                                            SpeakerBadge {
+                                                speaker: row.speaker-name;
+                                                phase: row.phase-name;
+                                                color-index: row.speaker-color;
+                                                compact: true;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            width: 22px;
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                badge := StatusBadge { status: row.status; accessible-role: none; }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            MarkedText { text: row.source; max-lines: 1; accessible-role: none; }
+                                        }
+                                        Label {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            text: row.target == "" ? "empty" : row.target;
+                                            overflow: elide;
+                                            color: row.target == "" ? Theme.color.text-muted : Theme.color.text;
+                                            accessible-role: none;
+                                        }
+                                        HorizontalLayout {
+                                            width: 52px;
+                                            spacing: 4px;
+                                            alignment: end;
+                                            cross-axis-alignment: center;
+                                            if row.tag-count > 0: Badge { text: row.tag-count + "t"; tone: BadgeTone.info; mono: true; compact: true; }
+                                            if row.locked: Icon { icon: Icons.lock; size: 12px; color: Theme.color.text-muted; }
+                                        }
+                                    }
+                                }
+                            }
+                            if grid-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
+                            Announcement { text: root.current-announcement; }
+                            if root.segments.length == 0: EmptyState {
+                                width: parent.width;
+                                icon: Icons.file-text;
+                                description: root.current-file < 0 ? "Open a file to see its segments." : (root.segment-filter != "all" ? "No segments match the active filter." : "This file has no segments.");
+                            }
+                        }
+                    }
+
+                    SplitHandle {
+                        orientation: SplitOrientation.vertical;
+                        reverse: true;
+                        size <=> root.workbench-height;
+                        min-size: 220px;
+                        max-size: 560px;
+                        default-size: 310px;
+                        label: "Resize Segment Grid and Active Segment Editor";
+                    }
+
+                    // Bottom half: Source card + Target ProseEditor + optional PluralPane
+                    VerticalLayout {
+                        height: root.workbench-height;
+
+                        // Source header with speaker chip & Byron chunk pill
+                        PaneTitle {
+                            text: "Source";
+                            icon: Icons.file-text;
+                            hint: root.active-origin;
+                            SpeakerBadge {
+                                speaker: root.active-speaker;
+                                phase: root.active-phase;
+                                color-index: root.active-speaker-color;
+                                compact: true;
+                            }
+                            if root.active-chunk-badge != "": Badge {
+                                text: root.active-chunk-badge;
+                                tone: BadgeTone.info;
+                                mono: true;
+                                compact: true;
+                            }
+                            if root.active-context-cue != "": Badge {
+                                text: root.active-context-cue;
+                                tone: BadgeTone.purple;
+                                compact: true;
+                            }
+                        }
+                        Rectangle {
+                            height: 78px;
+                            background: Theme.color.surface;
+                            clip: true;
+                            accessible-role: text;
+                            accessible-label: "Source text: " + root.source-text;
+                            MarkedText {
+                                x: 12px;
+                                y: 9px;
+                                width: parent.width - 24px;
+                                text: root.source-marks;
+                                accessible-role: none;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.color.border; }
+
+                        // Target header — MUST preserve "IME composing: " + target.preedit-text for ime-check.sh!
+                        PaneTitle {
+                            text: "Target";
+                            icon: Icons.pencil;
+                            note: root.tag-counter;
+                            note-good: root.tags-complete;
+                            hint: target.composing ? "IME composing: " + target.preedit-text : "Esc grid · F9 tag · F8 term · Ctrl+Enter confirm";
+                            Button { text: "Tag"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-insert-tag(); } }
+                            Button { text: "Copy"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-copy-source(); } }
+                            Button { text: "MT"; variant: ButtonVariant.ghost; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-mt-draft(); } }
+                            Button { text: "Ask"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-ask-llm(); } }
+                            Button { text: "Draft"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-draft-voice(); } }
+                            Button { text: "Voice"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.toolbar-check-voice(); } }
+                            Button { text: "Confirm"; variant: ButtonVariant.primary; size: ControlSize.xs; enabled: !root.target-read-only; clicked => { root.toolbar-confirm(); } }
+                        }
+                        target := ProseEditor {
+                            vertical-stretch: 1;
+                            min-height: 112px;
+                            label: "Target text";
+                            placeholder: root.target-read-only ? "This segment is locked" : "Translation";
+                            read-only: root.target-read-only;
+                            font-size: 14px;
+                            content-padding: 12px;
+                            measure: 2000px;
+                            decorations: root.target-decorations;
+                            edited(text) => { root.target-edited(text); }
+                            key-pressed(event) => {
+                                root.last-key-text = event.text;
+                                root.last-key-control = event.modifiers.control;
+                                root.last-key-count += 1;
+                                if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
+                                reject
+                            }
+                        }
+                        if root.plural-forms.length > 0: PluralPane {
+                            summary: root.plural-summary;
+                            forms: root.plural-forms;
+                            notes: root.plural-notes;
+                            read-only: root.target-read-only;
+                            form-edited(index, text) => { root.plural-form-edited(index, text); }
+                            form-saved(index) => { root.plural-form-saved(index); }
                         }
                     }
                 }
-                if grid-keys.has-focus: Rectangle { x: 0; width: 2px; height: parent.height; background: Theme.color.accent; }
-                Announcement { text: root.current-announcement; }
-                if root.segments.length == 0: Label {
-                    x: 12px;
-                    y: 12px;
-                    text: root.current-file < 0 ? "Open a file to see its segments." : "This file has no segments.";
-                    font-size: 11px;
-                    color: Theme.color.text-muted;
+
+                SplitHandle {
+                    orientation: SplitOrientation.horizontal;
+                    reverse: true;
+                    size <=> root.inspector-width;
+                    min-size: 260px;
+                    max-size: 520px;
+                    default-size: 344px;
+                    label: "Resize Editor and TM/QA inspector";
                 }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            PaneTitle { text: "Source"; }
-            Rectangle {
-                height: 84px;
-                background: Theme.color.surface;
-                clip: true;
-                accessible-role: text;
-                accessible-label: "Source text: " + root.source-text;
-                MarkedText {
-                    x: 10px;
-                    y: 8px;
-                    width: parent.width - 20px;
-                    text: root.source-marks;
-                    accessible-role: none;
+
+                // Right column: TM/Concordance + Glossary/QA
+                VerticalLayout {
+                    width: root.inspector-width;
+
+                    TmPane {
+                        height: root.tm-height;
+                        matches: root.tm-matches;
+                        empty-text: root.tm-empty-text;
+                        announcement: root.tm-announcement;
+                        learned: root.tm-learned;
+                        mode <=> root.tm-mode;
+                        concordance-query <=> root.concordance-query;
+                        concordance-hits: root.concordance-hits;
+                        concordance-empty: root.concordance-empty;
+                        chosen(index) => { root.tm-match-chosen(index); }
+                        concordance-search(q) => { root.concordance-search(q); }
+                    }
+                    SplitHandle {
+                        orientation: SplitOrientation.vertical;
+                        size <=> root.tm-height;
+                        min-size: 160px;
+                        max-size: 560px;
+                        default-size: 360px;
+                        label: "Resize TM and Review panes";
+                    }
+                    review := ReviewPanel {
+                        vertical-stretch: 1;
+                        terms: root.glossary-terms;
+                        terms-note: root.glossary-note;
+                        terms-complete: root.glossary-complete;
+                        findings: root.qa-findings;
+                        qa-summary: root.qa-summary;
+                        qa-errors: root.qa-errors;
+                        qa-warnings: root.qa-warnings;
+                        qa-notes: root.qa-notes;
+                        qa-blocking: root.qa-blocking;
+                        has-kit: root.project-has-kit;
+                        reason-open: root.qa-reason-open;
+                        term-chosen(index) => { root.glossary-term-chosen(index); }
+                        quick-add-submitted(s, t) => { root.glossary-quick-add(s, t); }
+                        run-qa => { root.qa-run(); }
+                        run-kit-qa => { root.qa-run-kit(); }
+                        run-lqa => { root.qa-run-lqa(); }
+                        finding-chosen(index) => { root.qa-finding-chosen(index); }
+                        finding-toggled(index) => { root.qa-finding-toggled(index); }
+                        reason-accepted(text) => { root.qa-reason-accepted(text); }
+                        reason-cancelled => { root.qa-reason-cancelled(); }
+                        leave => { grid-keys.focus(); }
+                    }
                 }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            // While the IME is composing, the hint shows the text being composed. It is
-            // also how the automated IME check (jethaForge tools/ui-harness) sees it.
-            PaneTitle { text: "Target"; note: root.tag-counter; note-good: root.tags-complete; hint: target.composing ? "IME composing: " + target.preedit-text : "Esc back to grid · F9 next tag · Ctrl+Insert copy source · Ctrl+Enter confirm"; }
-            target := ProseEditor {
-                height: 150px;
-                label: "Target text";
-                placeholder: root.target-read-only ? "This segment is locked" : "Translation";
-                read-only: root.target-read-only;
-                font-size: 14px;
-                content-padding: 10px;
-                measure: 2000px;
-                decorations: root.target-decorations;
-                edited(text) => { root.target-edited(text); }
-                key-pressed(event) => {
-                    root.last-key-text = event.text;
-                    root.last-key-control = event.modifiers.control;
-                    root.last-key-count += 1;
-                    if (event.text == Key.Escape) { grid-keys.focus(); return accept; }
-                    reject
-                }
-            }
-            if root.plural-forms.length > 0: PluralPane {
-                summary: root.plural-summary;
-                forms: root.plural-forms;
-                notes: root.plural-notes;
-                read-only: root.target-read-only;
-                form-edited(index, text) => { root.plural-form-edited(index, text); }
-                form-saved(index) => { root.plural-form-saved(index); }
-            }
-        }
-        Rectangle { width: 1px; background: Theme.color.border; }
-        VerticalLayout {
-            width: 320px;
-            TmPane {
-                vertical-stretch: 1;
-                matches: root.tm-matches;
-                empty-text: root.tm-empty-text;
-                announcement: root.tm-announcement;
-                learned: root.tm-learned;
-                chosen(index) => { root.tm-match-chosen(index); }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            review := ReviewPanel {
-                vertical-stretch: 1;
-                terms: root.glossary-terms;
-                terms-note: root.glossary-note;
-                terms-complete: root.glossary-complete;
-                findings: root.qa-findings;
-                qa-summary: root.qa-summary;
-                reason-open: root.qa-reason-open;
-                finding-chosen(index) => { root.qa-finding-chosen(index); }
-                finding-toggled(index) => { root.qa-finding-toggled(index); }
-                reason-accepted(text) => { root.qa-reason-accepted(text); }
-                reason-cancelled => { root.qa-reason-cancelled(); }
-                leave => { grid-keys.focus(); }
-            }
         }
     }
 
-    }
-
+    // Characters view (H-19..H-24)
     characters := CharactersView {
         visible: root.characters-open;
         project-open: root.current-project >= 0;
@@ -540,6 +1113,7 @@ export component AppWindow inherits WorkspaceShell {
         compare-label: root.card-compare-label;
         compare-title: root.card-compare-title;
         differences: root.card-differences;
+        diff-rows: root.card-diff-rows;
         export-path <=> root.card-export-path;
         kept: root.card-kept;
         export-result: root.card-export-result;
@@ -547,13 +1121,17 @@ export component AppWindow inherits WorkspaceShell {
         card-chosen(index) => { root.card-chosen(index); }
         new-card => { root.card-new(); }
         import-card => { root.card-import(); }
+        open-speakers => { root.card-open-speakers(); }
+        open-stale-lines => { root.card-open-stale(); }
         save-requested => { root.card-save(); }
         revision-chosen(index) => { root.card-revision-chosen(index); }
         compare-requested => { root.card-compare(); }
+        browse-export-path => { root.card-browse-export(); }
         export-requested(format) => { root.card-export(format); }
         close-requested => { root.characters-close(); }
     }
 
+    // Kits view (H-35, H-36, H-37)
     kits := KitsView {
         visible: root.kits-open;
         project-open: root.current-project >= 0;
@@ -579,10 +1157,16 @@ export component AppWindow inherits WorkspaceShell {
         newer-path <=> root.kit-newer-path;
         diff-summary: root.kit-diff-summary;
         diff-failed: root.kit-diff-failed;
+        upgrade-result: root.kit-upgrade-result;
+        upgrade-failed: root.kit-upgrade-failed;
         changes: root.kit-changes;
         current-change: root.current-kit-change;
         kit-chosen(index) => { root.kit-chosen(index); }
+        browse-kit-path => { root.kit-browse-path(); }
         import-requested => { root.kit-import(); }
+        open-story-lines => { root.kit-open-storylines(); }
+        run-kit-qa => { root.kit-run-qa(); }
+        deliver-byron => { root.kit-deliver-byron(); }
         segment-chosen(index) => { root.kit-segment-chosen(index); }
         segment-activated(index) => { root.kit-segment-activated(index); }
         record-chosen(index) => { root.kit-record-chosen(index); }
@@ -590,14 +1174,124 @@ export component AppWindow inherits WorkspaceShell {
         note-requested => { root.kit-note-add(); }
         note-chosen(index) => { root.kit-note-chosen(index); }
         note-delete-requested(index) => { root.kit-note-delete(index); }
+        browse-returns-path => { root.kit-browse-returns(); }
         returns-requested => { root.kit-returns-export(); }
+        browse-newer-path => { root.kit-browse-newer(); }
         compare-requested => { root.kit-compare(); }
+        upgrade-requested => { root.kit-upgrade(); }
         change-chosen(index) => { root.kit-change-chosen(index); }
         close-requested => { root.kits-close(); }
     }
 
+    // Story Lines view (X-01 / Translator.png)
+    storylines := StoryLinesView {
+        visible: root.storylines-open;
+        has-kit: root.storylines-has-kit;
+        kit-label: root.storylines-kit-label;
+        banner-text: root.storylines-banner;
+        columns: root.storylines-columns;
+        bands: root.storylines-bands;
+        threads: root.storylines-threads;
+        spans: root.storylines-spans;
+        beats: root.storylines-beats;
+        shared-scenes: root.storylines-shared;
+        notes: root.storylines-notes;
+        kit-bound: root.storylines-kit-bound;
+        kit-bound-label: root.storylines-bound-label;
+        kit-after-label: root.storylines-after-label;
+        selected <=> root.storylines-selected;
+        selected-thread <=> root.storylines-selected-thread;
+        view-mode <=> root.storylines-mode;
+        inspector-kicker: root.storylines-kicker;
+        inspector-title: root.storylines-title;
+        inspector-subtitle: root.storylines-subtitle;
+        inspector-threads: root.storylines-inspector-threads;
+        inspector-notes: root.storylines-inspector-notes;
+        can-go-to-segments: root.storylines-can-go;
+        can-ask-author: root.storylines-can-ask;
+        item-selected(id) => { root.storylines-item-selected(id); }
+        thread-selected(id) => { root.storylines-thread-selected(id); }
+        go-to-segments => { root.storylines-go-segments(); }
+        ask-author => { root.storylines-ask-author(); }
+        open-kits => { root.storylines-open-kits(); }
+        close-requested => { root.storylines-close(); }
+    }
+
+    // History & Checkpoints view (H-26 / H-13 / H-30)
+    HistoryView {
+        visible: root.history-open;
+        project-open: root.current-project >= 0;
+        active-tab <=> root.history-tab;
+        checkpoint-note <=> root.history-checkpoint-note;
+        checkpoints: root.history-checkpoints;
+        current-checkpoint: root.history-current-checkpoint;
+        compare-title: root.history-compare-title;
+        compare-rows: root.history-compare-rows;
+        rollback-banner: root.history-rollback-banner;
+        rollback-failed: root.history-rollback-failed;
+        batches: root.history-batches;
+        current-batch: root.history-current-batch;
+        batch-result: root.history-batch-result;
+        batch-failed: root.history-batch-failed;
+        recovered: root.history-recovered;
+        current-recovered: root.history-current-recovered;
+        recovered-result: root.history-recovered-result;
+        recovered-failed: root.history-recovered-failed;
+        tab-changed(t) => { root.history-tab-changed(t); }
+        create-checkpoint(n) => { root.history-create-checkpoint(n); }
+        checkpoint-chosen(i) => { root.history-checkpoint-chosen(i); }
+        rollback-checkpoint => { root.history-rollback(); }
+        batch-chosen(i) => { root.history-batch-chosen(i); }
+        batch-undo(i) => { root.history-batch-undo(i); }
+        recovered-chosen(i) => { root.history-recovered-chosen(i); }
+        recovered-restore(i) => { root.history-recovered-restore(i); }
+        recovered-discard(i) => { root.history-recovered-discard(i); }
+        close-requested => { root.history-close(); }
+    }
+
+    // Backup & Restore view (H-29)
+    BackupView {
+        visible: root.backup-open;
+        project-open: root.current-project >= 0;
+        project-name: root.backup-project-name;
+        has-kit: root.project-has-kit;
+        backup-path <=> root.backup-path;
+        backup-result: root.backup-result;
+        backup-failed: root.backup-failed;
+        restore-path <=> root.restore-path;
+        restore-result: root.restore-result;
+        restore-failed: root.restore-failed;
+        relocate-path <=> root.relocate-path;
+        relocate-result: root.relocate-result;
+        relocate-failed: root.relocate-failed;
+        obsidian-export-path <=> root.obsidian-export-path;
+        obsidian-export-result: root.obsidian-export-result;
+        obsidian-export-failed: root.obsidian-export-failed;
+        obsidian-import-path <=> root.obsidian-import-path;
+        obsidian-import-result: root.obsidian-import-result;
+        obsidian-import-failed: root.obsidian-import-failed;
+        browse-backup => { root.backup-browse(); }
+        run-backup(d) => { root.backup-run(d); }
+        browse-restore => { root.restore-browse(); }
+        run-restore(d) => { root.restore-run(d); }
+        browse-relocate => { root.relocate-browse(); }
+        run-relocate => { root.relocate-run(); }
+        browse-obsidian-export => { root.obsidian-export-browse(); }
+        run-obsidian-export(d) => { root.obsidian-export-run(d); }
+        browse-obsidian-import => { root.obsidian-import-browse(); }
+        run-obsidian-import(d) => { root.obsidian-import-run(d); }
+        open-agency-import => { root.agency-import-open(); }
+        open-agency-export => { root.agency-export-open(); }
+        open-sync-export => { root.sync-export-open(); }
+        open-sync-inspect => { root.sync-inspect-open(); }
+        open-sync-import => { root.sync-import-open(); }
+        close-requested => { root.backup-close(); }
+    }
+
+    // Settings dialog (H-42)
     SettingsDialog {
         open <=> root.settings-open;
+        active-tab <=> root.settings-tab;
         title: "Settings";
         theme <=> root.settings-theme;
         font-size <=> root.settings-font-size;
@@ -616,11 +1310,13 @@ export component AppWindow inherits WorkspaceShell {
         cancel => { root.settings-cancel(); }
     }
 
+    // Cast picker modal
     Modal {
         open <=> root.picker-open;
         title: root.picker-title;
         size: ModalSize.xl;
         close-on-overlay-click: false;
+        content-takes-focus: true;
         footer-actions: [{ id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false }];
         close-requested => {
             root.picker-open = false;
@@ -652,11 +1348,13 @@ export component AppWindow inherits WorkspaceShell {
         }
     }
 
+    // Jobs modal (Checkpoints / Batch History / Project Find / Recovered Work)
     Modal {
         open <=> root.jobs-open;
         title: root.jobs-title;
         size: ModalSize.xl;
         close-on-overlay-click: false;
+        content-takes-focus: true;
         footer-actions: [
             { id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false },
             { id: "primary", label: root.jobs-primary-label, kind: DialogButtonKind.confirm, enabled: true, loading: false },
@@ -691,11 +1389,13 @@ export component AppWindow inherits WorkspaceShell {
         }
     }
 
+    // Typed Action Form modal
     Modal {
         open <=> root.action-form-open;
         title: root.action-form-title;
         size: ModalSize.xl;
         close-on-overlay-click: false;
+        content-takes-focus: true;
         footer-actions: root.action-form-writes ? [
             { id: "close", label: "Close", kind: DialogButtonKind.default, enabled: true, loading: false },
             { id: "preview", label: "Preview", kind: DialogButtonKind.default, enabled: true, loading: false },
@@ -718,22 +1418,44 @@ export component AppWindow inherits WorkspaceShell {
                 root.action-form-closed();
             }
         }
-        // A plain scope: the fields inside take the keyboard, and the shell's
-        // Modal handles Escape for them (jethaForge 86fa16e).
-        FocusScope {
-            VerticalLayout {
-                spacing: 12px;
-                Paragraph {
-                    text: root.action-form-about;
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
+        VerticalLayout {
+            spacing: 12px;
+            Paragraph {
+                text: root.action-form-about;
+                font-size: 12px;
+                color: Theme.color.text-muted;
+            }
+            for field[index] in root.action-form-fields: VerticalLayout {
+                if field.kind == "path": FormPathField {
+                    label: field.label;
+                    text: field.value;
+                    helper-text: field.hint;
+                    grab-focus: index == 0;
+                    edited(text) => { root.action-form-edited(index, text); }
+                    accepted(text) => {
+                        root.action-form-edited(index, text);
+                        root.action-form-submitted(false);
+                    }
+                    browse-clicked => { root.action-form-browse(index); }
+                    took-focus => { root.action-form-ready = true; }
                 }
-                for field[index] in root.action-form-fields: FormField {
+                if field.kind == "bool": FormBoolField {
+                    label: field.label;
+                    helper-text: field.hint;
+                    text: field.value;
+                    grab-focus: index == 0;
+                    edited(t) => { root.action-form-edited(index, t); }
+                    accepted(t) => {
+                        root.action-form-edited(index, t);
+                        root.action-form-submitted(false);
+                    }
+                    took-focus => { root.action-form-ready = true; }
+                }
+                if field.kind != "path" && field.kind != "bool": FormField {
                     label: field.label;
                     text: field.value;
                     helper-text: field.hint;
                     edited(text) => { root.action-form-edited(index, text); }
-                    // Enter in a field runs the action, as the Run button does.
                     accepted(text) => {
                         root.action-form-edited(index, text);
                         root.action-form-submitted(false);
@@ -741,22 +1463,10 @@ export component AppWindow inherits WorkspaceShell {
                     grab-focus: index == 0;
                     took-focus => { root.action-form-ready = true; }
                 }
-                if root.action-form-result != "": Rectangle {
-                    accessible-role: text;
-                    accessible-label: (root.action-form-failed ? "Not done: " : "Result: ") + root.action-form-result;
-                    background: Theme.color.surface-raised;
-                    border-radius: 4px;
-                    border-width: 1px;
-                    border-color: root.action-form-failed ? Theme.color.danger : Theme.color.border;
-                    VerticalLayout {
-                        padding: 10px;
-                        Paragraph {
-                            text: root.action-form-result;
-                            font-size: 12px;
-                            accessible-role: none;
-                        }
-                    }
-                }
+            }
+            if root.action-form-result != "": Banner {
+                tone: root.action-form-failed ? BannerTone.danger : BannerTone.success;
+                body: root.action-form-result;
             }
         }
     }

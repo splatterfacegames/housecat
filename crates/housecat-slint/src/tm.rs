@@ -49,6 +49,19 @@ pub fn title(index: usize, found: &TmMatch) -> String {
     format!("{number}{} · {}", kind(found), origin(found))
 }
 
+/// Compact mono score badge ("102", "101", "100", "90", "84", "MT").
+pub fn score_badge(found: &TmMatch) -> String {
+    if found.tm_source == Some(TmSourceType::Mt) {
+        return "MT".to_string();
+    }
+    match found.match_type {
+        TmMatchType::ContextDouble => "102".to_string(),
+        TmMatchType::ContextSingle => "101".to_string(),
+        TmMatchType::Exact => "100".to_string(),
+        TmMatchType::ExactOutOfVoice | TmMatchType::Fuzzy => found.score.to_string(),
+    }
+}
+
 /// What a screen reader says when the row's matches change.
 pub fn announcement(matches: &[TmMatch]) -> String {
     match matches.first() {

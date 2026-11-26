@@ -1800,3 +1800,23 @@ Branch `core/later-backend-journeys` (144 registry actions, 145 MCP tools).
 |---|---|
 | `cargo test --workspace --locked --no-fail-fast` | 1636 passed, 0 failed (28 test binaries, including all Devin Review regressions) |
 | `cargo clippy --workspace --all-targets --locked` | exit 0, zero warnings on new/changed files |
+
+## Slint desktop UI/UX overhaul on jethaForge design system (2026-11-26)
+
+Branch `ui/design-system-overhaul`.
+
+- **Foundation repin & zero 30ms popup focus timers:** repinned `crates/housecat-slint/Cargo.toml` to `jethaforge` `e1db3661ef0846129aa17aaf35da28f9774c14f4` and `jethac/slint` `769073f182119a8ec012d6b73c5a3271fd35dcc2`; deleted every 30ms popup focus `Timer` workaround (`FormField`, `GrabField`, `PickerBody`) in favour of `jethac/slint#85` native `init` focus + `Modal.content-takes-focus: true`.
+- **App Shell & First-Run (`H-01`):** top 6-tab `NavBar` (`Editor`, `Characters`, `Kits`, `Story Lines`, `History`, `Backup`) with live QA error count & Byron kit badges, active context pill (`Kit · through ch N · read-only`), consolidated 4-menu bar (`File`, `Segment`, `Cast`, `Tools`) preserving NVDA `Segment` focus contract, and full-canvas `OnboardingView` with Master TM lock callout.
+- **Translation Workspace (`H-03`..`H-18`, `H-24`, `H-25`, `H-28`, `H-32`, `H-34`):** resizable 3-pane `SplitHandle` layout; H-32 folder watcher alert `Banner`; segment grid with column headers, filter `Chip`s, colored `SpeakerBadge`s with phase pills, tag count badges; Source card with Byron chunk badge & H-34 game context cue pill; Target toolbar (`Tag`, `Copy`, `MT`, `Ask` H-18, `Draft` H-25, `Voice`, `Confirm`); `TmPane` with `Matches | Concordance`, mono score badges, amber out-of-voice tint, quarantined Client TM pill, `InlineDiff` on fuzzy matches; `ReviewPanel` with click-to-insert & quick-add Glossary, QA severity pills, delivery-blocked banner, `Kit QA`, and `LQA` (H-28).
+- **Byron Kit Story Lines (`X-01`, `Translator.png` north star):** brand-new read-only `StoryLinesView` wired to `kit_story_lines` on jethaForge's `ThreadMap` + `ThreadGrid`, showing kit-bound vertical cutoff, `>` continuation chevrons, withheld thread names, shared scenes, colored thread inspector cards, `LOAD-BEARING HERE` & dashed `FORESHADOW · WITHHELD` callouts, and `Go to segments` / `Ask the author`.
+- **Characters, Kits, History, Backup & Interchange, Settings & Typed Action Form:** elevated `CharactersView` with `DiffBlock` revision compare & `Browse…`; `KitsView` with `Story Lines`, `Kit QA`, `Deliver` (H-38), and one-click `Upgrade kit & carry translations` (H-36); dedicated `HistoryView` (`Checkpoints | Batch Undo | Recovered Work`) with segment-level `DiffBlock` and zero git words; dedicated `BackupView` (H-29 Backup/Restore with Master TM lock callout, `kit_relocate`, Obsidian Reference Vault `#7` Export/Import, Agency Packages H-07, Team & Device Sync H-41); tabbed `SettingsDialog` (H-42) with OS credential status badges; typed Action Form with `FormPathField` (`Browse…`) and `FormBoolField` (synced toggle + keyboard input).
+- **Deterministic `--screenshots <out-dir>` CLI mode:** renders isolated synthetic Dark + Light (1440×900) and narrow (1024×700) PNGs without touching user data or credentials.
+
+| Gate | Result |
+|---|---|
+| `cargo test --manifest-path crates/housecat-slint/Cargo.toml --locked` | 17 passed, 0 failed |
+| `cargo clippy --manifest-path crates/housecat-slint/Cargo.toml --all-targets --locked` | exit 0 |
+| `cargo test --workspace --locked` | 1636 passed, 0 failed |
+| `cargo clippy --workspace --all-targets --locked` | exit 0 |
+| `crates/housecat-slint/checks/selftest.sh` (Windows) | 29 of 29 journeys passed (205/205 steps, 0 Ctrl-loss, 0 30ms timers) |
+| `cargo build --manifest-path crates/housecat-slint/Cargo.toml --release --locked` | pass (release binary verified) |

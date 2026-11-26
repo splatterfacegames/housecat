@@ -1,16 +1,40 @@
-// The translation memory pane (journeys H-11, H-12): the current segment's
-// matches, best first, each named with its kind and origin. Filled from
-// `services::tm_match` by src/tm.rs; nothing here ranks them.
+// Translation memory & Concordance pane (journeys H-11, H-12, H-24, matching H-11.png).
+// Displays scored matches with mono score badges, amber out-of-voice callouts,
+// quarantined Client TM badges, InlineDiff word differences on fuzzy matches,
+// an inline Concordance search tab, and the learned-on-confirm receipt banner.
 import { ListView } from "std-widgets.slint";
-import { Theme, Label, Paragraph, Announcement } from "@jethaforge";
+import { Theme, Icons, Label, Paragraph, Announcement, Badge, BadgeTone, Banner, BannerTone, SegmentedControl, TextField, ControlSize, InlineDiff, EmptyState } from "@jethaforge";
 import { PaneTitle } from "parts.slint";
 
 export struct TmMatchView {
+    /// Accessible & full title ("1. 102% context match · master TM").
     title: string,
+    /// Short mono badge ("102", "101", "100", "90", "84", "MT").
+    score-badge: string,
+    /// Shortcut digit ("1".."9") or empty.
+    shortcut: string,
+    /// TM origin line ("master TM", "project TM", "client TM (quarantined)").
+    origin: string,
     source: string,
     target: string,
-    /// Same words, another speaker or phase: shown in the warning colour.
+    /// Word-level inline diff comparing `source` against the active segment's source (for fuzzy matches).
+    source-diff: styled-text,
+    has-diff: bool,
+    /// Same words, another speaker or phase: amber callout & badge.
     out-of-voice: bool,
+    /// Quarantined client TM: amber origin pill.
+    quarantined: bool,
+    /// Exact / context match (>= 100% and in voice): green score badge.
+    exact: bool,
+    /// Machine translation badge tone.
+    is-mt: bool,
+}
+
+export struct ConcordanceHit {
+    source: string,
+    target: string,
+    origin: string,
+    quarantined: bool,
 }
 
 export component TmPane inherits Rectangle {
@@ -20,64 +44,211 @@ export component TmPane inherits Rectangle {
     in property <string> announcement;
     /// What the last confirm taught the memory, or why it learned nothing.
     in property <string> learned;
+    /// Concordance search state (H-11 step 4).
+    in-out property <string> mode: "matches";
+    in-out property <string> concordance-query;
+    in property <[ConcordanceHit]> concordance-hits;
+    in property <string> concordance-empty: "Type a word and press Enter to search every linked TM.";
     callback chosen(index: int);
+    callback concordance-search(query: string);
+
+    background: Theme.color.canvas;
 
     VerticalLayout {
-        PaneTitle { text: "Translation memory"; hint: "Ctrl+1–9 insert"; }
-        Rectangle {
+        PaneTitle {
+            text: "Memory";
+            icon: Icons.book-marked;
+            hint: root.mode == "matches" ? "Ctrl+1–9" : "";
+            SegmentedControl {
+                compact: true;
+                label: "TM view";
+                value <=> root.mode;
+                options: [
+                    { id: "matches", label: "Matches" },
+                    { id: "concordance", label: "Concordance" },
+                ];
+            }
+        }
+
+        // Mode 1: Active segment TM matches
+        if root.mode == "matches": Rectangle {
             vertical-stretch: 1;
             ListView {
                 width: parent.width;
                 height: parent.height;
                 accessible-label: "Translation memory matches, " + root.matches.length;
                 for found[index] in root.matches: Rectangle {
-                    height: 66px;
-                    background: touch.has-hover ? Theme.color.surface-hover : transparent;
+                    height: found.out-of-voice ? 104px : found.has-diff ? 96px : 78px;
+                    background: found.out-of-voice
+                        ? (touch.has-hover ? Theme.color.warning-subtle.darker(0.05) : Theme.color.warning-subtle)
+                        : (touch.has-hover ? Theme.color.surface-hover : Theme.color.surface);
                     accessible-role: list-item;
                     accessible-label: found.title + ". Source: " + found.source + ". Translation: " + found.target;
                     accessible-item-index: index;
                     accessible-action-default => { root.chosen(index); }
-                    touch := TouchArea { clicked => { root.chosen(index); } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.chosen(index); }
+                    }
+                    if found.out-of-voice: Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 3px;
+                        height: parent.height;
+                        background: Theme.color.warning;
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
-                        Label {
-                            text: found.title;
-                            font-size: 11px;
-                            font-weight: 650;
-                            color: found.out-of-voice ? Theme.color.warning : Theme.color.text;
+                        padding-left: found.out-of-voice ? 12px : 10px;
+                        padding-right: 10px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 4px;
+                        alignment: start;
+
+                        // Score badge + target translation + shortcut pill
+                        HorizontalLayout {
+                            spacing: 7px;
+                            cross-axis-alignment: center;
+                            Badge {
+                                text: found.score-badge != "" ? found.score-badge : "TM";
+                                tone: found.out-of-voice ? BadgeTone.warning
+                                    : found.is-mt ? BadgeTone.purple
+                                    : found.exact ? BadgeTone.success
+                                    : BadgeTone.neutral;
+                                mono: true;
+                                compact: true;
+                            }
+                            Label {
+                                horizontal-stretch: 1;
+                                text: found.target;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.color.text;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            if found.shortcut != "": Badge {
+                                text: "^" + found.shortcut;
+                                tone: BadgeTone.subtle;
+                                mono: true;
+                                compact: true;
+                            }
+                        }
+
+                        // Origin metadata + quarantined badge
+                        HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Label {
+                                horizontal-stretch: 1;
+                                text: found.origin != "" ? found.origin : found.title;
+                                font-size: 10px;
+                                color: found.quarantined ? Theme.color.warning : Theme.color.text-muted;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            if found.quarantined: Badge {
+                                text: "quarantined";
+                                tone: BadgeTone.warning;
+                                compact: true;
+                            }
+                        }
+
+                        // Out-of-voice callout OR fuzzy inline diff OR plain source preview
+                        if found.out-of-voice: Label {
+                            text: "Same words in a different voice. Kept, ranked below exact matches.";
+                            font-size: 10px;
+                            font-weight: 500;
+                            color: Theme.color.warning;
                             overflow: elide;
                             accessible-role: none;
                         }
-                        Label { text: found.source; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                        Label { text: found.target; font-size: 12px; overflow: elide; accessible-role: none; }
+                        if found.has-diff && !found.out-of-voice: InlineDiff {
+                            use-styled: true;
+                            styled: found.source-diff;
+                            plain-text: found.source;
+                            font-size: 11px;
+                        }
+                        if !found.has-diff: Label {
+                            text: found.source;
+                            font-size: 10px;
+                            color: Theme.color.text-muted;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
                     }
                 }
             }
-            if root.matches.length == 0: Paragraph {
-                x: 10px;
-                y: 10px;
-                width: parent.width - 20px;
-                text: root.empty-text;
-                font-size: 11px;
-                color: Theme.color.text-muted;
+            if root.matches.length == 0: EmptyState {
+                width: parent.width;
+                icon: Icons.book-marked;
+                description: root.empty-text;
             }
             Announcement { text: root.announcement; }
         }
-        if root.learned != "": Rectangle {
-            height: 40px;
-            background: Theme.color.surface;
-            accessible-role: text;
-            accessible-label: root.learned;
-            Rectangle { y: 0; height: 1px; background: Theme.color.border; }
-            Paragraph {
-                x: 10px;
-                width: parent.width - 20px;
-                text: root.learned;
-                font-size: 10px;
-                color: Theme.color.text-muted;
-                accessible-role: none;
+
+        // Mode 2: Concordance across all linked TMs (H-11 step 4)
+        if root.mode == "concordance": VerticalLayout {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 8px;
+                TextField {
+                    label: "";
+                    size: ControlSize.sm;
+                    placeholder: "Search word across all TMs (Enter)…";
+                    text <=> root.concordance-query;
+                    accepted(q) => { root.concordance-search(q); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border-subtle; }
+            Rectangle {
+                vertical-stretch: 1;
+                ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-label: "Concordance results, " + root.concordance-hits.length;
+                    for hit in root.concordance-hits: Rectangle {
+                        height: 68px;
+                        background: Theme.color.surface;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 2px;
+                            Label { text: hit.source; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                            Label { text: hit.target; font-size: 12px; font-weight: 500; color: Theme.color.text; overflow: elide; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Label {
+                                    horizontal-stretch: 1;
+                                    text: hit.origin;
+                                    font-size: 10px;
+                                    color: hit.quarantined ? Theme.color.warning : Theme.color.text-muted;
+                                    overflow: elide;
+                                }
+                                if hit.quarantined: Badge { text: "client · quarantined"; tone: BadgeTone.warning; compact: true; }
+                            }
+                        }
+                    }
+                }
+                if root.concordance-hits.length == 0: EmptyState {
+                    width: parent.width;
+                    icon: Icons.search;
+                    description: root.concordance-empty;
+                }
+            }
+        }
+
+        // Learned-on-confirm receipt banner (H-12)
+        if root.learned != "": VerticalLayout {
+            padding: 6px;
+            Banner {
+                compact: true;
+                tone: BannerTone.success;
+                body: root.learned;
             }
         }
     }

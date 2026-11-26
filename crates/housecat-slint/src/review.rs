@@ -198,17 +198,154 @@ impl App {
         }
     }
 
+    /// Click on a glossary term row: insert its preferred target term into the editor.
+    pub fn glossary_term_chosen(&self, index: usize) {
+        if self.window.get_target_read_only() {
+            return;
+        }
+        let target_term = self
+            .review
+            .terms
+            .borrow()
+            .as_ref()
+            .and_then(|terms| terms.entries.get(index))
+            .map(|entry| entry.target_term.clone());
+        if let Some(term) = target_term {
+            self.window.invoke_focus_target();
+            self.window.invoke_insert_in_target(term.into());
+        }
+    }
+
+    /// Inline Quick-Add glossary term (H-15 step 4): adds to the project's first
+    /// linked glossary (creating and linking one if the project has none yet).
+    pub fn glossary_quick_add(&self, source_term: &str, target_term: &str) {
+        let (src, tgt) = (source_term.trim(), target_term.trim());
+        if src.is_empty() || tgt.is_empty() {
+            drop(self.toasts.error("Enter both a source term and a target term."));
+            return;
+        }
+        let Some((project_id, project_name, src_lang, tgt_lang)) =
+            self.workspace.borrow().current_project().map(|p| {
+                (
+                    p.id,
+                    p.name.clone(),
+                    p.source_lang.clone(),
+                    p.target_lang.clone(),
+                )
+            })
+        else {
+            drop(self.toasts.error("Open a project first."));
+            return;
+        };
+        let db = self.workspace.borrow().database();
+        let repo = housecat_core::db::GlossaryRepository::new(&db);
+        let existing_link = db
+            .get()
+            .ok()
+            .and_then(|conn| {
+                housecat_core::db::glossary_repo::list_project_glossary_links(&conn, &project_id).ok()
+            })
+            .and_then(|links| links.into_iter().next().map(|l| l.glossary_id));
+        let glossary_id = match existing_link {
+            Some(id) => id,
+            None => {
+                let g = housecat_core::models::Glossary::new(
+                    format!("{project_name} glossary"),
+                    src_lang,
+                    tgt_lang,
+                );
+                if let Err(err) = repo.create_glossary(&g) {
+                    drop(self.toasts.error(format!("Could not create glossary: {err}")));
+                    return;
+                }
+                if let Err(err) = self.workspace.borrow().action(
+                    "project_glossary_link",
+                    serde_json::json!({ "project_id": project_id, "glossary_id": g.id }),
+                ) {
+                    drop(self.toasts.error(format!("Could not link glossary: {err}")));
+                    return;
+                }
+                g.id
+            }
+        };
+        let entry = housecat_core::models::GlossaryEntry::new(
+            glossary_id,
+            src.to_string(),
+            tgt.to_string(),
+        );
+        match repo.add_entry(&entry) {
+            Ok(_) => {
+                drop(self.toasts.success(format!("Added glossary term: {src} → {tgt}")));
+                let source = self.current_source();
+                let target = self.window.get_target_text().to_string();
+                self.refresh_terms(&source, &target);
+            }
+            Err(err) => drop(self.toasts.error(format!("Could not add term: {err}"))),
+        }
+    }
+
+    /// Run Byron-kit domain QA checks (`kit_qa_check`: glossary, alias windows, register, markers).
+    pub fn run_kit_qa(&self) {
+        let kit_id = self.kits.borrow().current_id().map(str::to_string).or_else(|| {
+            let project = self.workspace.borrow().current_project().map(|p| p.id)?;
+            let listed = self
+                .workspace
+                .borrow()
+                .action("kit_list", serde_json::json!({ "project_id": project }))
+                .ok()?;
+            listed["kits"]
+                .as_array()?
+                .first()?
+                .get("kit_id")?
+                .as_str()
+                .map(str::to_string)
+        });
+        let Some(kit_id) = kit_id else {
+            drop(self.toasts.info("No Byron kit is imported in this project."));
+            return;
+        };
+        match self
+            .workspace
+            .borrow()
+            .action("kit_qa_check", serde_json::json!({ "kit_id": kit_id }))
+        {
+            Ok(val) => {
+                let total = val["total_findings"].as_u64().unwrap_or(0);
+                if total == 0 {
+                    drop(self.toasts.success("Byron kit QA: 0 findings."));
+                } else {
+                    drop(self.toasts.warning(format!(
+                        "Byron kit QA: {total} finding(s) across glossary, aliases, register and markers."
+                    )));
+                }
+            }
+            Err(err) => drop(self.toasts.error(err)),
+        }
+    }
+
     /// Show the workspace's findings in the QA list.
     pub fn refresh_findings(&self) {
         let workspace = self.workspace.borrow();
+        let mut errors = 0i32;
+        let mut warnings = 0i32;
+        let mut notes = 0i32;
         let entries = workspace
             .findings
             .iter()
             .map(|finding| {
                 let severity = match finding.severity {
-                    QaSeverity::Error => "Error",
-                    QaSeverity::Warning => "Warning",
-                    QaSeverity::Note => "Note",
+                    QaSeverity::Error => {
+                        if finding.ignored.is_none() { errors += 1; }
+                        "Error"
+                    }
+                    QaSeverity::Warning => {
+                        if finding.ignored.is_none() { warnings += 1; }
+                        "Warning"
+                    }
+                    QaSeverity::Note => {
+                        if finding.ignored.is_none() { notes += 1; }
+                        "Note"
+                    }
                 };
                 let state = match (&finding.ignored, finding.blocking) {
                     (Some(ignored), _) => format!("Ignored: {} · ", ignored.reason),
@@ -234,10 +371,15 @@ impl App {
         drop(workspace);
         self.window.set_qa_findings(list(entries));
         self.window.set_qa_summary(summary.into());
+        self.window.set_qa_errors(errors);
+        self.window.set_qa_warnings(warnings);
+        self.window.set_qa_notes(notes);
+        self.window.set_qa_blocking(blocking as i32);
         let current = self.window.get_current_finding();
         if current >= count as i32 {
             self.window.set_current_finding((count as i32 - 1).max(0));
         }
+        self.refresh_nav_bar();
     }
 
     /// F7: check the open file and put the keyboard on its findings.

@@ -1,18 +1,14 @@
-// Settings (journey H-42): the editor settings, and the MT keys. A key is
-// typed into a password field and goes to the OS credential store on Save;
-// it is never shown again, only whether one is stored. Cancel discards
-// whatever was typed. Plain stock controls; no layout work.
-import { Theme, Modal, ModalSize, TextField, Paragraph, Label, DialogButtonKind } from "@jethaforge";
+// Settings (journey H-42, matching H-42.png): tabbed dialog with Editor,
+// Machine translation (OS credential store status badges & Test buttons), and
+// Command line credential resolution reference.
+// Uses native popup init-focus (jethac/slint#85) — zero 30ms Timer workarounds!
+import { Theme, Icons, Modal, ModalSize, TextField, Paragraph, Label, DialogButtonKind, SegmentedControl, Badge, BadgeTone, Banner, BannerTone, CalloutCard, Card, Button, ButtonVariant, ControlSize } from "@jethaforge";
 
 component GrabField inherits TextField {
     in property <bool> grab-focus;
-    private property <bool> grabbed;
-    Timer {
-        interval: 30ms;
-        running: root.grab-focus && !root.grabbed;
-        triggered => {
-            root.grabbed = true;
-            root.focus-input();
+    init => {
+        if (self.grab-focus) {
+            self.focus-input();
         }
     }
 }
@@ -32,12 +28,14 @@ export component SettingsDialog inherits Modal {
     /// What Save or Test did.
     in property <string> result;
     in property <bool> failed;
+    in-out property <string> active-tab: "editor";
     callback save();
     callback test(provider: string);
     callback cancel();
 
-    size: ModalSize.xl;
+    size: ModalSize.x2l;
     close-on-overlay-click: false;
+    content-takes-focus: true;
     footer-actions: [
         { id: "cancel", label: "Cancel", kind: DialogButtonKind.default, enabled: true, loading: false },
         { id: "test-deepl", label: "Test DeepL", kind: DialogButtonKind.default, enabled: true, loading: false },
@@ -56,52 +54,178 @@ export component SettingsDialog inherits Modal {
 
     FocusScope {
         VerticalLayout {
-            spacing: 8px;
-            Label { text: "Editor"; font-weight: 650; }
-            GrabField {
-                label: "Theme (dark or light)";
-                text <=> root.theme;
-                grab-focus: root.open;
-                accepted => { root.save(); }
+            spacing: Theme.space-3;
+
+            // Tab switcher matching H-42.png
+            SegmentedControl {
+                label: "Settings section";
+                value <=> root.active-tab;
+                options: [
+                    { id: "editor", label: "Editor", icon: Icons.pencil },
+                    { id: "mt", label: "Machine translation", icon: Icons.key },
+                    { id: "cli", label: "Command line", icon: Icons.settings },
+                ];
             }
-            TextField { label: "Font size"; text <=> root.font-size; accepted => { root.save(); } }
-            Label { text: "Machine translation"; font-weight: 650; }
-            Paragraph {
-                text: "Keys go to the OS credential store, never to a settings file. A field left empty keeps the stored key; type a single space to delete it.";
-                font-size: 11px;
-                color: Theme.color.text-muted;
-            }
-            TextField {
-                label: "DeepL key (" + root.deepl-state + ")";
-                input-type: InputType.password;
-                text <=> root.deepl-key;
-                accepted => { root.save(); }
-            }
-            TextField {
-                label: "OpenAI key (" + root.openai-state + ")";
-                input-type: InputType.password;
-                text <=> root.openai-key;
-                accepted => { root.save(); }
-            }
-            TextField {
-                label: "OpenAI-compatible key (" + root.compatible-state + ")";
-                input-type: InputType.password;
-                text <=> root.compatible-key;
-                accepted => { root.save(); }
-            }
-            TextField { label: "OpenAI-compatible endpoint"; text <=> root.compatible-endpoint; accepted => { root.save(); } }
-            TextField { label: "Ollama endpoint"; text <=> root.ollama-endpoint; accepted => { root.save(); } }
-            if root.result != "": Rectangle {
-                accessible-role: text;
-                accessible-label: (root.failed ? "Not done: " : "") + root.result;
-                background: Theme.color.surface-raised;
-                border-width: 1px;
-                border-radius: 4px;
-                border-color: root.failed ? Theme.color.danger : Theme.color.border;
-                VerticalLayout {
-                    padding: 8px;
-                    Paragraph { text: root.result; font-size: 12px; accessible-role: none; }
+
+            // Tab 1: Editor appearance & typography
+            if root.active-tab == "editor": VerticalLayout {
+                spacing: Theme.space-3;
+                Card {
+                    raised: true;
+                    label: "Theme";
+                    Label { text: "Appearance"; font-size: 13px; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            horizontal-stretch: 1;
+                            text: "Dark";
+                            variant: root.theme == "dark" ? ButtonVariant.primary : ButtonVariant.outline;
+                            size: ControlSize.sm;
+                            clicked => { root.theme = "dark"; }
+                        }
+                        Button {
+                            horizontal-stretch: 1;
+                            text: "Light";
+                            variant: root.theme != "dark" ? ButtonVariant.primary : ButtonVariant.outline;
+                            size: ControlSize.sm;
+                            clicked => { root.theme = "light"; }
+                        }
+                    }
+                    GrabField {
+                        label: "Theme (dark or light)";
+                        text <=> root.theme;
+                        grab-focus: root.open;
+                        accepted => { root.save(); }
+                    }
+                    TextField {
+                        label: "Font size";
+                        text <=> root.font-size;
+                        helper-text: "Target editor font size in px (e.g. 14).";
+                        accepted => { root.save(); }
+                    }
                 }
+            }
+
+            // Tab 2: Machine translation providers & OS credential store (H-42 steps 2 & 4)
+            if root.active-tab == "mt": VerticalLayout {
+                spacing: Theme.space-2;
+                CalloutCard {
+                    compact: true;
+                    tone: BannerTone.success;
+                    icon: Icons.lock;
+                    title: "Stored in the OS credential store";
+                    body: "Keys never enter settings.json or any project folder. Leave a key empty to keep the stored one; type a single space to delete it.";
+                }
+                Card {
+                    raised: true;
+                    label: "DeepL";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Label { horizontal-stretch: 1; text: "DeepL"; font-size: 13px; font-weight: 600; }
+                        Badge {
+                            text: root.deepl-state;
+                            tone: root.deepl-state == "stored" ? BadgeTone.success : BadgeTone.subtle;
+                            dot-color: root.deepl-state == "stored" ? Theme.color.success : Theme.color.text-muted;
+                            compact: true;
+                        }
+                        Button { text: "Test"; variant: ButtonVariant.outline; size: ControlSize.xs; clicked => { root.test("deepl"); } }
+                    }
+                    TextField {
+                        label: "DeepL key (" + root.deepl-state + ")";
+                        input-type: InputType.password;
+                        text <=> root.deepl-key;
+                        accepted => { root.save(); }
+                    }
+                }
+                Card {
+                    raised: true;
+                    label: "OpenAI & OpenAI-compatible";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Label { horizontal-stretch: 1; text: "OpenAI"; font-size: 13px; font-weight: 600; }
+                        Badge {
+                            text: root.openai-state;
+                            tone: root.openai-state == "stored" ? BadgeTone.success : BadgeTone.subtle;
+                            dot-color: root.openai-state == "stored" ? Theme.color.success : Theme.color.text-muted;
+                            compact: true;
+                        }
+                    }
+                    TextField {
+                        label: "OpenAI key (" + root.openai-state + ")";
+                        input-type: InputType.password;
+                        text <=> root.openai-key;
+                        accepted => { root.save(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Label { horizontal-stretch: 1; text: "OpenAI-compatible"; font-size: 13px; font-weight: 600; }
+                        Badge {
+                            text: root.compatible-state;
+                            tone: root.compatible-state == "stored" ? BadgeTone.success : BadgeTone.subtle;
+                            dot-color: root.compatible-state == "stored" ? Theme.color.success : Theme.color.text-muted;
+                            compact: true;
+                        }
+                        Button { text: "Test"; variant: ButtonVariant.outline; size: ControlSize.xs; clicked => { root.test("openai_compatible"); } }
+                    }
+                    TextField {
+                        label: "OpenAI-compatible key (" + root.compatible-state + ")";
+                        input-type: InputType.password;
+                        text <=> root.compatible-key;
+                        accepted => { root.save(); }
+                    }
+                    TextField { label: "OpenAI-compatible endpoint"; text <=> root.compatible-endpoint; accepted => { root.save(); } }
+                }
+                Card {
+                    raised: true;
+                    label: "Ollama (local)";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Label { horizontal-stretch: 1; text: "Ollama (local)"; font-size: 13px; font-weight: 600; }
+                        Badge { text: "local"; tone: BadgeTone.info; compact: true; }
+                        Button { text: "Test"; variant: ButtonVariant.outline; size: ControlSize.xs; clicked => { root.test("ollama"); } }
+                    }
+                    TextField { label: "Ollama endpoint"; text <=> root.ollama-endpoint; accepted => { root.save(); } }
+                }
+            }
+
+            // Tab 3: Command line & MCP credential sharing (H-42 step 3)
+            if root.active-tab == "cli": VerticalLayout {
+                spacing: Theme.space-3;
+                Card {
+                    raised: true;
+                    label: "Shared credentials";
+                    Label { text: "CLI & MCP server share your OS credential store"; font-size: 13px; font-weight: 600; }
+                    Rectangle {
+                        border-radius: Theme.radius-sm;
+                        background: Theme.color.surface-sunken;
+                        border-width: 1px;
+                        border-color: Theme.color.border-subtle;
+                        min-height: cli-box.preferred-height;
+                        preferred-height: cli-box.preferred-height;
+                        cli-box := VerticalLayout {
+                            padding: Theme.space-3;
+                            spacing: 4px;
+                            Label { text: "housecat-headless mt translate ..."; font-family: Theme.font-mono; font-size: 12px; }
+                            Label { text: "key: OS credential store · com.housecat.app"; font-family: Theme.font-mono; font-size: 11px; color: Theme.color.success; }
+                        }
+                    }
+                    Paragraph {
+                        text: "Resolution order: --api-key flag, then environment variable, then OS credential store. One key setup serves the desktop app, CLI, and MCP server alike.";
+                        font-size: 12px;
+                        color: Theme.color.text-muted;
+                    }
+                }
+            }
+
+            // Live result banner
+            if root.result != "": Banner {
+                compact: true;
+                tone: root.failed ? BannerTone.danger : BannerTone.success;
+                body: root.result;
             }
         }
     }

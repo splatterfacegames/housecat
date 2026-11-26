@@ -6,17 +6,21 @@
 //! This file is glue between `ui/app.slint` and [`workspace::Workspace`].
 //! It decides nothing about translation data.
 
+mod backup;
 mod cast;
 mod characters;
+mod history;
 mod kits;
 mod review;
 mod plurals;
 mod jobs;
+mod screenshots;
 mod selftest;
 mod selftest_corpus;
 mod selftest_docx;
 mod selftest_live;
 mod settings;
+mod storylines;
 mod tm;
 mod workspace;
 
@@ -34,6 +38,7 @@ use workspace::{RowStatus, Workspace};
 
 slint::include_modules!();
 tools_frontend_slint::shell_window!(AppWindow);
+tools_frontend_slint::thread_map!(AppWindow);
 
 /// How long typing may sit unsaved before it is written.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
@@ -75,6 +80,9 @@ struct Options {
     /// `--where`: print where this run's data and credentials would be, as
     /// JSON on stdout, and exit without opening anything.
     where_only: bool,
+    /// `--screenshots <out-dir>`: render deterministic Dark + Light + narrow
+    /// verification PNGs on a synthetic scratch DB and exit.
+    screenshots: Option<PathBuf>,
 }
 
 fn options() -> Options {
@@ -89,6 +97,7 @@ fn options() -> Options {
         journeys: Vec::new(),
         open: None,
         where_only: false,
+        screenshots: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -102,6 +111,7 @@ fn options() -> Options {
             "--selftest" => options.selftest = args.next().map(PathBuf::from),
             "--open" => options.open = args.next(),
             "--where" => options.where_only = true,
+            "--screenshots" => options.screenshots = args.next().map(PathBuf::from),
             // After `--selftest <dir>`, bare words are journey ids.
             id if options.selftest.is_some() && !id.starts_with('-') => options.journeys.push(id.to_string()),
             other => eprintln!("ignoring unknown argument {other}"),
@@ -141,27 +151,75 @@ fn badge(status: RowStatus) -> SegmentStatus {
 struct SegmentModel {
     workspace: Rc<RefCell<Workspace>>,
     colors: Cell<MarkColors>,
+    /// Active filter ("all", "untranslated", "draft", "reviewed", "locked").
+    filter: RefCell<String>,
+    /// Cached filtered segment indices when `filter != "all"`.
+    visible: RefCell<Vec<usize>>,
     notify: ModelNotify,
+}
+
+impl SegmentModel {
+    fn rebuild_filter(&self) {
+        let filter = self.filter.borrow().clone();
+        let workspace = self.workspace.borrow();
+        let mut indices = Vec::new();
+        if filter != "all" {
+            for (idx, seg) in workspace.segments.iter().enumerate() {
+                let keep = match filter.as_str() {
+                    "untranslated" => RowStatus::of(seg) == RowStatus::Untranslated,
+                    "draft" => RowStatus::of(seg) == RowStatus::Draft,
+                    "reviewed" => matches!(RowStatus::of(seg), RowStatus::Reviewed | RowStatus::Translated),
+                    "locked" => seg.locked,
+                    _ => true,
+                };
+                if keep {
+                    indices.push(idx);
+                }
+            }
+        }
+        *self.visible.borrow_mut() = indices;
+    }
+
+    fn real_index(&self, display_row: usize) -> Option<usize> {
+        if self.filter.borrow().as_str() == "all" {
+            (display_row < self.workspace.borrow().segments.len()).then_some(display_row)
+        } else {
+            self.visible.borrow().get(display_row).copied()
+        }
+    }
 }
 
 impl Model for SegmentModel {
     type Data = SegmentRow;
 
     fn row_count(&self) -> usize {
-        self.workspace.borrow().segments.len()
+        if self.filter.borrow().as_str() == "all" {
+            self.workspace.borrow().segments.len()
+        } else {
+            self.visible.borrow().len()
+        }
     }
 
     fn row_data(&self, row: usize) -> Option<SegmentRow> {
+        let real = self.real_index(row)?;
         let workspace = self.workspace.borrow();
-        let segment = workspace.segments.get(row)?;
+        let segment = workspace.segments.get(real)?;
+        let (speaker_name, phase_name, speaker_color) = workspace.speaker_parts(segment);
+        let tags = tag_marks(&segment.source, false);
+        let tag_count = tags.len() as i32;
         Some(SegmentRow {
             number: segment.index as i32 + 1,
             status: badge(RowStatus::of(segment)),
-            source: marks::styled(&segment.source, &tag_marks(&segment.source, false), &self.colors.get()),
+            source: marks::styled(&segment.source, &tags, &self.colors.get()),
             source_plain: segment.source.as_str().into(),
             target: segment.target.as_str().into(),
             locked: segment.locked,
             speaker: workspace.speaker_label(segment).into(),
+            speaker_name: speaker_name.into(),
+            phase_name: phase_name.into(),
+            speaker_color,
+            tag_count,
+            chunk_badge: workspace.chunk_badge(segment).into(),
         })
     }
 
@@ -191,6 +249,12 @@ struct App {
     characters: RefCell<characters::Characters>,
     /// What the Kits view is showing.
     kits: RefCell<kits::Kits>,
+    /// Story Lines view state (X-01 / Translator.png).
+    storylines: RefCell<storylines::StoryLinesState>,
+    /// Dedicated History & Checkpoints view state (H-26 / H-13 / H-30).
+    history: RefCell<history::HistoryState>,
+    /// Active H-32 folder watcher alert fingerprints for dismissal.
+    watcher_fingerprints: RefCell<Vec<String>>,
     /// Used only by the self-test: whether a step that waits has already
     /// pressed its key, so a retry does not press it again.
     selftest_flag: Cell<bool>,
@@ -240,7 +304,16 @@ impl App {
                 self.window.set_settings_result(SharedString::default());
                 self.window.set_settings_failed(false);
                 *self.settings.borrow_mut() = loaded;
-                self.window.set_settings_open(true);
+                if self.window.global::<ShellRuntime>().get_modal_depth() > 0 {
+                    let weak = self.window.as_weak();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.set_settings_open(true);
+                        }
+                    });
+                } else {
+                    self.window.set_settings_open(true);
+                }
             }
             Err(error) => drop(self.toasts.error(error)),
         }
@@ -320,6 +393,307 @@ impl App {
         self.show_row(self.window.get_current_row().max(0) as usize);
     }
 
+    /// Top-level NavBar view switching: keeps `characters_open`, `kits_open`,
+    /// `storylines_open`, `history_open`, `backup_open`, and `active_view` in sync.
+    pub fn switch_view(&self, view: &str) {
+        if view != "characters" && self.window.get_characters_open() {
+            self.close_characters();
+            if self.window.get_characters_open() {
+                // Refused because of unsaved card edits.
+                self.window.set_active_view("characters".into());
+                return;
+            }
+        }
+        match view {
+            "characters" => self.open_characters(),
+            "kits" => self.open_kits(),
+            "storylines" => {
+                if !self.flush() {
+                    return;
+                }
+                self.window.set_characters_open(false);
+                self.window.set_kits_open(false);
+                self.window.set_history_open(false);
+                self.window.set_backup_open(false);
+                self.window.set_storylines_open(true);
+                self.window.set_active_view("storylines".into());
+                if self.storylines.borrow().data.is_none() {
+                    self.refresh_storylines();
+                }
+                self.window.invoke_focus_storylines();
+            }
+            "history" => {
+                if !self.flush() {
+                    return;
+                }
+                self.window.set_characters_open(false);
+                self.window.set_kits_open(false);
+                self.window.set_storylines_open(false);
+                self.window.set_backup_open(false);
+                self.window.set_history_open(true);
+                self.window.set_active_view("history".into());
+                self.refresh_history_view();
+            }
+            "backup" => {
+                if !self.flush() {
+                    return;
+                }
+                self.window.set_characters_open(false);
+                self.window.set_kits_open(false);
+                self.window.set_storylines_open(false);
+                self.window.set_history_open(false);
+                self.window.set_backup_open(true);
+                self.window.set_active_view("backup".into());
+                self.refresh_backup_view();
+            }
+            _ => {
+                self.window.set_characters_open(false);
+                self.window.set_kits_open(false);
+                self.window.set_storylines_open(false);
+                self.window.set_history_open(false);
+                self.window.set_backup_open(false);
+                self.window.set_active_view("editor".into());
+                self.window.invoke_focus_grid();
+            }
+        }
+    }
+
+    /// Populate the ShellHeader NavBar tabs with live icons and count badges.
+    fn refresh_nav_bar(&self) {
+        let icons = self.window.global::<Icons>();
+        let qa_errors = self.window.get_qa_errors();
+        let has_kit = self.window.get_project_has_kit();
+        let watcher_count = self.window.get_watcher_alert_count();
+        let editor_badge = if qa_errors > 0 {
+            qa_errors.to_string()
+        } else if watcher_count > 0 {
+            watcher_count.to_string()
+        } else {
+            String::new()
+        };
+        let editor_tone = if qa_errors > 0 {
+            BadgeTone::Danger
+        } else {
+            BadgeTone::Warning
+        };
+        let items = vec![
+            NavItem {
+                id: "editor".into(),
+                label: "Editor".into(),
+                icon: icons.get_languages(),
+                badge: editor_badge.into(),
+                badge_tone: editor_tone,
+            },
+            NavItem {
+                id: "characters".into(),
+                label: "Characters".into(),
+                icon: icons.get_users(),
+                badge: "".into(),
+                badge_tone: BadgeTone::Neutral,
+            },
+            NavItem {
+                id: "kits".into(),
+                label: "Kits".into(),
+                icon: icons.get_package(),
+                badge: if has_kit { "kit".into() } else { "".into() },
+                badge_tone: BadgeTone::Info,
+            },
+            NavItem {
+                id: "storylines".into(),
+                label: "Story Lines".into(),
+                icon: icons.get_story_lines(),
+                badge: "".into(),
+                badge_tone: BadgeTone::Neutral,
+            },
+            NavItem {
+                id: "history".into(),
+                label: "History".into(),
+                icon: icons.get_history(),
+                badge: "".into(),
+                badge_tone: BadgeTone::Neutral,
+            },
+            NavItem {
+                id: "backup".into(),
+                label: "Backup".into(),
+                icon: icons.get_download(),
+                badge: "".into(),
+                badge_tone: BadgeTone::Neutral,
+            },
+        ];
+        self.window
+            .set_header_nav_items(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Scan the active project folder for new/changed files on disk (H-32).
+    fn refresh_watcher_alerts(&self) {
+        let project = self.workspace.borrow().current_project().map(|p| p.id);
+        let Some(project) = project else {
+            self.watcher_fingerprints.borrow_mut().clear();
+            self.window.set_watcher_alert_count(0);
+            self.window.set_watcher_alert_summary("".into());
+            return;
+        };
+        match self
+            .workspace
+            .borrow()
+            .action("project_folder_scan", serde_json::json!({ "project_id": project }))
+        {
+            Ok(val) => {
+                let alerts = val["alerts"].as_array().cloned().unwrap_or_default();
+                let fps: Vec<String> = alerts
+                    .iter()
+                    .filter_map(|a| a["fingerprint"].as_str().map(str::to_string))
+                    .collect();
+                let new_files = val["new_files"].as_u64().unwrap_or(0);
+                let modified = val["modified_files"].as_u64().unwrap_or(0);
+                let summary = if alerts.is_empty() {
+                    String::new()
+                } else {
+                    format!("{new_files} new, {modified} modified on disk.")
+                };
+                *self.watcher_fingerprints.borrow_mut() = fps;
+                self.window.set_watcher_alert_count(alerts.len() as i32);
+                self.window.set_watcher_alert_summary(summary.into());
+            }
+            Err(_) => {
+                self.watcher_fingerprints.borrow_mut().clear();
+                self.window.set_watcher_alert_count(0);
+                self.window.set_watcher_alert_summary("".into());
+            }
+        }
+    }
+
+    fn dismiss_watcher_alerts(&self) {
+        let Some(project) = self.workspace.borrow().current_project().map(|p| p.id) else {
+            return;
+        };
+        let fps = self.watcher_fingerprints.borrow().clone();
+        for fp in fps {
+            let _ = self.workspace.borrow().action(
+                "project_alert_dismiss",
+                serde_json::json!({ "project_id": project, "fingerprint": fp }),
+            );
+        }
+        self.refresh_watcher_alerts();
+        self.refresh_nav_bar();
+    }
+
+    /// Run a Concordance search across all linked TMs (H-11 step 4).
+    fn run_concordance(&self, query: &str) {
+        let q = query.trim();
+        if q.is_empty() {
+            self.window.set_concordance_hits(ModelRc::default());
+            self.window
+                .set_concordance_empty("Type a word and press Enter to search every linked TM.".into());
+            return;
+        }
+        let Some((src_lang, tgt_lang)) = self.workspace.borrow().current_project().map(|p| {
+            (
+                p.source_lang.as_str().to_string(),
+                p.target_lang.as_str().to_string(),
+            )
+        }) else {
+            return;
+        };
+        match self.workspace.borrow().action(
+            "tm_concordance",
+            serde_json::json!({
+                "query": q,
+                "source_lang": src_lang,
+                "target_lang": tgt_lang,
+                "limit": 40
+            }),
+        ) {
+            Ok(val) => {
+                let rows = val.as_array().cloned().unwrap_or_default();
+                let hits: Vec<ConcordanceHit> = rows
+                    .iter()
+                    .map(|row| {
+                        let tu = &row["tu"];
+                        let source = tu["source"]
+                            .as_str()
+                            .or_else(|| row["source"].as_str())
+                            .unwrap_or_default();
+                        let target = tu["target"]
+                            .as_str()
+                            .or_else(|| row["target"].as_str())
+                            .unwrap_or_default();
+                        let tm_name = row["tm_name"]
+                            .as_str()
+                            .or_else(|| row["origin"].as_str())
+                            .unwrap_or("Translation memory");
+                        let quarantined = row["tm_source"]
+                            .as_str()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("client"))
+                            || tm_name.to_ascii_lowercase().contains("client");
+                        ConcordanceHit {
+                            source: source.into(),
+                            target: target.into(),
+                            origin: tm_name.into(),
+                            quarantined,
+                        }
+                    })
+                    .collect();
+                let empty = if hits.is_empty() {
+                    format!("No TM entries contain \"{q}\".")
+                } else {
+                    String::new()
+                };
+                self.window
+                    .set_concordance_hits(ModelRc::new(VecModel::from(hits)));
+                self.window.set_concordance_empty(empty.into());
+            }
+            Err(error) => {
+                self.window.set_concordance_hits(ModelRc::default());
+                self.window.set_concordance_empty(error.into());
+            }
+        }
+    }
+
+    /// Native file/folder picker for any `ParamKind::Path` field in the Action Form.
+    fn action_form_browse(&self, index: usize) {
+        let param_name = self
+            .form
+            .borrow()
+            .as_ref()
+            .and_then(|(_, vals)| vals.get(index).map(|(n, _)| n.clone()));
+        let Some(name) = param_name else { return };
+        let lower = name.to_ascii_lowercase();
+        let chosen = if lower.contains("dir")
+            || lower.contains("folder")
+            || lower == "new"
+            || lower == "vault_dir"
+            || (lower == "path"
+                && self
+                    .form
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(id, _)| id.starts_with("kit_")))
+        {
+            rfd::FileDialog::new()
+                .set_title(&format!("Choose {name}"))
+                .pick_folder()
+        } else if lower.contains("output") || lower.contains("destination") || lower == "out" {
+            rfd::FileDialog::new()
+                .set_title(&format!("Save {name}"))
+                .save_file()
+        } else {
+            rfd::FileDialog::new()
+                .set_title(&format!("Choose {name}"))
+                .pick_file()
+        };
+        if let Some(path) = chosen {
+            let text = path.to_string_lossy().to_string();
+            self.action_form_edited(index, text.clone());
+            // Update displayed model row too
+            let fields = self.window.get_action_form_fields();
+            if let Some(mut item) = fields.row_data(index) {
+                item.value = text.into();
+                fields.set_row_data(index, item);
+            }
+        }
+    }
+
     fn entries(items: Vec<(String, String)>) -> ModelRc<ListEntry> {
         ModelRc::new(VecModel::from(
             items
@@ -336,6 +710,36 @@ impl App {
     fn refresh_lists(&self) {
         let workspace = self.workspace.borrow();
         self.window.set_first_run(workspace.projects.is_empty());
+        let subtitle = workspace
+            .current_project()
+            .map(|p| {
+                format!(
+                    "{} · {} → {}",
+                    p.name,
+                    p.source_lang.as_str().to_uppercase(),
+                    p.target_lang.as_str().to_uppercase()
+                )
+            })
+            .unwrap_or_default();
+        self.window.set_project_subtitle(subtitle.into());
+        let has_master = workspace
+            .action("tm_list", serde_json::json!({}))
+            .ok()
+            .and_then(|list| {
+                let rows = list.as_array().cloned().or_else(|| list["tms"].as_array().cloned()).unwrap_or_default();
+                Some(rows.iter().any(|tm| tm["tm_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("master"))))
+            })
+            .unwrap_or(false);
+        self.window.set_has_master_tm(has_master);
+        let has_kit = workspace
+            .current_project()
+            .and_then(|p| workspace.action("kit_list", serde_json::json!({ "project_id": p.id })).ok())
+            .and_then(|v| v["count"].as_u64())
+            .is_some_and(|c| c > 0);
+        self.window.set_project_has_kit(has_kit);
+        if !has_kit && self.storylines.borrow().data.is_none() {
+            self.window.set_header_context_badge("".into());
+        }
         self.window.set_projects(Self::entries(
             workspace
                 .projects
@@ -371,6 +775,8 @@ impl App {
         drop(workspace);
         self.refresh_status();
         self.refresh_findings();
+        self.refresh_watcher_alerts();
+        self.refresh_nav_bar();
     }
 
     fn refresh_status(&self) {
@@ -408,19 +814,52 @@ impl App {
             .set_status_items(ModelRc::new(VecModel::from(items)));
     }
 
-    /// Load `row` into the source pane and the target editor.
-    fn show_row(&self, row: usize) {
+    /// Load `row` (display row index) into the source pane and the target editor.
+    fn show_row(&self, display_row: usize) {
+        let row = self.model.real_index(display_row).unwrap_or(display_row);
         self.workspace.borrow_mut().active_row = row;
         let workspace = self.workspace.borrow();
-        let (source, target, locked) = workspace
+        let (source, target, locked, spk, phase, spk_color, chunk, origin, cue) = workspace
             .segments
             .get(row)
-            .map(|segment| (segment.source.clone(), segment.target.clone(), segment.locked))
+            .map(|segment| {
+                let (s, p, c) = workspace.speaker_parts(segment);
+                let props = &segment.metadata.properties;
+                let cue = ["scene_ref", "speaker_pose", "ui_region", "screenshot"]
+                    .iter()
+                    .filter_map(|k| {
+                        props
+                            .get(*k)
+                            .or_else(|| props.get(&format!("housecat:cue:{k}")))
+                            .map(|v| v.trim())
+                            .filter(|v| !v.is_empty())
+                    })
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                (
+                    segment.source.clone(),
+                    segment.target.clone(),
+                    segment.locked,
+                    s,
+                    p,
+                    c,
+                    workspace.chunk_badge(segment),
+                    workspace.segment_origin(segment),
+                    cue,
+                )
+            })
             .unwrap_or_default();
         drop(workspace);
         self.window
             .set_source_marks(marks::styled(&source, &tag_marks(&source, false), &self.colors()));
         self.window.set_source_text(source.as_str().into());
+        self.window.set_active_speaker(spk.into());
+        self.window.set_active_phase(phase.into());
+        self.window.set_active_speaker_color(spk_color);
+        self.window.set_active_chunk_badge(chunk.into());
+        self.window.set_active_origin(origin.into());
+        self.window.set_active_context_cue(cue.into());
         self.window.set_target_read_only(locked);
         // The marks first: they must be current for the text they protect.
         self.refresh_tags(&source, &target);
@@ -475,17 +914,52 @@ impl App {
 
     /// Show the translation memory's matches for `row` (journey H-11).
     fn refresh_matches(&self, row: usize) {
+        use housecat_core::models::{TmMatchType, TmSourceType};
+        let active_source = self
+            .workspace
+            .borrow()
+            .segments
+            .get(row)
+            .map(|s| s.source.clone())
+            .unwrap_or_default();
+        let palette = self.theme().palette();
         let found = self.workspace.borrow().matches(row);
         let (views, announcement, empty) = match found {
             Ok(found) => {
                 let views: Vec<TmMatchView> = found
                     .iter()
                     .enumerate()
-                    .map(|(index, found)| TmMatchView {
-                        title: tm::title(index, found).into(),
-                        source: found.tu.source.as_str().into(),
-                        target: found.tu.target.as_str().into(),
-                        out_of_voice: found.match_type == housecat_core::models::TmMatchType::ExactOutOfVoice,
+                    .map(|(index, found)| {
+                        let out_of_voice = found.match_type == TmMatchType::ExactOutOfVoice;
+                        let is_fuzzy = found.match_type == TmMatchType::Fuzzy;
+                        let has_diff = is_fuzzy && found.tu.source != active_source;
+                        let source_diff = if has_diff {
+                            marks::inline_diff_styled(&found.tu.source, &active_source, palette)
+                        } else {
+                            slint::StyledText::default()
+                        };
+                        let shortcut = if index < tm::SHORTCUTS {
+                            (index + 1).to_string()
+                        } else {
+                            String::new()
+                        };
+                        TmMatchView {
+                            title: tm::title(index, found).into(),
+                            score_badge: tm::score_badge(found).into(),
+                            shortcut: shortcut.into(),
+                            origin: tm::origin(found).into(),
+                            source: found.tu.source.as_str().into(),
+                            target: found.tu.target.as_str().into(),
+                            source_diff,
+                            has_diff,
+                            out_of_voice,
+                            quarantined: found.tm_source == Some(TmSourceType::Client),
+                            exact: matches!(
+                                found.match_type,
+                                TmMatchType::ContextDouble | TmMatchType::ContextSingle | TmMatchType::Exact
+                            ),
+                            is_mt: found.tm_source == Some(TmSourceType::Mt),
+                        }
                     })
                     .collect();
                 let empty = if self.workspace.borrow().segments.is_empty() {
@@ -664,6 +1138,7 @@ impl App {
     }
 
     fn reset_grid(&self) {
+        self.model.rebuild_filter();
         self.model.notify.reset();
         self.window.set_current_row(0);
         self.window.invoke_scroll_to_top();
@@ -679,9 +1154,13 @@ impl App {
         if let Err(message) = result {
             self.toasts.error(message);
         }
+        *self.model.filter.borrow_mut() = "all".to_string();
+        self.window.set_segment_filter("all".into());
+        self.clear_storylines();
         self.refresh_lists();
         self.reset_grid();
         if opened {
+            self.refresh_storylines();
             self.offer_recovered_work();
         }
     }
@@ -818,6 +1297,10 @@ impl App {
             );
             return;
         }
+        if step == "restore" {
+            self.switch_view("backup");
+            return;
+        }
         // The newest master memory, if one was made, is linked read-only.
         let master = self
             .workspace
@@ -892,11 +1375,25 @@ impl App {
                     label: field.label.into(),
                     hint: field.hint.into(),
                     value: filled(field.name).into(),
+                    kind: field.kind.into(),
                 })
                 .collect::<Vec<_>>(),
         )));
         self.window.set_action_form_ready(false);
-        self.window.set_action_form_open(true);
+        // When opened from CommandPalette (Ctrl+K), CommandPalette's `changed open`
+        // closes its popup at the end of this tick and restores parent focus; opening
+        // the modal on the next event-loop turn (0ms) lets `jethac/slint#85` native
+        // `init` focus stick without any 30ms timer workaround.
+        if self.window.global::<ShellRuntime>().get_modal_depth() > 0 {
+            let weak = self.window.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_action_form_open(true);
+                }
+            });
+        } else {
+            self.window.set_action_form_open(true);
+        }
     }
 
     fn action_form_edited(&self, index: usize, text: String) {
@@ -1275,12 +1772,29 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
             items.iter().map(|item| MenuItem::of(*item)).collect(),
         )
     };
+    let mut tools_items: Vec<&str> = vec![
+        "view.theme",
+        "kits.open",
+        "action.kit_import",
+        "action.kit_diff",
+        "action.returns_export",
+    ];
+    tools_items.extend(tm_items.iter().copied());
+    tools_items.extend(registry_items.iter().copied());
     Rc::new(Commands::new(
         actions,
         vec![
-            menu("file", "File", &["file.reload-projects", "file.reopen-project", "file.save"]),
-            menu("view", "View", &["view.theme"]),
-            menu("go", "Go", &["go.grid", "go.target"]),
+            menu(
+                "file",
+                "File",
+                &[
+                    "file.reload-projects",
+                    "file.reopen-project",
+                    "file.save",
+                    "go.grid",
+                    "go.target",
+                ],
+            ),
             menu(
                 "segment",
                 "Segment",
@@ -1304,36 +1818,15 @@ fn commands(app: &Rc<App>) -> Rc<Commands> {
                     "cast.stale",
                     "cast.check-voice",
                     "mt.draft",
-                    "action.project_voice_set",
-                ],
-            ),
-            menu(
-                "characters",
-                "Characters",
-                &[
                     "characters.open",
                     "action.card_create",
                     "action.card_import",
-                    "file.save",
                     "characters.revisions",
                     "characters.export",
-                    "characters.discard",
-                    "characters.close",
+                    "action.project_voice_set",
                 ],
             ),
-            menu(
-                "kits",
-                "Kits",
-                &[
-                    "kits.open",
-                    "action.kit_import",
-                    "action.kit_diff",
-                    "action.returns_export",
-                    "kits.close",
-                ],
-            ),
-            menu("tm", "Memory", &tm_items),
-            menu("actions", "Actions", &registry_items),
+            menu("tools", "Tools", &tools_items),
         ],
     ))
 }
@@ -1371,17 +1864,18 @@ fn data_location(options: &Options) -> Result<housecat_core::init::DataLocation,
         }
         housecat_core::secrets::use_isolated_service(service.trim());
     }
-    let location = match (&options.selftest, &options.db) {
-        // A self-test keeps everything in its own folder: its backups must
-        // never land in (and rotate out) a folder HOUSECAT_DATA_DIR names.
-        (Some(_), Some(db)) => init::DataLocation {
+    let location = match (&options.selftest, &options.screenshots, &options.db) {
+        // A self-test or screenshot capture keeps everything in its own folder.
+        (Some(_), _, Some(db)) | (_, Some(_), Some(db)) => init::DataLocation {
             data_dir: db.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")),
             db_path: db.clone(),
             isolated: true,
         },
         _ => init::resolve_data_location(options.db.clone()).map_err(|error| error.to_string())?,
     };
-    let isolated_run = options.selftest.is_some() || std::env::var_os(init::SELFTEST_ENV).is_some();
+    let isolated_run = options.selftest.is_some()
+        || options.screenshots.is_some()
+        || std::env::var_os(init::SELFTEST_ENV).is_some();
     if isolated_run {
         init::ensure_selftest_is_isolated(&location, &init::real_data_roots())
             .map_err(|error| format!("{error} (this run resolved to {})", location.data_dir.display()))?;
@@ -1433,6 +1927,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // deleted on exit.
         housecat_core::secrets::use_isolated_service(&format!("com.housecat.selftest.{}", std::process::id()));
     }
+    if let Some(out_dir) = options.screenshots.clone() {
+        match screenshots::prepare_db(&out_dir) {
+            Ok(db) => options.db = Some(db),
+            Err(message) => {
+                eprintln!("housecat-slint: screenshots refused: {message}");
+                std::process::exit(2);
+            }
+        }
+        options.open_project = None;
+        options.hold = None;
+        options.confirm_with = None;
+        housecat_core::secrets::use_isolated_service(&format!(
+            "com.housecat.screenshots.{}",
+            std::process::id()
+        ));
+    }
     let location = match data_location(&options) {
         Ok(location) => location,
         Err(message) => {
@@ -1451,6 +1961,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let window = AppWindow::new()?;
     window.install_runtime();
+    window.install_thread_map();
     let toasts = tools_frontend_slint::install_toasts(&window);
     // The theme saved in Settings, unless --dark asks for the dark one.
     if !options.dark {
@@ -1464,6 +1975,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Rc::new(SegmentModel {
         workspace: workspace.clone(),
         colors: Cell::new(MarkColors::from(theme.palette())),
+        filter: RefCell::new("all".to_string()),
+        visible: RefCell::new(Vec::new()),
         notify: ModelNotify::default(),
     });
     let app = Rc::new(App {
@@ -1477,6 +1990,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         form: RefCell::new(None),
         characters: RefCell::new(characters::Characters::default()),
         kits: RefCell::new(kits::Kits::default()),
+        storylines: RefCell::new(storylines::StoryLinesState::default()),
+        history: RefCell::new(history::HistoryState::default()),
+        watcher_fingerprints: RefCell::new(Vec::new()),
         selftest_flag: Cell::new(false),
         review: review::Review::default(),
         matches: RefCell::new(Vec::new()),
@@ -1697,7 +2213,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }};
     }
     on_kits!(on_kit_chosen, |app, index| app.choose_kit(index.max(0) as usize));
+    on_kits!(on_kit_browse_path, |app| app.browse_kit_path());
     on_kits!(on_kit_import, |app| app.import_kit());
+    on_kits!(on_kit_open_storylines, |app| app.switch_view("storylines"));
+    on_kits!(on_kit_run_qa, |app| app.run_kit_qa());
     on_kits!(on_kit_segment_chosen, |app, index| app.choose_kit_segment(index.max(0) as usize));
     on_kits!(on_kit_segment_activated, |app, index| app.translate_kit_segment(index.max(0) as usize));
     on_kits!(on_kit_record_chosen, |app, index| app.choose_kit_record(index.max(0) as usize));
@@ -1705,10 +2224,88 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     on_kits!(on_kit_note_add, |app| app.add_kit_note());
     on_kits!(on_kit_note_chosen, |app, index| app.choose_kit_note(index.max(0) as usize));
     on_kits!(on_kit_note_delete, |app, index| app.delete_kit_note(index.max(0) as usize));
+    on_kits!(on_kit_browse_returns, |app| app.browse_kit_returns_path());
     on_kits!(on_kit_returns_export, |app| app.export_kit_returns());
+    on_kits!(on_kit_browse_newer, |app| app.browse_kit_newer_path());
     on_kits!(on_kit_compare, |app| app.compare_kit());
+    on_kits!(on_kit_upgrade, |app| app.upgrade_kit());
     on_kits!(on_kit_change_chosen, |app, index| app.choose_kit_change(index.max(0) as usize));
     on_kits!(on_kits_close, |app| app.close_kits());
+
+    // Header NavBar + Editor toolbar + TM Concordance + Glossary/QA + Action Form Browse
+    on_kits!(on_view_selected, |app, id| app.switch_view(id.as_str()));
+    on_kits!(on_action_form_browse, |app, index| app.action_form_browse(index.max(0) as usize));
+    on_kits!(on_tm_match_chosen, |app, index| app.insert_match(index.max(0) as usize));
+    on_kits!(on_concordance_search, |app, query| app.run_concordance(query.as_str()));
+    on_kits!(on_new_project_clicked, |app| app.first_run_step("project"));
+    on_kits!(on_import_file_clicked, |app| app.open_action_form("project_import_file"));
+    on_kits!(on_watcher_scan_clicked, |app| app.refresh_watcher_alerts());
+    on_kits!(on_watcher_dismiss_clicked, |app| app.dismiss_watcher_alerts());
+    on_kits!(on_segment_filter_changed, |app, filter| {
+        *app.model.filter.borrow_mut() = filter.to_string();
+        app.reset_grid();
+    });
+    on_kits!(on_find_clicked, |app| app.open_jobs(jobs::Mode::Find));
+    on_kits!(on_toolbar_insert_tag, |app| app.insert_next_tag());
+    on_kits!(on_toolbar_copy_source, |app| app.copy_source());
+    on_kits!(on_toolbar_mt_draft, |app| app.open_mt_draft());
+    on_kits!(on_toolbar_ask_llm, |app| app.open_action_form("segment_ask_llm"));
+    on_kits!(on_toolbar_draft_voice, |app| app.open_action_form("segment_draft_in_character"));
+    on_kits!(on_toolbar_check_voice, |app| app.check_voice());
+    on_kits!(on_toolbar_confirm, |app| app.confirm());
+    on_kits!(on_glossary_term_chosen, |app, index| app.glossary_term_chosen(index.max(0) as usize));
+    on_kits!(on_glossary_quick_add, |app, src, tgt| app.glossary_quick_add(src.as_str(), tgt.as_str()));
+    on_kits!(on_qa_run, |app| app.check_file());
+    on_kits!(on_qa_run_kit, |app| app.run_kit_qa());
+    on_kits!(on_qa_run_lqa, |app| app.open_action_form("lqa_issue_add"));
+    on_kits!(on_kit_deliver_byron, |app| app.open_action_form("kit_deliver_byron"));
+    on_kits!(on_card_open_speakers, |app| app.open_speakers());
+    on_kits!(on_card_open_stale, |app| app.open_stale_lines());
+    on_kits!(on_card_browse_export, |app| app.browse_card_export_path());
+
+    // Story Lines view (X-01 / Translator.png)
+    on_kits!(on_storylines_item_selected, |app, id| app.select_storylines_item(id.as_str()));
+    on_kits!(on_storylines_thread_selected, |app, id| app.select_storylines_thread(id.as_str()));
+    on_kits!(on_storylines_go_segments, |app| app.storylines_go_to_segments());
+    on_kits!(on_storylines_ask_author, |app| app.storylines_ask_author());
+    on_kits!(on_storylines_open_kits, |app| app.open_kits());
+    on_kits!(on_storylines_close, |app| app.switch_view("editor"));
+
+    // Dedicated History & Checkpoints view (H-26 / H-13 / H-30)
+    on_kits!(on_history_tab_changed, |app, _tab| app.refresh_history_view());
+    on_kits!(on_history_create_checkpoint, |app, note| app.history_create_checkpoint(note.as_str()));
+    on_kits!(on_history_checkpoint_chosen, |app, idx| app.load_checkpoint_diff(idx.max(0) as usize));
+    on_kits!(on_history_rollback, |app| app.history_rollback_selected());
+    on_kits!(on_history_batch_chosen, |app, idx| {
+        app.history.borrow_mut().current_batch = Some(idx.max(0) as usize);
+        app.window.set_history_current_batch(idx);
+    });
+    on_kits!(on_history_batch_undo, |app, idx| app.history_undo_batch(idx.max(0) as usize));
+    on_kits!(on_history_recovered_chosen, |app, idx| {
+        app.history.borrow_mut().current_recovered = Some(idx.max(0) as usize);
+        app.window.set_history_current_recovered(idx);
+    });
+    on_kits!(on_history_recovered_restore, |app, idx| app.history_recovered_action(idx.max(0) as usize, true));
+    on_kits!(on_history_recovered_discard, |app, idx| app.history_recovered_action(idx.max(0) as usize, false));
+    on_kits!(on_history_close, |app| app.switch_view("editor"));
+
+    // Backup, Restore, Kit Relocate, Obsidian Vault & Agency Packages (H-29 / #7 / H-07)
+    on_kits!(on_backup_browse, |app| app.browse_backup_destination());
+    on_kits!(on_backup_run, |app, dry| app.run_project_backup(dry));
+    on_kits!(on_restore_browse, |app| app.browse_restore_archive());
+    on_kits!(on_restore_run, |app, dry| app.run_project_restore(dry));
+    on_kits!(on_relocate_browse, |app| app.browse_relocate_kit());
+    on_kits!(on_relocate_run, |app| app.run_relocate_kit());
+    on_kits!(on_obsidian_export_browse, |app| app.browse_obsidian_export());
+    on_kits!(on_obsidian_export_run, |app, dry| app.run_obsidian_export(dry));
+    on_kits!(on_obsidian_import_browse, |app| app.browse_obsidian_import());
+    on_kits!(on_obsidian_import_run, |app, dry| app.run_obsidian_import(dry));
+    on_kits!(on_agency_import_open, |app| app.open_action_form("package_import"));
+    on_kits!(on_agency_export_open, |app| app.open_action_form("package_export"));
+    on_kits!(on_sync_export_open, |app| app.open_action_form("sync_bundle_export"));
+    on_kits!(on_sync_inspect_open, |app| app.open_action_form("sync_bundle_inspect"));
+    on_kits!(on_sync_import_open, |app| app.open_action_form("sync_bundle_import"));
+    on_kits!(on_backup_close, |app| app.switch_view("editor"));
     // The review column (H-15, H-16).
     let weak = Rc::downgrade(&app);
     window.on_qa_finding_chosen(move |index| {
@@ -1811,6 +2408,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = options.selftest.clone() {
         let dir = std::path::absolute(&dir).unwrap_or(dir);
         selftest::run(app.clone(), dir, options.journeys.clone(), selftest_failed.clone());
+    } else if let Some(out_dir) = options.screenshots.clone() {
+        let out_dir = std::path::absolute(&out_dir).unwrap_or(out_dir);
+        screenshots::run(app.clone(), out_dir);
     }
     slint::run_event_loop()?;
     if housecat_core::secrets::is_isolated() {

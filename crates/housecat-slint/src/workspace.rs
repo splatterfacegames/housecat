@@ -93,6 +93,7 @@ pub struct FormField {
     pub required: bool,
     pub label: String,
     pub hint: &'static str,
+    pub kind: &'static str,
 }
 
 /// A registry action's result as a person reads it: one line per top-level
@@ -290,6 +291,7 @@ impl Workspace {
     /// What the action form must ask for: every argument of `id` the window
     /// cannot fill in from what is open. Empty when the action can run as is.
     pub fn form_fields(id: &str) -> Vec<FormField> {
+        use housecat_core::services::actions::ParamKind;
         let Some(action) = housecat_core::services::actions::find(id) else {
             return Vec::new();
         };
@@ -307,6 +309,12 @@ impl Workspace {
                     format!("{} (optional)", param.name.replace('_', " "))
                 },
                 hint: param.about,
+                kind: match param.kind {
+                    ParamKind::Path => "path",
+                    ParamKind::Boolean => "bool",
+                    ParamKind::Integer => "int",
+                    _ => "text",
+                },
             })
             .collect()
     }
@@ -337,7 +345,6 @@ impl Workspace {
                 Some(Context::Segment) => Some(
                     self.segments.get(self.active_row).map(|segment| segment.id).ok_or("Open a line first.")?,
                 ),
-                Some(_) => return Err(format!("{} needs more than the window can supply.", action.spec.title)),
                 None => None,
             };
             if let Some(id) = context {
@@ -494,9 +501,9 @@ impl Workspace {
         )
     }
 
-    /// Who speaks `segment` and in which phase, for the grid: "Mika · Before
-    /// the fire", the raw tag when it resolves to no character, or nothing.
-    pub fn speaker_label(&self, segment: &Segment) -> String {
+    /// Who speaks `segment` and in which phase, split for the SpeakerBadge chip:
+    /// `(speaker_name, phase_name, deterministic_color_index)`.
+    pub fn speaker_parts(&self, segment: &Segment) -> (String, String, i32) {
         let name = |id: Uuid, character: bool| -> Option<String> {
             if let Some(known) = self.voice_names.borrow().get(&id) {
                 return Some(known.clone());
@@ -514,9 +521,51 @@ impl Workspace {
             .and_then(|id| name(id, true))
             .or_else(|| segment.speaker_raw.clone())
             .unwrap_or_default();
-        match segment.phase_id.and_then(|id| name(id, false)) {
-            Some(phase) if !who.is_empty() => format!("{who} · {phase}"),
-            _ => who,
+        let phase = segment
+            .phase_id
+            .and_then(|id| name(id, false))
+            .unwrap_or_default();
+        let color = who.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32)) as i32;
+        (who, phase, color)
+    }
+
+    /// Who speaks `segment` and in which phase, for the grid: "Mika · Before
+    /// the fire", the raw tag when it resolves to no character, or nothing.
+    pub fn speaker_label(&self, segment: &Segment) -> String {
+        let (who, phase, _) = self.speaker_parts(segment);
+        if !who.is_empty() && !phase.is_empty() {
+            format!("{who} · {phase}")
+        } else {
+            who
+        }
+    }
+
+    /// Short Byron chunk badge if this segment carries a Byron chunk id in metadata.
+    pub fn chunk_badge(&self, segment: &Segment) -> String {
+        let Some(chunk) = segment.metadata.properties.get("byron_chunk_id").filter(|c| !c.is_empty()) else {
+            return String::new();
+        };
+        if chunk.len() > 10 {
+            format!("chunk {}…{}", &chunk[..4], &chunk[chunk.len() - 2..])
+        } else {
+            format!("chunk {chunk}")
+        }
+    }
+
+    /// Short origin cue for the Source header ("ch02/market · line 214").
+    pub fn segment_origin(&self, segment: &Segment) -> String {
+        let origin = segment
+            .metadata
+            .properties
+            .get("origin")
+            .or_else(|| segment.metadata.properties.get("byron_position"))
+            .or(segment.metadata.context_group.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        if origin.is_empty() {
+            format!("Line {}", segment.index + 1)
+        } else {
+            format!("{origin} · line {}", segment.index + 1)
         }
     }
 
