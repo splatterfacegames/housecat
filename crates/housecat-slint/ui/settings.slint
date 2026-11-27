@@ -51,14 +51,17 @@ export component SettingsDialog inherits Modal {
             spacing: Theme.space-3;
 
             // Tab switcher matching H-42.png
-            SegmentedControl {
-                label: "Settings section";
-                value <=> root.active-tab;
-                options: [
-                    { id: "editor", label: "Editor", icon: Icons.pencil },
-                    { id: "mt", label: "Machine translation", icon: Icons.key },
-                    { id: "cli", label: "Command line", icon: Icons.settings },
-                ];
+            HorizontalLayout {
+                alignment: start;
+                SegmentedControl {
+                    label: "Settings section";
+                    value <=> root.active-tab;
+                    options: [
+                        { id: "editor", label: "Editor", icon: Icons.pencil },
+                        { id: "mt", label: "Machine translation", icon: Icons.key },
+                        { id: "cli", label: "Command line", icon: Icons.settings },
+                    ];
+                }
             }
 
             // Tab 1: Editor appearance & typography
