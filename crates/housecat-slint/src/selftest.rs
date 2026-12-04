@@ -301,6 +301,7 @@ const STEPS: &[Step] = &[
     step("H-10", "each form is saved on its own; a general form without the number is flagged", plural_forms_are_saved_and_checked),
     step("H-10", "with the number back the entry is ready, and the preview picks the right form per count", plural_preview_with_counts),
     step("H-10", "the check is in the palette and export writes every form back", plural_check_and_export),
+    step("H-10", "an ICU message opens as its branches, edits on its own and exports as ICU", icu_branches_edit_and_export),
     step("H-42", "Ctrl+, opens Settings on the stored settings, with no key stored", settings_open_by_key),
     step("H-42", "Save puts a typed key in the credential store, never in the settings, and applies the theme", settings_store_a_key),
     step("H-42", "Cancel discards a typed key", settings_cancel_discards),
@@ -322,6 +323,56 @@ const STEPS: &[Step] = &[
 
 
 const PLURAL_PO: &str = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"%d 個の提灯を見つけた\"\nmsgid_plural \"%d 個の提灯を見つけた\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n";
+
+const ICU_JSON: &str = "{\n  \"lanterns\": \"{count, plural, one {# lantern} other {# lanterns}}\"\n}\n";
+
+fn icu_branches_edit_and_export(app: &App, dir: &Path) -> Result<String, String> {
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let file = project.path.join("lanterns.json");
+    std::fs::write(&file, ICU_JSON).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    open_named_file(app, "lanterns.json")?;
+    app.window.invoke_row_selected(0);
+
+    let forms: Vec<String> = app.window.get_plural_forms().iter().map(|form| form.label.to_string()).collect();
+    check(forms == ["count · one", "count · other"], format!("the ICU branches shown are {forms:?}"))?;
+    let sources: Vec<String> = app.window.get_plural_forms().iter().map(|form| form.source.to_string()).collect();
+    check(sources == ["# lantern", "# lanterns"], format!("the branch sources are {sources:?}"))?;
+    check(plural_notes(app).iter().any(|note| note.contains("missing")), "empty target branches are not flagged")?;
+
+    save_form(app, 0, "one lantern");
+    let editor = app.window.get_target_text().to_string();
+    check(editor == "{count, plural, one {one lantern} other {}}", format!("the target editor holds {editor:?}"))?;
+    let notes = plural_notes(app);
+    check(notes.iter().any(|note| note.contains("other") && note.contains("empty")), "the empty other branch is not flagged: {notes:?}")?;
+
+    save_form(app, 1, "# lanterns");
+    let notes = plural_notes(app);
+    check(notes.first().is_some_and(|note| note.starts_with("Every form")), "the branches are not ready: {notes:?}")?;
+    for wanted in ["count 0: 0 lanterns", "count 1: one lantern", "count 5: 5 lanterns"] {
+        check(notes.iter().any(|note| note == wanted), format!("no {wanted:?} in {notes:?}"))?;
+    }
+
+    let file_id = app.workspace.borrow().current_file().map(|file| file.id).ok_or("no file open")?;
+    let out = dir.join("lanterns.en.json");
+    app.workspace
+        .borrow()
+        .action("file_export", serde_json::json!({ "file_id": file_id, "output_path": out }))?;
+    let written = std::fs::read_to_string(&out).map_err(|error| error.to_string())?;
+    let exported: serde_json::Value = serde_json::from_str(&written).map_err(|error| error.to_string())?;
+    let message = exported["lanterns"].as_str().ok_or("the export has no lanterns message")?;
+    check(
+        message == "{count, plural, one {one lantern} other {# lanterns}}",
+        format!("the exported ICU is {message:?}"),
+    )?;
+    let blocks = housecat_core::core::icu::parse_icu(message).map_err(|error| error.to_string())?;
+    check(blocks.len() == 1 && blocks[0].branches.len() == 2, format!("the export parses as {blocks:?}"))?;
+    Ok(format!("{forms:?}; {notes:?}; exported {message}"))
+}
 
 fn plural_notes(app: &App) -> Vec<String> {
     app.window.get_plural_notes().iter().map(|note| note.to_string()).collect()

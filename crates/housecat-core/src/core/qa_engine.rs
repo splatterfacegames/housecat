@@ -12,8 +12,7 @@ use super::terminology::{
     TerminologyRecognitionRequest, TerminologyRecognizer,
 };
 use crate::models::{
-    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
-    VoiceScope,
+    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan, VoiceScope,
 };
 
 /// Immutable glossary and language context for terminology-aware QA checks.
@@ -113,13 +112,22 @@ pub fn protected_spans(text: &str) -> Vec<ProtectedSpan> {
         (&PRINTF_PATTERN, ProtectedKind::Placeholder),
     ];
     for (pattern, kind) in patterns {
-        let Some(pattern) = pattern.as_ref() else { continue };
+        let Some(pattern) = pattern.as_ref() else {
+            continue;
+        };
         for hit in pattern.find_iter(text) {
             let matched = hit.as_str();
-            if kind == ProtectedKind::Placeholder && (matched.chars().any(char::is_whitespace) || matched == "%%") {
+            if kind == ProtectedKind::Placeholder
+                && (matched.chars().any(char::is_whitespace) || matched == "%%")
+            {
                 continue;
             }
-            found.push(ProtectedSpan { start: hit.start(), end: hit.end(), kind, text: matched.to_string() });
+            found.push(ProtectedSpan {
+                start: hit.start(),
+                end: hit.end(),
+                kind,
+                text: matched.to_string(),
+            });
         }
     }
     found.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
@@ -135,16 +143,21 @@ pub fn protected_spans(text: &str) -> Vec<ProtectedSpan> {
 /// The source's tags and placeholders the target does not have yet, in source
 /// order. A tag that occurs twice in the source is wanted twice.
 pub fn missing_protected(source: &str, target: &str) -> Vec<ProtectedSpan> {
-    let mut present: Vec<String> = protected_spans(target).into_iter().map(|span| span.text).collect();
+    let mut present: Vec<String> = protected_spans(target)
+        .into_iter()
+        .map(|span| span.text)
+        .collect();
     protected_spans(source)
         .into_iter()
-        .filter(|wanted| match present.iter().position(|have| *have == wanted.text) {
-            Some(index) => {
-                present.swap_remove(index);
-                false
-            }
-            None => true,
-        })
+        .filter(
+            |wanted| match present.iter().position(|have| *have == wanted.text) {
+                Some(index) => {
+                    present.swap_remove(index);
+                    false
+                }
+                None => true,
+            },
+        )
         .collect()
 }
 
@@ -345,9 +358,7 @@ impl QaEngine {
             // absence of one. `Some("")` asserted a target that does not exist;
             // `None` says what is true. The recognizer produces no target hits
             // for either, so no finding changes — only the claim does.
-            target: segment
-                .target_present
-                .then_some(segment.target.as_str()),
+            target: segment.target_present.then_some(segment.target.as_str()),
             source_locale: context.source_locale,
             target_locale: context.target_locale,
             snapshot: context.snapshot,
@@ -579,7 +590,10 @@ impl QaEngine {
         };
 
         let scope_of = |segment: &Segment| -> VoiceScope {
-            scopes.get(&segment.id).cloned().unwrap_or_else(VoiceScope::none)
+            scopes
+                .get(&segment.id)
+                .cloned()
+                .unwrap_or_else(VoiceScope::none)
         };
 
         let mut buckets: Vec<Vec<&'a Segment>> = Vec::new();
@@ -1028,6 +1042,39 @@ impl QaEngine {
         rule: &QaRule,
         segment: &Segment,
     ) -> Option<QaIssue> {
+        // ICU MessageFormat: validate the whole branch structure, not just
+        // placeholders. A malformed block must not fall through to the Java
+        // check below, which would read its numeric argument as a `{0}`.
+        if super::icu::mentions_icu(&segment.source) || super::icu::mentions_icu(&segment.target) {
+            let plural_rule = self
+                .target_locale
+                .as_deref()
+                .and_then(crate::services::plurals::rule_for);
+            let findings = super::icu::validate_icu(&segment.source, &segment.target, plural_rule);
+            if !findings.is_empty() {
+                return Some(QaIssue {
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    category: rule.category,
+                    severity: rule.severity,
+                    message: format!("ICU MessageFormat: {}", findings.join(" ")),
+                    source_span: None,
+                    target_span: None,
+                    suggestion: Some(
+                        "Edit the branches in the plural pane so the target has the target \
+                         language's required forms, matching select options and the count"
+                            .to_string(),
+                    ),
+                    auto_fixable: false,
+                });
+            }
+            if super::icu::has_icu_block(&segment.source)
+                || super::icu::has_icu_block(&segment.target)
+            {
+                return None;
+            }
+        }
+
         // Java MessageFormat: {0}, {1}, {0,number}, {1,date}, etc.
         let mf_pattern = MESSAGEFORMAT_PATTERN.as_ref()?;
 
@@ -1144,11 +1191,10 @@ impl QaEngine {
         // better than asserting a mismatch it cannot prove.
         let source_convention = NumberConvention::for_locale(self.source_locale.as_deref());
         let target_convention = NumberConvention::for_locale(self.target_locale.as_deref());
-        let (source_convention, target_convention) =
-            match (source_convention, target_convention) {
-                (Some(source), Some(target)) => (source, target),
-                _ => (NumberConvention::DigitsOnly, NumberConvention::DigitsOnly),
-            };
+        let (source_convention, target_convention) = match (source_convention, target_convention) {
+            (Some(source), Some(target)) => (source, target),
+            _ => (NumberConvention::DigitsOnly, NumberConvention::DigitsOnly),
+        };
 
         let source_normalized: Vec<String> = source_nums
             .iter()
@@ -1858,8 +1904,10 @@ mod tests {
     #[test]
     fn protected_spans_are_the_tags_and_placeholders_in_order() {
         let text = "Press <b>{key}</b> to pay %1$d of %s (100% sure, 50%%).";
-        let found: Vec<(&str, ProtectedKind)> =
-            protected_spans(text).iter().map(|span| (&text[span.start..span.end], span.kind)).collect();
+        let found: Vec<(&str, ProtectedKind)> = protected_spans(text)
+            .iter()
+            .map(|span| (&text[span.start..span.end], span.kind))
+            .collect();
         assert_eq!(
             found,
             [
@@ -1882,7 +1930,10 @@ mod tests {
         assert!(protected_spans("No markup here.").is_empty());
         // A placeholder inside a tag belongs to the tag.
         let nested = "<a href=\"{url}\">link</a>";
-        let texts: Vec<String> = protected_spans(nested).into_iter().map(|span| span.text).collect();
+        let texts: Vec<String> = protected_spans(nested)
+            .into_iter()
+            .map(|span| span.text)
+            .collect();
         assert_eq!(texts, ["<a href=\"{url}\">", "</a>"]);
     }
 
@@ -1890,9 +1941,15 @@ mod tests {
     fn missing_protected_counts_repeats_and_keeps_source_order() {
         let source = "<b>{key}</b> and <b>{other}</b>";
         let missing = |target: &str| -> Vec<String> {
-            missing_protected(source, target).into_iter().map(|span| span.text).collect()
+            missing_protected(source, target)
+                .into_iter()
+                .map(|span| span.text)
+                .collect()
         };
-        assert_eq!(missing(""), ["<b>", "{key}", "</b>", "<b>", "{other}", "</b>"]);
+        assert_eq!(
+            missing(""),
+            ["<b>", "{key}", "</b>", "<b>", "{other}", "</b>"]
+        );
         assert_eq!(missing("<b>{key}</b>"), ["<b>", "{other}", "</b>"]);
         assert_eq!(missing("{other}<b></b>{key}<b></b>"), Vec::<String>::new());
         // What QA's missing-tag rule reports is a subset of this.
@@ -1971,10 +2028,7 @@ mod tests {
 
         let batch = engine.check_batch(&segments);
         assert!(
-            batch
-                .results
-                .iter()
-                .all(|result| result.issues.is_empty()),
+            batch.results.iter().all(|result| result.issues.is_empty()),
             "{:?}",
             batch.results
         );
@@ -2047,7 +2101,11 @@ mod tests {
                 .target_span
                 .unwrap_or_else(|| panic!("expected a target span for {target:?}"));
             // Slicing is the assertion: a mid-scalar span panics here.
-            assert_eq!(&segment.target[span.start..span.end], expected, "{target:?}");
+            assert_eq!(
+                &segment.target[span.start..span.end],
+                expected,
+                "{target:?}"
+            );
         }
     }
 
@@ -2115,7 +2173,12 @@ mod tests {
         }
     }
 
-    fn number_finding(source_locale: &str, target_locale: &str, source: &str, target: &str) -> bool {
+    fn number_finding(
+        source_locale: &str,
+        target_locale: &str,
+        source: &str,
+        target: &str,
+    ) -> bool {
         let engine = QaEngine::new(number_profile()).with_locales(source_locale, target_locale);
         has_rule(
             &engine.check_segment(&make_segment_with_target(source, target)),
@@ -2252,7 +2315,11 @@ mod tests {
     fn one_voice_saying_the_same_line_two_ways_is_still_inconsistent() {
         let batch = batch_with_voice(vec![
             voiced("I hate it.", "嫌い。", VoiceScope::new("miyako", "p3")),
-            voiced("I hate it.", "だいっきらい！", VoiceScope::new("miyako", "p3")),
+            voiced(
+                "I hate it.",
+                "だいっきらい！",
+                VoiceScope::new("miyako", "p3"),
+            ),
         ]);
         assert!(
             batch.results.iter().all(|result| {
@@ -2270,7 +2337,11 @@ mod tests {
         // makes for every legacy row.
         let unattributed = batch_with_voice(vec![
             voiced("I hate it.", "嫌い。", VoiceScope::none()),
-            voiced("I hate it.", "だいっきらい！", VoiceScope::new("miyako", "p3")),
+            voiced(
+                "I hate it.",
+                "だいっきらい！",
+                VoiceScope::new("miyako", "p3"),
+            ),
         ]);
         assert!(unattributed.results.iter().all(|result| {
             result

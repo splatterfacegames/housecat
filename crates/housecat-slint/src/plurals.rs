@@ -49,19 +49,31 @@ impl Plurals {
         }
     }
 
-    /// Each form's label: "Form 0, other" or "Form 1, unused".
+    /// Each form's label: "Form 0, other" for PO, or the ICU branch's
+    /// `argument · selector`.
     pub fn label(&self, index: usize) -> String {
         self.unit
             .as_ref()
             .and_then(|unit| unit.forms.get(index))
-            .map(|form| format!("Form {}, {}", form.index, form.name))
+            .map(|form| {
+                if form.kind == "icu" {
+                    form.name.clone()
+                } else {
+                    format!("Form {}, {}", form.index, form.name)
+                }
+            })
             .unwrap_or_default()
     }
 
-    /// The source a form translates: the singular for form 0, the plural
-    /// for the rest.
+    /// The source a form translates. ICU forms carry their own source branch;
+    /// PO uses the singular for form 0 and the plural for the rest.
     pub fn source(&self, index: usize) -> String {
         match &self.unit {
+            Some(unit) if unit.forms.get(index).is_some_and(|form| form.kind == "icu") => unit
+                .forms
+                .get(index)
+                .map(|form| form.source.clone())
+                .unwrap_or_default(),
             Some(unit) if index == 0 => unit.source_one.clone(),
             Some(unit) => unit.source_other.clone(),
             None => String::new(),
@@ -76,19 +88,42 @@ impl Plurals {
             lines.push("Every form this language uses is filled.".to_string());
         }
         for preview in &unit.preview {
-            lines.push(format!("count {}: {}", preview.count, preview.text));
+            if preview.kind == "option" {
+                lines.push(format!("{}: {}", preview.selector, preview.text));
+            } else {
+                lines.push(format!("count {}: {}", preview.count, preview.text));
+            }
         }
         lines
     }
 
-    /// Save form `index` with what was typed, through `segment_variant_edit`.
-    /// Returns what to tell the translator.
+    /// Save form `index` with what was typed: a PO variant through
+    /// `segment_variant_edit`, an ICU branch through
+    /// `segment_icu_branch_edit`. Returns what to tell the translator.
     pub fn save(&self, workspace: &Workspace, index: usize) -> Result<String, String> {
         let unit = self.unit.as_ref().ok_or("This segment has no plural forms.")?;
         let form = unit.forms.get(index).ok_or("There is no such form.")?;
         let text = self.drafts.get(index).cloned().unwrap_or_default();
         if text == form.text {
             return Ok(format!("Form {} is unchanged.", form.index));
+        }
+        if form.kind == "icu" {
+            let argument = form.icu_argument.as_deref().ok_or("This ICU branch has no argument.")?;
+            let selector = form.icu_selector.as_deref().ok_or("This ICU branch has no selector.")?;
+            let result = workspace.action(
+                "segment_icu_branch_edit",
+                serde_json::json!({
+                    "segment_id": unit.segment_id,
+                    "argument": argument,
+                    "selector": selector,
+                    "text": text,
+                    "operation_id": Uuid::new_v4(),
+                }),
+            )?;
+            if result.get("changed").and_then(serde_json::Value::as_bool) == Some(false) {
+                return Err(format!("{} was not saved.", form.name));
+            }
+            return Ok(format!("{} saved", form.name));
         }
         let result = workspace.action(
             "segment_variant_edit",

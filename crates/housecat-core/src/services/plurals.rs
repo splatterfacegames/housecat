@@ -21,6 +21,8 @@ pub struct PluralRule {
     pub language: &'static str,
     pub names: &'static [&'static str],
     pick: fn(u64) -> usize,
+    required: &'static [&'static str],
+    cldr_pick: fn(u64) -> &'static str,
 }
 
 impl PluralRule {
@@ -36,6 +38,18 @@ impl PluralRule {
     /// "one", "other" and so on for form `index`.
     pub fn name(&self, index: usize) -> &'static str {
         self.names.get(index).copied().unwrap_or("unused")
+    }
+
+    /// The CLDR cardinal categories an ICU message for this language must
+    /// carry. Kept apart from gettext's `names`: Russian has three PO forms
+    /// but its ICU messages still need `other`.
+    pub fn required_categories(&self) -> &'static [&'static str] {
+        self.required
+    }
+
+    /// The CLDR cardinal category a count selects for an ICU message.
+    pub fn category_for(&self, count: u64) -> &'static str {
+        (self.cldr_pick)(count)
     }
 }
 
@@ -87,48 +101,166 @@ fn arabic(n: u64) -> usize {
 const ONE: &[&str] = &["other"];
 const TWO: &[&str] = &["one", "other"];
 const THREE: &[&str] = &["one", "few", "many"];
+const FOUR: &[&str] = &["one", "few", "many", "other"];
+const CZECH_CLDR: &[&str] = &["one", "few", "other"];
 const SIX: &[&str] = &["zero", "one", "two", "few", "many", "other"];
 
-/// Language codes, form names, and which form a count takes.
-type Rule = (&'static [&'static str], &'static [&'static str], fn(u64) -> usize);
+fn cldr_only_other(_: u64) -> &'static str {
+    "other"
+}
+fn cldr_one_other(n: u64) -> &'static str {
+    if n == 1 {
+        "one"
+    } else {
+        "other"
+    }
+}
+fn cldr_zero_one_other(n: u64) -> &'static str {
+    if n <= 1 {
+        "one"
+    } else {
+        "other"
+    }
+}
+fn cldr_slavic(n: u64) -> &'static str {
+    if n % 10 == 1 && n % 100 != 11 {
+        "one"
+    } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
+        "few"
+    } else if n.is_multiple_of(10) || (5..=9).contains(&(n % 10)) || (11..=14).contains(&(n % 100))
+    {
+        "many"
+    } else {
+        "other"
+    }
+}
+fn cldr_polish(n: u64) -> &'static str {
+    if n == 1 {
+        "one"
+    } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
+        "few"
+    } else {
+        "many"
+    }
+}
+fn cldr_czech(n: u64) -> &'static str {
+    match n {
+        1 => "one",
+        2..=4 => "few",
+        _ => "other",
+    }
+}
+fn cldr_arabic(n: u64) -> &'static str {
+    match (n, n % 100) {
+        (0, _) => "zero",
+        (1, _) => "one",
+        (2, _) => "two",
+        (_, 3..=10) => "few",
+        (_, 11..=99) => "many",
+        _ => "other",
+    }
+}
+
+/// Language codes, gettext form names, the form a count takes, the CLDR
+/// categories an ICU message needs, and the CLDR category a count takes.
+type Rule = (
+    &'static [&'static str],
+    &'static [&'static str],
+    fn(u64) -> usize,
+    &'static [&'static str],
+    fn(u64) -> &'static str,
+);
 
 const RULES: &[Rule] = &[
-    (&["ja", "zh", "ko", "vi", "th", "id", "ms", "lo", "my"], ONE, only),
     (
-        &["en", "de", "nl", "sv", "da", "no", "nb", "nn", "fi", "et", "it", "es", "el", "hu", "tr", "bg", "ca", "he", "hi"],
+        &["ja", "zh", "ko", "vi", "th", "id", "ms", "lo", "my"],
+        ONE,
+        only,
+        ONE,
+        cldr_only_other,
+    ),
+    (
+        &[
+            "en", "de", "nl", "sv", "da", "no", "nb", "nn", "fi", "et", "it", "es", "el", "hu",
+            "tr", "bg", "ca", "he", "hi",
+        ],
         TWO,
         one_other,
+        TWO,
+        cldr_one_other,
     ),
-    (&["fr", "pt-BR"], TWO, zero_one_other),
-    (&["pt"], TWO, one_other),
-    (&["ru", "uk", "be", "sr", "hr", "bs"], THREE, slavic),
-    (&["pl"], THREE, polish),
-    (&["cs", "sk"], THREE, czech),
-    (&["ar"], SIX, arabic),
+    (
+        &["fr", "pt-BR"],
+        TWO,
+        zero_one_other,
+        TWO,
+        cldr_zero_one_other,
+    ),
+    (&["pt"], TWO, one_other, TWO, cldr_one_other),
+    (
+        &["ru", "uk", "be", "sr", "hr", "bs"],
+        THREE,
+        slavic,
+        FOUR,
+        cldr_slavic,
+    ),
+    (&["pl"], THREE, polish, FOUR, cldr_polish),
+    (&["cs", "sk"], THREE, czech, CZECH_CLDR, cldr_czech),
+    (&["ar"], SIX, arabic, SIX, cldr_arabic),
 ];
 
 const LANGUAGE_NAMES: &[(&str, &str)] = &[
-    ("ja", "Japanese"), ("zh", "Chinese"), ("ko", "Korean"), ("vi", "Vietnamese"), ("th", "Thai"),
-    ("id", "Indonesian"), ("en", "English"), ("de", "German"), ("nl", "Dutch"), ("sv", "Swedish"),
-    ("it", "Italian"), ("es", "Spanish"), ("fr", "French"), ("pt", "Portuguese"), ("ru", "Russian"),
-    ("uk", "Ukrainian"), ("pl", "Polish"), ("cs", "Czech"), ("ar", "Arabic"), ("tr", "Turkish"),
+    ("ja", "Japanese"),
+    ("zh", "Chinese"),
+    ("ko", "Korean"),
+    ("vi", "Vietnamese"),
+    ("th", "Thai"),
+    ("id", "Indonesian"),
+    ("en", "English"),
+    ("de", "German"),
+    ("nl", "Dutch"),
+    ("sv", "Swedish"),
+    ("it", "Italian"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("pt", "Portuguese"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("pl", "Polish"),
+    ("cs", "Czech"),
+    ("ar", "Arabic"),
+    ("tr", "Turkish"),
 ];
 
 /// The plural rule for a language code such as `ja-JP` or `pt-BR`, if this
 /// table knows it.
 pub fn rule_for(code: &str) -> Option<PluralRule> {
     let code = code.trim();
-    let base = code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase();
+    let base = code
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(code)
+        .to_ascii_lowercase();
     let exact = RULES
         .iter()
         .find(|(codes, ..)| codes.iter().any(|c| c.eq_ignore_ascii_case(code)));
-    let found = exact.or_else(|| RULES.iter().find(|(codes, ..)| codes.contains(&base.as_str())))?;
+    let found = exact.or_else(|| {
+        RULES
+            .iter()
+            .find(|(codes, ..)| codes.contains(&base.as_str()))
+    })?;
     let name = LANGUAGE_NAMES
         .iter()
         .find(|(c, _)| *c == base)
         .map_or("This language", |(_, name)| *name);
-    let (_, names, pick) = *found;
-    Some(PluralRule { language: name, names, pick })
+    let (_, names, pick, required, cldr_pick) = *found;
+    Some(PluralRule {
+        language: name,
+        names,
+        pick,
+        required,
+        cldr_pick,
+    })
 }
 
 /// A number placeholder in source or target text: printf (`%d`, `%1$d`,
@@ -141,7 +273,9 @@ pub fn has_number(text: &str) -> bool {
         match bytes[i] {
             b'%' => {
                 let mut j = i + 1;
-                while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'$' || bytes[j] == b'l') {
+                while j < bytes.len()
+                    && (bytes[j].is_ascii_digit() || bytes[j] == b'$' || bytes[j] == b'l')
+                {
                     j += 1;
                 }
                 if j < bytes.len() && matches!(bytes[j], b'd' | b'i' | b'u') {
@@ -170,7 +304,11 @@ pub fn has_number(text: &str) -> bool {
 /// Put a count into a form's text, for the preview.
 pub fn with_count(text: &str, count: u64) -> String {
     let n = count.to_string();
-    let mut out = text.replace("%d", &n).replace("%i", &n).replace("%u", &n).replace('#', &n);
+    let mut out = text
+        .replace("%d", &n)
+        .replace("%i", &n)
+        .replace("%u", &n)
+        .replace('#', &n);
     for name in ["count", "n", "num", "number", "amount", "quantity", "0"] {
         out = out.replace(&format!("{{{name}}}"), &n);
     }
@@ -181,12 +319,25 @@ pub fn with_count(text: &str, count: u64) -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct PluralForm {
     pub variant_id: Uuid,
-    /// `msgstr[N]`'s `N`.
+    /// `msgstr[N]`'s `N`, or the ICU branch's position for an ICU message.
     pub index: u32,
     /// What the target language calls it ("one", "other"), or "unused".
+    /// For ICU this is `argument · selector`, such as `count · one`.
     pub name: String,
     pub text: String,
     pub revision: i64,
+    /// The source branch this form translates. PO forms use the singular for
+    /// form zero and the plural for the rest.
+    #[serde(default)]
+    pub source: String,
+    /// `"po"` for a gettext `msgstr[N]`, `"icu"` for a message branch.
+    #[serde(default)]
+    pub kind: String,
+    /// For ICU forms, the argument and selector to edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icu_argument: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icu_selector: Option<String>,
 }
 
 /// A plural entry: its forms, what is wrong with it, and a preview.
@@ -209,6 +360,14 @@ pub struct PluralPreview {
     pub count: u64,
     pub form: u32,
     pub text: String,
+    /// The ICU branch a plural preview used, or the select option rendered.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selector: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub argument: String,
+    /// `"count"` for plural counts and `"option"` for a select option.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -234,8 +393,8 @@ pub enum PluralError {
 
 const PREVIEW_COUNTS: [u64; 4] = [0, 1, 2, 5];
 
-/// Read one plural entry's forms and check them against `rule`.
-pub fn read_unit(
+/// Read one PO plural entry's forms and check them against `rule`.
+fn read_po_unit(
     db: &Database,
     segment_id: Uuid,
     rule: Option<PluralRule>,
@@ -250,11 +409,22 @@ pub fn read_unit(
             VariantSelector::PoPluralIndex { index } => Some(PluralForm {
                 variant_id: v.variant_id,
                 index,
-                name: rule.map_or_else(|| format!("form {index}"), |r| {
-                    if (index as usize) < r.forms() { r.name(index as usize).to_string() } else { "unused".to_string() }
-                }),
+                name: rule.map_or_else(
+                    || format!("form {index}"),
+                    |r| {
+                        if (index as usize) < r.forms() {
+                            r.name(index as usize).to_string()
+                        } else {
+                            "unused".to_string()
+                        }
+                    },
+                ),
                 text: v.content.text.clone(),
                 revision: v.revision.0,
+                source: String::new(),
+                kind: "po".to_string(),
+                icu_argument: None,
+                icu_selector: None,
             }),
             _ => None,
         })
@@ -264,11 +434,23 @@ pub fn read_unit(
     }
     forms.sort_by_key(|f| f.index);
     let (source_one, source_other) = match &read.unit.format_identity {
-        DocumentUnitKey::PoGettext { msgid, msgid_plural, .. } => {
-            (msgid.clone(), msgid_plural.clone().unwrap_or_else(|| msgid.clone()))
-        }
+        DocumentUnitKey::PoGettext {
+            msgid,
+            msgid_plural,
+            ..
+        } => (
+            msgid.clone(),
+            msgid_plural.clone().unwrap_or_else(|| msgid.clone()),
+        ),
         _ => (String::new(), String::new()),
     };
+    for form in &mut forms {
+        form.source = if form.index == 0 {
+            source_one.clone()
+        } else {
+            source_other.clone()
+        };
+    }
     let mut findings = Vec::new();
     let mut preview = Vec::new();
     let source_counts = has_number(&source_one) || has_number(&source_other);
@@ -310,7 +492,14 @@ pub fn read_unit(
         for count in PREVIEW_COUNTS {
             let index = rule.form_for(count);
             if let Some(form) = forms.iter().find(|f| f.index as usize == index) {
-                preview.push(PluralPreview { count, form: form.index, text: with_count(&form.text, count) });
+                preview.push(PluralPreview {
+                    count,
+                    form: form.index,
+                    text: with_count(&form.text, count),
+                    selector: String::new(),
+                    argument: String::new(),
+                    kind: String::new(),
+                });
             }
         }
     } else {
@@ -331,10 +520,231 @@ pub fn read_unit(
     }))
 }
 
+/// Read one entry's forms: first a PO entry's `msgstr[N]` variants, then an
+/// ICU message's branches. An ordinary segment has neither.
+pub fn read_unit(
+    db: &Database,
+    segment_id: Uuid,
+    rule: Option<PluralRule>,
+) -> Result<Option<PluralUnit>, PluralError> {
+    if let Some(unit) = read_po_unit(db, segment_id, rule)? {
+        return Ok(Some(unit));
+    }
+    read_icu_unit(db, segment_id, rule)
+}
+
+fn source_pair(blocks: &[crate::core::icu::IcuBlock]) -> (String, String) {
+    let Some(block) = blocks.first() else {
+        return (String::new(), String::new());
+    };
+    let one = block
+        .branches
+        .iter()
+        .find(|branch| branch.selector == "one" || branch.selector == "=1")
+        .or_else(|| block.branches.first())
+        .map(|branch| branch.text.clone())
+        .unwrap_or_default();
+    let other = block
+        .branches
+        .iter()
+        .find(|branch| branch.selector == "other")
+        .or_else(|| block.branches.last())
+        .map(|branch| branch.text.clone())
+        .unwrap_or_default();
+    (one, other)
+}
+
+fn matching_block<'a>(
+    blocks: &'a [crate::core::icu::IcuBlock],
+    block: &crate::core::icu::IcuBlock,
+) -> Option<&'a crate::core::icu::IcuBlock> {
+    blocks
+        .iter()
+        .find(|candidate| candidate.argument == block.argument && candidate.kind == block.kind)
+        .or_else(|| {
+            blocks
+                .iter()
+                .find(|candidate| candidate.argument == block.argument)
+        })
+}
+
+fn branch_text<'a>(block: Option<&'a crate::core::icu::IcuBlock>, selector: &str) -> &'a str {
+    block
+        .and_then(|block| {
+            block
+                .branches
+                .iter()
+                .find(|branch| branch.selector == selector)
+        })
+        .map_or("", |branch| branch.text.as_str())
+}
+
+/// Turn a source ICU message into the empty structure a target starts from:
+/// the source's own branches plus every category the target locale requires,
+/// all empty. Prefixes, suffixes, offsets and nested argument text stay where
+/// the source has them until a branch is replaced.
+pub(crate) fn icu_skeleton(
+    source: &str,
+    rule: Option<PluralRule>,
+) -> Result<String, crate::core::icu::IcuError> {
+    use crate::core::icu::{self, IcuKind};
+
+    let blocks = icu::parse_icu(source)?;
+    let mut out = source.to_string();
+    for block in &blocks {
+        for branch in &block.branches {
+            out = icu::replace_branch(&out, &block.argument, &branch.selector, "")?;
+        }
+    }
+    let blanked = icu::parse_icu(&out)?;
+    for block in &blanked {
+        let mut needed: Vec<&str> = Vec::new();
+        if block.kind != IcuKind::Select {
+            needed.extend(rule.map_or(&["other"][..], |rule| rule.required_categories()));
+        } else {
+            needed.push("other");
+        }
+        for selector in needed {
+            if !block
+                .branches
+                .iter()
+                .any(|branch| branch.selector == selector)
+            {
+                out = icu::upsert_branch(&out, &block.argument, selector, "")?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_icu_unit(
+    db: &Database,
+    segment_id: Uuid,
+    rule: Option<PluralRule>,
+) -> Result<Option<PluralUnit>, PluralError> {
+    use crate::core::icu::{self, IcuKind};
+
+    let Some(segment) = SegmentRepository::new(db).get_segment(&segment_id)? else {
+        return Ok(None);
+    };
+    let source_blocks = icu::parse_icu(&segment.source).unwrap_or_default();
+    let target_blocks = icu::parse_icu(&segment.target).unwrap_or_default();
+    if source_blocks.is_empty() && target_blocks.is_empty() {
+        return Ok(None);
+    }
+    let source_epoch =
+        variant::read_unit_variants(db, segment_id)?.map_or(0, |read| read.unit.source_epoch.0);
+    let driving = if source_blocks.is_empty() {
+        &target_blocks
+    } else {
+        &source_blocks
+    };
+
+    let mut forms = Vec::new();
+    for block in driving {
+        let source_block = matching_block(&source_blocks, block);
+        let target_block = matching_block(&target_blocks, block);
+        let mut selectors: Vec<String> = Vec::new();
+        if let Some(source_block) = source_block {
+            selectors.extend(
+                source_block
+                    .branches
+                    .iter()
+                    .map(|branch| branch.selector.clone()),
+            );
+        }
+        if let Some(target_block) = target_block {
+            for branch in &target_block.branches {
+                if !selectors.contains(&branch.selector) {
+                    selectors.push(branch.selector.clone());
+                }
+            }
+        }
+        if block.kind == IcuKind::Select {
+            if !selectors.iter().any(|selector| selector == "other") {
+                selectors.push("other".to_string());
+            }
+        } else {
+            for category in rule.map_or(&["other"][..], |rule| rule.required_categories()) {
+                if !selectors.iter().any(|selector| selector == category) {
+                    selectors.push((*category).to_string());
+                }
+            }
+        }
+
+        for selector in selectors {
+            let source_text = branch_text(source_block, &selector).to_string();
+            let target_text = branch_text(target_block, &selector).to_string();
+            let index = forms.len() as u32;
+            forms.push(PluralForm {
+                variant_id: Uuid::nil(),
+                index,
+                name: format!("{} · {selector}", block.argument),
+                text: target_text,
+                revision: 0,
+                source: source_text,
+                kind: "icu".to_string(),
+                icu_argument: Some(block.argument.clone()),
+                icu_selector: Some(selector),
+            });
+        }
+    }
+    if forms.is_empty() {
+        return Ok(None);
+    }
+
+    let (source_one, source_other) = source_pair(&source_blocks);
+    let findings = icu::validate_icu(&segment.source, &segment.target, rule);
+    let preview_message = if !target_blocks.is_empty() {
+        segment.target.clone()
+    } else if !source_blocks.is_empty() {
+        icu_skeleton(&segment.source, rule).unwrap_or_else(|_| segment.source.clone())
+    } else {
+        segment.target.clone()
+    };
+    let preview = icu::preview_icu(&preview_message, rule)
+        .into_iter()
+        .map(|preview| {
+            let form = forms
+                .iter()
+                .find(|form| {
+                    form.icu_argument.as_deref() == Some(preview.argument.as_str())
+                        && form.icu_selector.as_deref() == Some(preview.selector.as_str())
+                })
+                .map_or(0, |form| form.index);
+            let kind = if preview.count.is_some() {
+                "count"
+            } else {
+                "option"
+            };
+            PluralPreview {
+                count: preview.count.unwrap_or(0),
+                form,
+                text: preview.text,
+                selector: preview.selector,
+                argument: preview.argument,
+                kind: kind.to_string(),
+            }
+        })
+        .collect();
+
+    Ok(Some(PluralUnit {
+        segment_id,
+        source_one,
+        source_other,
+        source_epoch,
+        forms,
+        findings,
+        preview,
+    }))
+}
+
 /// Check every plural entry of a file against its project's target language.
 pub fn check_file(db: &Database, file_id: Uuid) -> Result<PluralReport, PluralError> {
     let projects = ProjectRepository::new(db);
-    let file = projects.get_file(&file_id)?.ok_or(PluralError::NoFile(file_id))?;
+    let file = projects
+        .get_file(&file_id)?
+        .ok_or(PluralError::NoFile(file_id))?;
     let target = projects
         .get_project(&file.project_id)?
         .map(|p| p.target_lang.as_str().to_string())
@@ -350,7 +760,9 @@ pub fn check_file(db: &Database, file_id: Uuid) -> Result<PluralReport, PluralEr
     Ok(PluralReport {
         language: rule.map_or_else(|| target.clone(), |r| r.language.to_string()),
         forms_needed: rule.map_or(0, |r| r.forms()),
-        form_names: rule.map(|r| r.names.iter().map(|n| n.to_string()).collect()).unwrap_or_default(),
+        form_names: rule
+            .map(|r| r.names.iter().map(|n| n.to_string()).collect())
+            .unwrap_or_default(),
         units,
         ready,
     })
@@ -363,20 +775,33 @@ mod tests {
     #[test]
     fn rules_pick_the_form_gettext_would() {
         let ja = rule_for("ja-JP").unwrap();
-        assert_eq!((ja.forms(), ja.form_for(5), ja.language), (1, 0, "Japanese"));
+        assert_eq!(
+            (ja.forms(), ja.form_for(5), ja.language),
+            (1, 0, "Japanese")
+        );
         let en = rule_for("en-US").unwrap();
         assert_eq!((en.form_for(1), en.form_for(0), en.form_for(5)), (0, 1, 1));
         let fr = rule_for("fr").unwrap();
         assert_eq!((fr.form_for(0), fr.form_for(1), fr.form_for(2)), (0, 0, 1));
         let ru = rule_for("ru-RU").unwrap();
-        assert_eq!([1, 2, 5, 11, 21, 22].map(|n| ru.form_for(n)), [0, 1, 2, 2, 0, 1]);
+        assert_eq!(
+            [1, 2, 5, 11, 21, 22].map(|n| ru.form_for(n)),
+            [0, 1, 2, 2, 0, 1]
+        );
         assert_eq!(rule_for("ar").unwrap().forms(), 6);
         assert!(rule_for("xx").is_none());
     }
 
     #[test]
     fn number_placeholders_are_found_and_filled() {
-        for yes in ["%d lanterns", "%1$d found", "{count} lanterns", "{0} items", "# lanterns", "{count, number}"] {
+        for yes in [
+            "%d lanterns",
+            "%1$d found",
+            "{count} lanterns",
+            "{0} items",
+            "# lanterns",
+            "{count, number}",
+        ] {
             assert!(has_number(yes), "{yes}");
         }
         for no in ["lanterns", "%s found", "{name} found", "100%"] {

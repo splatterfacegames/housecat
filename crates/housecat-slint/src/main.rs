@@ -1003,8 +1003,12 @@ impl App {
                 }
                 if let Some(display) = self.model.display_index(row) {
                     self.model.notify.row_changed(display);
+                    // The target is the whole ICU message: the editor must
+                    // show the branch just saved, not the stale text.
+                    self.show_row(display);
+                } else {
+                    self.refresh_plurals(row);
                 }
-                self.refresh_plurals(row);
                 self.window.set_current_announcement(said.as_str().into());
                 drop(self.toasts.success(said));
             }
