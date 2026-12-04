@@ -5,7 +5,7 @@
 //
 // Strictly story/translation vocabulary only (thread, beat, shared scene, kit bound,
 // withheld, load-bearing, foreshadow — never railway terminology).
-import { Theme, Icons, Icon, Label, Paragraph, Announcement, Badge, BadgeTone, BannerTone, CalloutCard, Card, Button, ButtonVariant, ControlSize, SegmentedControl, SplitHandle, SplitOrientation, FitScrollArea, EmptyState, ThreadMap, ThreadGrid, MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand } from "@jethaforge";
+import { Theme, ShellRuntime, Icons, Icon, Label, Paragraph, Announcement, Badge, BadgeTone, BannerTone, CalloutCard, Card, Button, ButtonVariant, ControlSize, SegmentedControl, SplitHandle, SplitOrientation, FitScrollArea, EmptyState, ThreadMap, ThreadGrid, MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand } from "@jethaforge";
 
 export struct StoryInspectorThread {
     title: string,
@@ -145,6 +145,7 @@ export component StoryLinesView inherits Rectangle {
                     // Left/Center: ThreadMap or ThreadGrid
                     Rectangle {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         background: Theme.color.canvas;
                         clip: true;
 
@@ -200,7 +201,9 @@ export component StoryLinesView inherits Rectangle {
 
                     // Right: Scene & Thread Inspector (matching Translator.png & GofKit.png)
                     Rectangle {
-                        width: root.inspector-width;
+                        width: clamp(root.inspector-width, min(260px, max(200px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.25)), min(480px, max(220px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.34)));
+                        horizontal-stretch: 0;
+                        clip: true;
                         background: Theme.color.surface;
                     VerticalLayout {
                         width: 100%;

@@ -31,7 +31,7 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 # jethaForge's Slint shell, pinned by rev (jethaForge main with full design system).
 # The slint line must match the one
 # in that crate's Cargo.toml exactly: same fork, same rev, same features.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "e1db3661ef0846129aa17aaf35da28f9774c14f4" }
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "2be81bdbda6758e36c9c3a713ec955fe0fcab91a" }
 slint = { git = "https://github.com/jethac/slint.git", rev = "769073f182119a8ec012d6b73c5a3271fd35dcc2", default-features = false, features = [
   "std",
   "compat-1-2",

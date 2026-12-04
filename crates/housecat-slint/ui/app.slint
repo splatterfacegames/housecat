@@ -230,6 +230,8 @@ component FormBoolField inherits VerticalLayout {
 }
 
 export component AppWindow inherits WorkspaceShell {
+    min-width: 720px;
+    min-height: 480px;
     preferred-width: 1440px;
     preferred-height: 900px;
     title-text: "HouseCat";
@@ -659,7 +661,8 @@ export component AppWindow inherits WorkspaceShell {
 
             // Left column: Projects & Files
             VerticalLayout {
-                width: root.rail-width;
+                width: clamp(root.rail-width, min(190px, max(150px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.18)), min(340px, max(170px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.24)));
+                horizontal-stretch: 0;
 
                 // Projects pane
                 VerticalLayout {
@@ -753,6 +756,7 @@ export component AppWindow inherits WorkspaceShell {
             // Center column: Segment Grid (top) + Source/Target/Plurals workbench (bottom)
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
 
                 // Top half: Segment Grid
                 VerticalLayout {
@@ -1044,7 +1048,8 @@ export component AppWindow inherits WorkspaceShell {
 
                 // Right column: TM/Concordance + Glossary/QA
                 VerticalLayout {
-                    width: root.inspector-width;
+                    width: clamp(root.inspector-width, min(260px, max(200px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.24)), min(520px, max(220px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.32)));
+                    horizontal-stretch: 0;
 
                     TmPane {
                         height: root.tm-height;
