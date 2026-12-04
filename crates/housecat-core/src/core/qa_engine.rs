@@ -161,6 +161,42 @@ pub fn missing_protected(source: &str, target: &str) -> Vec<ProtectedSpan> {
         .collect()
 }
 
+/// The placeholders a translation must preserve, in order.
+///
+/// A valid ICU block is not one big brace placeholder. Its syntax is read
+/// first, then placeholders are taken from the text outside the block and
+/// from each branch body, where `#` is the plural count placeholder.
+fn placeholder_projection(text: &str) -> Vec<String> {
+    let Some(segments) = super::icu::translatable_segments(text) else {
+        return PLACEHOLDER_PATTERN
+            .as_ref()
+            .map(|pattern| {
+                pattern
+                    .find_iter(text)
+                    .map(|found| found.as_str().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+    };
+    let mut placeholders = Vec::new();
+    let Some(pattern) = PLACEHOLDER_PATTERN.as_ref() else {
+        return placeholders;
+    };
+    for segment in segments {
+        placeholders.extend(
+            pattern
+                .find_iter(&segment.text)
+                .map(|found| found.as_str().to_string()),
+        );
+        if segment.hash_is_placeholder {
+            for _ in 0..super::icu::count_markers(&segment.text) {
+                placeholders.push("#".to_string());
+            }
+        }
+    }
+    placeholders
+}
+
 /// QA Engine for running quality checks
 pub struct QaEngine {
     profile: QaProfile,
@@ -1135,16 +1171,8 @@ impl QaEngine {
     }
 
     fn check_placeholder_mismatch(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let placeholder_pattern_re = PLACEHOLDER_PATTERN.as_ref()?;
-        let source_ph: Vec<&str> = placeholder_pattern_re
-            .find_iter(&segment.source)
-            .map(|m| m.as_str())
-            .collect();
-
-        let target_ph: Vec<&str> = placeholder_pattern_re
-            .find_iter(&segment.target)
-            .map(|m| m.as_str())
-            .collect();
+        let source_ph = placeholder_projection(&segment.source);
+        let target_ph = placeholder_projection(&segment.target);
 
         // Sort for comparison
         let mut source_sorted = source_ph.clone();
@@ -2270,6 +2298,43 @@ mod tests {
         let segment = make_segment_with_target("Hello {name}", "こんにちは");
         let result = engine.check_segment(&segment);
         assert!(result.has_errors());
+    }
+
+    #[test]
+    fn translated_icu_branches_are_not_brace_placeholders() {
+        let engine = QaEngine::new(QaProfile::default());
+        let segment = make_segment_with_target(
+            "{count, plural, one {# lantern} other {# lanterns}}",
+            "{count, plural, one {# lanterne} other {# lanternes}}",
+        );
+        let result = engine.check_segment(&segment);
+        assert!(!result.has_errors(), "{:?}", result.issues);
+
+        let with_name = make_segment_with_target(
+            "{name} has {count, plural, one {# lantern} other {# lanterns}}",
+            "{name} a {count, plural, one {# lanterne} other {# lanternes}}",
+        );
+        let result = engine.check_segment(&with_name);
+        assert!(!result.has_errors(), "{:?}", result.issues);
+    }
+
+    #[test]
+    fn placeholders_inside_icu_branches_are_still_checked() {
+        let engine = QaEngine::new(QaProfile::default());
+        let segment = make_segment_with_target(
+            "{count, plural, one {{name} lantern} other {{name} lanterns}}",
+            "{count, plural, one {{name} lanterne} other {lanternes}}",
+        );
+        let result = engine.check_segment(&segment);
+        assert!(result.has_errors(), "{:?}", result.issues);
+        assert!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "placeholder_mismatch"),
+            "{:?}",
+            result.issues
+        );
     }
 
     fn voiced(source: &str, target: &str, scope: VoiceScope) -> (Segment, VoiceScope) {

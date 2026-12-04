@@ -319,6 +319,7 @@ const STEPS: &[Step] = &[
     step("H-30", "Enter restores the kept draft to its line; Delete discards one", restore_and_discard_drafts),
     step("H-01", "the welcome shows only when there is no project; it sets up a Master TM", first_run_master_tm),
     step("H-01", "the first project is created with the Master TM linked read-only, its own TM and a first checkpoint", first_run_project),
+    step("H-10", "saving an ICU branch writes a pending whole-message draft first instead of letting autosave overwrite the branch", icu_branch_save_flushes_pending_draft),
 ];
 
 
@@ -372,6 +373,51 @@ fn icu_branches_edit_and_export(app: &App, dir: &Path) -> Result<String, String>
     let blocks = housecat_core::core::icu::parse_icu(message).map_err(|error| error.to_string())?;
     check(blocks.len() == 1 && blocks[0].branches.len() == 2, format!("the export parses as {blocks:?}"))?;
     Ok(format!("{forms:?}; {notes:?}; exported {message}"))
+}
+
+fn icu_branch_save_flushes_pending_draft(app: &App, _dir: &Path) -> Result<String, String> {
+    let db = database(app);
+    let project = app.workspace.borrow().current_project().cloned().ok_or("no project is open")?;
+    let file = project.path.join("pending.json");
+    std::fs::write(&file, ICU_JSON).map_err(|error| error.to_string())?;
+    file_io::import_file(&db, project.id, &file, OutsidePlacement::ReferenceInPlace, "desktop:import")
+        .map_err(|error| error.to_string())?;
+    let index = app.window.get_current_project().max(0);
+    app.window.invoke_project_chosen(index);
+    open_named_file(app, "pending.json")?;
+    app.window.invoke_row_selected(0);
+
+    app.window.invoke_plural_form_edited(0, "one lantern".into());
+    let row = app.current_real_row().ok_or("no open row")?;
+    *app.pending.borrow_mut() = Some((
+        row,
+        "{count, plural, one {typed one} other {typed other}}".to_string(),
+    ));
+    app.window.invoke_plural_form_saved(0);
+
+    let target = app
+        .workspace
+        .borrow()
+        .segments
+        .first()
+        .map(|segment| segment.target.clone())
+        .unwrap_or_default();
+    check(
+        target == "{count, plural, one {one lantern} other {typed other}}",
+        format!("the saved target is {target:?}"),
+    )?;
+    check(app.pending.borrow().is_none(), "the stale whole-message draft is still queued")?;
+    let forms: Vec<String> = app
+        .window
+        .get_plural_forms()
+        .iter()
+        .map(|form| form.text.to_string())
+        .collect();
+    check(
+        forms == ["one lantern", "typed other"],
+        format!("the forms hold {forms:?}"),
+    )?;
+    Ok(target)
 }
 
 fn plural_notes(app: &App) -> Vec<String> {

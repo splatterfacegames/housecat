@@ -338,6 +338,10 @@ pub struct PluralForm {
     pub icu_argument: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icu_selector: Option<String>,
+    /// For ICU forms, which block this is among blocks with the same
+    /// argument. Two `{count, plural, ...}` blocks are 0 and 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icu_occurrence: Option<u32>,
 }
 
 /// A plural entry: its forms, what is wrong with it, and a preview.
@@ -425,6 +429,7 @@ fn read_po_unit(
                 kind: "po".to_string(),
                 icu_argument: None,
                 icu_selector: None,
+                icu_occurrence: None,
             }),
             _ => None,
         })
@@ -560,11 +565,15 @@ fn matching_block<'a>(
 ) -> Option<&'a crate::core::icu::IcuBlock> {
     blocks
         .iter()
-        .find(|candidate| candidate.argument == block.argument && candidate.kind == block.kind)
+        .find(|candidate| {
+            candidate.argument == block.argument
+                && candidate.kind == block.kind
+                && candidate.occurrence == block.occurrence
+        })
         .or_else(|| {
-            blocks
-                .iter()
-                .find(|candidate| candidate.argument == block.argument)
+            blocks.iter().find(|candidate| {
+                candidate.argument == block.argument && candidate.occurrence == block.occurrence
+            })
         })
 }
 
@@ -593,7 +602,13 @@ pub(crate) fn icu_skeleton(
     let mut out = source.to_string();
     for block in &blocks {
         for branch in &block.branches {
-            out = icu::replace_branch(&out, &block.argument, &branch.selector, "")?;
+            out = icu::replace_branch_at(
+                &out,
+                &block.argument,
+                block.occurrence,
+                &branch.selector,
+                "",
+            )?;
         }
     }
     let blanked = icu::parse_icu(&out)?;
@@ -610,7 +625,7 @@ pub(crate) fn icu_skeleton(
                 .iter()
                 .any(|branch| branch.selector == selector)
             {
-                out = icu::upsert_branch(&out, &block.argument, selector, "")?;
+                out = icu::upsert_branch_at(&out, &block.argument, block.occurrence, selector, "")?;
             }
         }
     }
@@ -686,6 +701,7 @@ fn read_icu_unit(
                 kind: "icu".to_string(),
                 icu_argument: Some(block.argument.clone()),
                 icu_selector: Some(selector),
+                icu_occurrence: Some(block.occurrence),
             });
         }
     }
@@ -710,6 +726,7 @@ fn read_icu_unit(
                 .find(|form| {
                     form.icu_argument.as_deref() == Some(preview.argument.as_str())
                         && form.icu_selector.as_deref() == Some(preview.selector.as_str())
+                        && form.icu_occurrence == Some(preview.occurrence)
                 })
                 .map_or(0, |form| form.index);
             let kind = if preview.count.is_some() {
@@ -790,6 +807,28 @@ mod tests {
         );
         assert_eq!(rule_for("ar").unwrap().forms(), 6);
         assert!(rule_for("xx").is_none());
+    }
+
+    #[test]
+    fn skeleton_keeps_repeated_blocks_and_exact_branches() {
+        let source =
+            "{count, plural, =0 {Nobody} other {# found}} and {count, plural, other {# sold}}";
+        let skeleton = icu_skeleton(source, rule_for("en")).unwrap();
+        assert_eq!(
+            skeleton,
+            "{count, plural, =0 {} one {} other {}} and {count, plural, one {} other {}}"
+        );
+        let blocks = crate::core::icu::parse_icu(&skeleton).unwrap();
+        assert_eq!(blocks[0].occurrence, 0);
+        assert_eq!(blocks[1].occurrence, 1);
+
+        let findings = crate::core::icu::validate_icu(source, &skeleton, rule_for("en"));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("=0") && finding.contains("empty")),
+            "{findings:?}"
+        );
     }
 
     #[test]

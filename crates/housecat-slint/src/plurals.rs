@@ -6,10 +6,21 @@
 //! with the registry's `segment_variant_edit`, the same call the CLI and MCP
 //! make. Nothing here decides which forms a language needs.
 
-use housecat_core::services::plurals::{self, PluralRule, PluralUnit};
+use housecat_core::services::plurals::{self, PluralForm, PluralRule, PluralUnit};
 use uuid::Uuid;
 
 use crate::workspace::Workspace;
+
+/// Which form a dirty draft belongs to, across a reload of the pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DraftKey {
+    Po(u32),
+    Icu {
+        occurrence: u32,
+        argument: String,
+        selector: String,
+    },
+}
 
 /// The open segment's plural forms, and what has been typed into each.
 #[derive(Default)]
@@ -32,6 +43,42 @@ impl Plurals {
             .map(|unit| unit.forms.iter().map(|form| form.text.clone()).collect())
             .unwrap_or_default();
         Self { unit, rule, drafts }
+    }
+
+    fn key(form: &PluralForm) -> DraftKey {
+        if form.kind == "icu" {
+            DraftKey::Icu {
+                occurrence: form.icu_occurrence.unwrap_or(0),
+                argument: form.icu_argument.clone().unwrap_or_default(),
+                selector: form.icu_selector.clone().unwrap_or_default(),
+            }
+        } else {
+            DraftKey::Po(form.index)
+        }
+    }
+
+    /// Keep what was typed into sibling forms when a reload replaces this
+    /// pane's unit. A saved form's new text wins; an unsaved one follows its
+    /// own branch identity, not its position in the list.
+    pub fn carry_dirty_from(&mut self, previous: &Plurals) {
+        let (Some(previous_unit), Some(unit)) = (&previous.unit, &self.unit) else {
+            return;
+        };
+        for (old_index, old_form) in previous_unit.forms.iter().enumerate() {
+            let Some(old_draft) = previous.drafts.get(old_index) else {
+                continue;
+            };
+            if old_draft == &old_form.text {
+                continue;
+            }
+            let key = Self::key(old_form);
+            let Some(new_index) = unit.forms.iter().position(|form| Self::key(form) == key) else {
+                continue;
+            };
+            if let Some(new_draft) = self.drafts.get_mut(new_index) {
+                *new_draft = old_draft.clone();
+            }
+        }
     }
 
     /// "Japanese uses one form: other." or the like, for the pane's title.
@@ -110,16 +157,17 @@ impl Plurals {
         if form.kind == "icu" {
             let argument = form.icu_argument.as_deref().ok_or("This ICU branch has no argument.")?;
             let selector = form.icu_selector.as_deref().ok_or("This ICU branch has no selector.")?;
-            let result = workspace.action(
-                "segment_icu_branch_edit",
-                serde_json::json!({
-                    "segment_id": unit.segment_id,
-                    "argument": argument,
-                    "selector": selector,
-                    "text": text,
-                    "operation_id": Uuid::new_v4(),
-                }),
-            )?;
+            let mut request = serde_json::json!({
+                "segment_id": unit.segment_id,
+                "argument": argument,
+                "selector": selector,
+                "text": text,
+                "operation_id": Uuid::new_v4(),
+            });
+            if let Some(occurrence) = form.icu_occurrence {
+                request["occurrence"] = serde_json::json!(occurrence);
+            }
+            let result = workspace.action("segment_icu_branch_edit", request)?;
             if result.get("changed").and_then(serde_json::Value::as_bool) == Some(false) {
                 return Err(format!("{} was not saved.", form.name));
             }
@@ -140,5 +188,88 @@ impl Plurals {
             return Err(format!("Form {} was not saved.", form.index));
         }
         Ok(format!("Form {} ({}) saved", form.index, form.name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(index: u32, occurrence: u32, selector: &str, text: &str) -> PluralForm {
+        PluralForm {
+            variant_id: Uuid::nil(),
+            index,
+            name: format!("count · {selector}"),
+            text: text.to_string(),
+            revision: 0,
+            source: format!("# {selector} source"),
+            kind: "icu".to_string(),
+            icu_argument: Some("count".to_string()),
+            icu_selector: Some(selector.to_string()),
+            icu_occurrence: Some(occurrence),
+        }
+    }
+
+    fn unit(forms: Vec<PluralForm>) -> PluralUnit {
+        PluralUnit {
+            segment_id: Uuid::nil(),
+            source_one: String::new(),
+            source_other: String::new(),
+            source_epoch: 0,
+            forms,
+            findings: Vec::new(),
+            preview: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn saving_one_branch_keeps_a_dirty_sibling_draft() {
+        let previous = Plurals {
+            unit: Some(unit(vec![
+                form(0, 0, "one", "# lantern"),
+                form(1, 0, "other", "# lanterns"),
+            ])),
+            rule: None,
+            drafts: vec![
+                "# lanterne (unsaved)".to_string(),
+                "# lantern(e)s".to_string(),
+            ],
+        };
+        let mut loaded = Plurals {
+            unit: Some(unit(vec![
+                form(0, 0, "one", "# lantern"),
+                form(1, 0, "other", "# lantern(e)s"),
+            ])),
+            rule: None,
+            drafts: vec!["# lantern".to_string(), "# lantern(e)s".to_string()],
+        };
+        loaded.carry_dirty_from(&previous);
+        assert_eq!(
+            loaded.drafts,
+            ["# lanterne (unsaved)", "# lantern(e)s"],
+            "the unsaved sibling follows its branch, and the saved branch keeps its new text"
+        );
+    }
+
+    #[test]
+    fn dirty_drafts_follow_occurrence_not_row_position() {
+        let previous = Plurals {
+            unit: Some(unit(vec![
+                form(0, 0, "other", "# found"),
+                form(1, 1, "other", "# sold"),
+            ])),
+            rule: None,
+            drafts: vec!["# trouvés (unsaved)".to_string(), "# sold".to_string()],
+        };
+        let mut loaded = Plurals {
+            unit: Some(unit(vec![
+                form(0, 1, "other", "# sold"),
+                form(1, 0, "other", "# found"),
+            ])),
+            rule: None,
+            drafts: vec!["# sold".to_string(), "# found".to_string()],
+        };
+        loaded.carry_dirty_from(&previous);
+        assert_eq!(loaded.drafts, ["# sold", "# trouvés (unsaved)"]);
     }
 }

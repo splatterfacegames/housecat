@@ -26,8 +26,9 @@ pub(super) const ACTIONS: &[Action] = &[
              `index`, `name`, `text`, `revision`), and what is wrong with it: an empty form, a \
              form the language never uses that is filled, too few forms, or a general form that \
              drops the source's number placeholder. ICU messages appear as their branches with \
-             a `kind` of `icu`, an `icu_argument` and an `icu_selector`. Each entry also has a \
-             preview for counts 0, 1, 2 and 5, or for each select option. Edit a PO form with \
+             a `kind` of `icu`, an `icu_argument`, an `icu_selector`, and an \
+             `icu_occurrence` when the same argument has more than one block. Each entry also \
+             has a preview for counts 0, 1, 2 and 5, or for each select option. Edit a PO form with \
              segment_variant_edit and an ICU branch with segment_icu_branch_edit. Reads only.",
             "H-10",
             &[from_context(
@@ -66,6 +67,13 @@ pub(super) const ACTIONS: &[Action] = &[
                     "selector",
                     ParamKind::Text,
                     "The branch selector, such as `one`, `other`, `=0`, `male`",
+                ),
+                optional(
+                    "occurrence",
+                    ParamKind::Integer,
+                    "Which block to edit when the same argument appears more than once, \\
+                     0-based in message order. Omit it when the argument has one block; \\
+                     file_plural_check reports each form's `icu_occurrence`",
                 ),
                 required(
                     "text",
@@ -112,11 +120,50 @@ fn no_icu(segment_id: uuid::Uuid) -> Failure {
     )
 }
 
+fn resolve_occurrence(
+    message: &str,
+    argument: &str,
+    requested: Option<i64>,
+) -> Result<u32, Failure> {
+    let blocks = icu::parse_icu(message).map_err(invalid_icu)?;
+    let occurrences: Vec<u32> = blocks
+        .iter()
+        .filter(|block| block.argument == argument)
+        .map(|block| block.occurrence)
+        .collect();
+    if let Some(requested) = requested {
+        let occurrence = requested as u32;
+        if occurrences.contains(&occurrence) {
+            return Ok(occurrence);
+        }
+        return Err(Failure::new(
+            format!("`{argument}` has no block occurrence {occurrence}."),
+            format!(
+                "Pass `occurrence` as one of {occurrences:?} for this argument, or read \
+                 file_plural_check's `icu_occurrence` for each form."
+            ),
+        ));
+    }
+    match occurrences.as_slice() {
+        [] => Ok(0),
+        [only] => Ok(*only),
+        _ => Err(Failure::new(
+            format!(
+                "`{argument}` appears in {} blocks, so the branch to edit is ambiguous.",
+                occurrences.len()
+            ),
+            "Pass `occurrence`: 0 for the first block with this argument, 1 for the second, \\
+             and so on. file_plural_check reports each form's `icu_occurrence`.",
+        )),
+    }
+}
+
 fn segment_icu_branch_edit(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
     let segment_id = args.uuid("segment_id");
     let argument = args.text("argument").unwrap_or_default();
     let selector = args.text("selector").unwrap_or_default();
     let text = args.text("text").unwrap_or_default();
+    let requested_occurrence = args.integer_in("occurrence", 0, i64::from(u32::MAX))?;
     let operation_id = OperationId(
         args.opt_uuid("operation_id")
             .unwrap_or_else(uuid::Uuid::new_v4),
@@ -171,7 +218,9 @@ fn segment_icu_branch_edit(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
         ));
     };
 
-    let updated = icu::upsert_branch(&base, argument, selector, text).map_err(invalid_icu)?;
+    let occurrence = resolve_occurrence(&base, argument, requested_occurrence)?;
+    let updated = icu::upsert_branch_at(&base, argument, occurrence, selector, text)
+        .map_err(invalid_icu)?;
     let syntax = icu::validate_syntax(&updated);
     if !syntax.is_empty() {
         return Err(Failure::new(
@@ -209,6 +258,7 @@ fn segment_icu_branch_edit(db: &Db, args: &Args<'_>) -> Result<Value, Failure> {
             result.insert("segment_id".into(), json!(segment_id));
             result.insert("argument".into(), json!(argument));
             result.insert("selector".into(), json!(selector));
+            result.insert("occurrence".into(), json!(occurrence));
             result.insert("target".into(), json!(updated));
             result.insert("changed".into(), json!(value.changed));
             Ok(Value::Object(result))

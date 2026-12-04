@@ -56,6 +56,10 @@ pub struct IcuBlock {
     pub argument: String,
     pub kind: IcuKind,
     pub offset: Option<u32>,
+    /// Which block this is among the message's blocks with the same
+    /// argument, in source order. Two `{count, plural, ...}` blocks are
+    /// occurrence 0 and 1, so editing one cannot overwrite the other.
+    pub occurrence: u32,
     pub branches: Vec<IcuBranch>,
 }
 
@@ -153,7 +157,7 @@ fn apostrophe_end(bytes: &[u8], at: usize, end: usize, hash: bool) -> Option<usi
     if at >= end || bytes[at] != b'\'' {
         return None;
     }
-    let next = (at + 1 < end).then_some(bytes[at + 1]);
+    let next = (at + 1 < end).then(|| bytes[at + 1]);
     if next == Some(b'\'') {
         return Some(at + 2);
     }
@@ -274,6 +278,7 @@ fn parse_style(
                 argument: argument.clone(),
                 kind,
                 offset,
+                occurrence: 0,
                 branches: branches
                     .iter()
                     .map(|branch: &BranchSpan| branch.branch.clone())
@@ -300,7 +305,7 @@ fn parse_style(
         }
         if selector_start == cursor {
             return Err(IcuError::InvalidArgument(
-                text[selector_start..end.min(selector_start + 16)].to_string(),
+                text[selector_start..end].chars().take(16).collect(),
             ));
         }
         let selector = text[selector_start..cursor].to_string();
@@ -381,6 +386,7 @@ fn parse_argument(text: &str, start: usize, end: usize) -> Result<ArgumentAt, Ic
                 argument,
                 kind,
                 offset: None,
+                occurrence: 0,
                 branches: Vec::new(),
             },
             span: Span {
@@ -406,8 +412,13 @@ fn parse_spans(text: &str) -> Result<MessageSpans, IcuError> {
         match bytes[cursor] {
             b'{' => match parse_argument(text, cursor, bytes.len())? {
                 ArgumentAt::Simple(end) => cursor = end,
-                ArgumentAt::Block(block) => {
+                ArgumentAt::Block(mut block) => {
                     cursor = block.span.end;
+                    block.block.occurrence = spans
+                        .blocks
+                        .iter()
+                        .filter(|seen| seen.block.argument == block.block.argument)
+                        .count() as u32;
                     spans.blocks.push(block);
                 }
             },
@@ -469,11 +480,15 @@ pub fn mentions_icu(message: &str) -> bool {
     })
 }
 
-fn find_block<'a>(spans: &'a MessageSpans, argument: &str) -> Option<&'a BlockSpan> {
+fn find_block<'a>(
+    spans: &'a MessageSpans,
+    argument: &str,
+    occurrence: u32,
+) -> Option<&'a BlockSpan> {
     spans
         .blocks
         .iter()
-        .find(|block| block.block.argument == argument)
+        .find(|block| block.block.argument == argument && block.block.occurrence == occurrence)
 }
 
 fn find_branch<'a>(block: &'a BlockSpan, selector: &str) -> Option<&'a BranchSpan> {
@@ -490,10 +505,22 @@ pub fn replace_branch(
     selector: &str,
     new_text: &str,
 ) -> Result<String, IcuError> {
+    replace_branch_at(message, argument, 0, selector, new_text)
+}
+
+/// Replace one branch of the `occurrence`-th block named `argument`.
+pub fn replace_branch_at(
+    message: &str,
+    argument: &str,
+    occurrence: u32,
+    selector: &str,
+    new_text: &str,
+) -> Result<String, IcuError> {
     let spans = parse_spans(message)?;
-    let block = find_block(&spans, argument).ok_or_else(|| IcuError::BlockNotFound {
-        argument: argument.to_string(),
-    })?;
+    let block =
+        find_block(&spans, argument, occurrence).ok_or_else(|| IcuError::BlockNotFound {
+            argument: argument.to_string(),
+        })?;
     let branch = find_branch(block, selector).ok_or_else(|| IcuError::BranchNotFound {
         argument: argument.to_string(),
         selector: selector.to_string(),
@@ -513,12 +540,24 @@ pub fn upsert_branch(
     selector: &str,
     new_text: &str,
 ) -> Result<String, IcuError> {
+    upsert_branch_at(message, argument, 0, selector, new_text)
+}
+
+/// Upsert one branch of the `occurrence`-th block named `argument`.
+pub fn upsert_branch_at(
+    message: &str,
+    argument: &str,
+    occurrence: u32,
+    selector: &str,
+    new_text: &str,
+) -> Result<String, IcuError> {
     let spans = parse_spans(message)?;
-    let block = find_block(&spans, argument).ok_or_else(|| IcuError::BlockNotFound {
-        argument: argument.to_string(),
-    })?;
+    let block =
+        find_block(&spans, argument, occurrence).ok_or_else(|| IcuError::BlockNotFound {
+            argument: argument.to_string(),
+        })?;
     if find_branch(block, selector).is_some() {
-        return replace_branch(message, argument, selector, new_text);
+        return replace_branch_at(message, argument, occurrence, selector, new_text);
     }
 
     let (at, mut insertion) = if let Some(other) = find_branch(block, "other") {
@@ -545,13 +584,7 @@ pub fn upsert_branch(
     Ok(out)
 }
 
-/// Syntax-only checks: balanced braces, closed branches and `other`.
-pub fn validate_syntax(message: &str) -> Vec<String> {
-    let spans = match parse_spans(message) {
-        Ok(spans) => spans,
-        Err(error) => return vec![error.to_string()],
-    };
-    let mut findings = Vec::new();
+fn validate_block_syntax(spans: &MessageSpans, findings: &mut Vec<String>) {
     for block in &spans.blocks {
         if !block
             .branches
@@ -564,7 +597,30 @@ pub fn validate_syntax(message: &str) -> Vec<String> {
                 block.block.kind.as_str()
             ));
         }
+        for branch in &block.branches {
+            if !branch.branch.text.contains('{') {
+                continue;
+            }
+            match parse_spans(&branch.branch.text) {
+                Ok(nested) => validate_block_syntax(&nested, findings),
+                Err(error) => findings.push(format!(
+                    "The `{}` branch of `{}` is not valid ICU: {}.",
+                    branch.branch.selector, block.block.argument, error
+                )),
+            }
+        }
     }
+}
+
+/// Syntax-only checks: balanced braces, closed branches and `other`, including
+/// ICU messages nested inside branch bodies.
+pub fn validate_syntax(message: &str) -> Vec<String> {
+    let spans = match parse_spans(message) {
+        Ok(spans) => spans,
+        Err(error) => return vec![error.to_string()],
+    };
+    let mut findings = Vec::new();
+    validate_block_syntax(&spans, &mut findings);
     findings
 }
 
@@ -581,12 +637,16 @@ fn matching_target_block<'a>(target: &'a MessageSpans, source: &IcuBlock) -> Opt
     target
         .blocks
         .iter()
-        .find(|block| block.block.argument == source.argument && block.block.kind == source.kind)
+        .find(|block| {
+            block.block.argument == source.argument
+                && block.block.kind == source.kind
+                && block.block.occurrence == source.occurrence
+        })
         .or_else(|| {
-            target
-                .blocks
-                .iter()
-                .find(|block| block.block.argument == source.argument)
+            target.blocks.iter().find(|block| {
+                block.block.argument == source.argument
+                    && block.block.occurrence == source.occurrence
+            })
         })
 }
 
@@ -635,23 +695,12 @@ fn has_count_marker(text: &str, argument: &str) -> bool {
 /// syntax, the CLDR categories the target language requires, empty required
 /// branches, a lost count placeholder, and select options that no longer
 /// match the source.
-pub fn validate_icu(source: &str, target: &str, rule: Option<PluralRule>) -> Vec<String> {
-    let mut findings = Vec::new();
-    let source_spans = match parse_spans(source) {
-        Ok(spans) => spans,
-        Err(error) => {
-            findings.push(format!("Source ICU syntax: {error}."));
-            return findings;
-        }
-    };
-    let target_spans = match parse_spans(target) {
-        Ok(spans) => spans,
-        Err(error) => {
-            findings.push(format!("Target ICU syntax: {error}."));
-            return findings;
-        }
-    };
-
+fn validate_icu_level(
+    source_spans: &MessageSpans,
+    target_spans: &MessageSpans,
+    rule: Option<PluralRule>,
+    findings: &mut Vec<String>,
+) {
     for block in &source_spans.blocks {
         if !block
             .branches
@@ -666,10 +715,10 @@ pub fn validate_icu(source: &str, target: &str, rule: Option<PluralRule>) -> Vec
         }
     }
     for block in &target_spans.blocks {
-        let source_has_it = source_spans
-            .blocks
-            .iter()
-            .any(|source| source.block.argument == block.block.argument);
+        let source_has_it = source_spans.blocks.iter().any(|source| {
+            source.block.argument == block.block.argument
+                && source.block.occurrence == block.block.occurrence
+        });
         if !source_has_it
             && !block
                 .branches
@@ -685,7 +734,7 @@ pub fn validate_icu(source: &str, target: &str, rule: Option<PluralRule>) -> Vec
     }
 
     for source_block in &source_spans.blocks {
-        let target_block = matching_target_block(&target_spans, &source_block.block);
+        let target_block = matching_target_block(target_spans, &source_block.block);
         match source_block.block.kind {
             IcuKind::Plural | IcuKind::SelectOrdinal => {
                 let required = required_categories(rule, source_block.block.kind);
@@ -700,6 +749,27 @@ pub fn validate_icu(source: &str, target: &str, rule: Option<PluralRule>) -> Vec
                         Some(branch) if branch.text.trim().is_empty() => findings.push(format!(
                             "The `{}` branch of `{}` is empty.",
                             category, source_block.block.argument
+                        )),
+                        Some(_) => {}
+                    }
+                }
+
+                for source_branch in &source_block.branches {
+                    let selector = source_branch.branch.selector.as_str();
+                    let Some(number) = selector.strip_prefix('=') else {
+                        continue;
+                    };
+                    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                        continue;
+                    }
+                    match target_branch(target_block, selector) {
+                        None => findings.push(format!(
+                            "The `{}` branch is missing from `{}`.",
+                            selector, source_block.block.argument
+                        )),
+                        Some(branch) if branch.text.trim().is_empty() => findings.push(format!(
+                            "The `{}` branch of `{}` is empty.",
+                            selector, source_block.block.argument
                         )),
                         Some(_) => {}
                     }
@@ -753,7 +823,66 @@ pub fn validate_icu(source: &str, target: &str, rule: Option<PluralRule>) -> Vec
                 }
             }
         }
+        for source_branch in &source_block.branches {
+            let target_text = target_branch(target_block, &source_branch.branch.selector)
+                .map_or("", |branch| branch.text.as_str());
+            if source_branch.branch.text.contains('{') || target_text.contains('{') {
+                validate_nested_icu(&source_branch.branch.text, target_text, rule, findings);
+            }
+        }
     }
+}
+
+fn validate_nested_icu(
+    source: &str,
+    target: &str,
+    rule: Option<PluralRule>,
+    findings: &mut Vec<String>,
+) {
+    let source_spans = match parse_spans(source) {
+        Ok(spans) => spans,
+        Err(error) => {
+            findings.push(format!("Source ICU syntax: {error}."));
+            return;
+        }
+    };
+    let target_spans = match parse_spans(target) {
+        Ok(spans) => spans,
+        Err(error) => {
+            findings.push(format!("Target ICU syntax: {error}."));
+            return;
+        }
+    };
+    if source_spans.blocks.is_empty() && target_spans.blocks.is_empty() {
+        return;
+    }
+    validate_icu_level(&source_spans, &target_spans, rule, findings);
+}
+
+/// Validate source and target ICU messages for one target locale.
+///
+/// Findings are sentences for a translator, not machine codes. They cover
+/// syntax, the CLDR categories the target language requires, empty required
+/// branches, a lost count placeholder, exact-count branches, and select
+/// options that no longer match the source. Nested ICU messages are checked
+/// with the same rules.
+pub fn validate_icu(source: &str, target: &str, rule: Option<PluralRule>) -> Vec<String> {
+    let mut findings = Vec::new();
+    let source_spans = match parse_spans(source) {
+        Ok(spans) => spans,
+        Err(error) => {
+            findings.push(format!("Source ICU syntax: {error}."));
+            return findings;
+        }
+    };
+    let target_spans = match parse_spans(target) {
+        Ok(spans) => spans,
+        Err(error) => {
+            findings.push(format!("Target ICU syntax: {error}."));
+            return findings;
+        }
+    };
+    validate_icu_level(&source_spans, &target_spans, rule, &mut findings);
     findings
 }
 
@@ -762,8 +891,87 @@ pub struct IcuPreview {
     pub argument: String,
     pub selector: String,
     pub text: String,
+    /// Which block this is among blocks with the same argument.
+    pub occurrence: u32,
     /// `None` for a select option; the count for a plural/selectordinal form.
     pub count: Option<u64>,
+}
+
+/// A literal piece of a message a translator edits: text outside a block or a
+/// branch body, after nested ICU blocks have been split out as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IcuTextSegment {
+    pub text: String,
+    /// `#` is the count placeholder in this piece.
+    pub hash_is_placeholder: bool,
+}
+
+fn collect_translatable(
+    text: &str,
+    spans: &MessageSpans,
+    hash: bool,
+    out: &mut Vec<IcuTextSegment>,
+) {
+    let mut cursor = 0usize;
+    for block in &spans.blocks {
+        if cursor < block.span.start {
+            out.push(IcuTextSegment {
+                text: text[cursor..block.span.start].to_string(),
+                hash_is_placeholder: hash,
+            });
+        }
+        let branch_hash = hash || block.block.kind != IcuKind::Select;
+        for branch in &block.branches {
+            let branch_text = &text[branch.text_span.start..branch.text_span.end];
+            match parse_spans(branch_text) {
+                Ok(nested) if !nested.blocks.is_empty() => {
+                    collect_translatable(branch_text, &nested, branch_hash, out);
+                }
+                _ => out.push(IcuTextSegment {
+                    text: branch_text.to_string(),
+                    hash_is_placeholder: branch_hash,
+                }),
+            }
+        }
+        cursor = block.span.end;
+    }
+    if cursor < text.len() {
+        out.push(IcuTextSegment {
+            text: text[cursor..].to_string(),
+            hash_is_placeholder: hash,
+        });
+    }
+}
+
+/// Split a message with at least one valid top-level ICU block into the text
+/// pieces QA should read placeholders from, with ICU syntax left out. Returns
+/// `None` when there is no valid top-level block.
+pub(crate) fn translatable_segments(message: &str) -> Option<Vec<IcuTextSegment>> {
+    let spans = parse_spans(message).ok()?;
+    if spans.blocks.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    collect_translatable(message, &spans, false, &mut out);
+    Some(out)
+}
+
+/// How many `#` count placeholders `text` has, ignoring quoted ones.
+pub(crate) fn count_markers(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+    while cursor < bytes.len() {
+        if let Some(after) = apostrophe_end(bytes, cursor, bytes.len(), true) {
+            cursor = after;
+            continue;
+        }
+        if bytes[cursor] == b'#' {
+            count += 1;
+        }
+        cursor += 1;
+    }
+    count
 }
 
 fn render_text(text: &str, count: Option<u64>, argument: &str, hash: bool) -> String {
@@ -777,7 +985,7 @@ fn render_text(text: &str, count: Option<u64>, argument: &str, hash: bool) -> St
                 cursor += 2;
                 continue;
             }
-            let next = (cursor + 1 < bytes.len()).then_some(bytes[cursor + 1]);
+            let next = (cursor + 1 < bytes.len()).then(|| bytes[cursor + 1]);
             let quotes = matches!(next, Some(b'{') | Some(b'}')) || (hash && next == Some(b'#'));
             if quotes {
                 let end = apostrophe_end(bytes, cursor, bytes.len(), hash).unwrap_or(bytes.len());
@@ -851,6 +1059,7 @@ pub fn preview_icu(message: &str, rule: Option<PluralRule>) -> Vec<IcuPreview> {
                         argument: block.block.argument.clone(),
                         selector,
                         text: render_text(&text, Some(effective), &block.block.argument, true),
+                        occurrence: block.block.occurrence,
                         count: Some(count),
                     });
                 }
@@ -861,6 +1070,7 @@ pub fn preview_icu(message: &str, rule: Option<PluralRule>) -> Vec<IcuPreview> {
                         argument: block.block.argument.clone(),
                         selector: branch.branch.selector.clone(),
                         text: render_text(&branch.branch.text, None, &block.block.argument, false),
+                        occurrence: block.block.occurrence,
                         count: None,
                     });
                 }
@@ -1010,5 +1220,119 @@ mod tests {
         assert_eq!(previews[0].selector, "female");
         assert_eq!(previews[0].text, "She");
         assert_eq!(previews[0].count, None);
+    }
+
+    #[test]
+    fn a_trailing_apostrophe_is_prose_not_a_panic() {
+        assert_eq!(apostrophe_end(b"'", 0, 1, false), None);
+        assert_eq!(apostrophe_end(b"don't", 4, 5, false), None);
+        let parsed = parse_icu_message("{count, plural, other {x}}'").unwrap();
+        assert_eq!(parsed.suffix, "'");
+        assert_eq!(render_text("don't", None, "count", false), "don't");
+    }
+
+    #[test]
+    fn a_multibyte_selector_error_does_not_split_a_character() {
+        let error = parse_icu("{count, plural, {日本語🎌の}}").unwrap_err();
+        match error {
+            IcuError::InvalidArgument(excerpt) => assert_eq!(excerpt, "{日本語🎌の}}"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn repeated_arguments_are_separate_occurrences() {
+        let message = "{count, plural, other {# found}} and {count, plural, other {# sold}}";
+        let blocks = parse_icu(message).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].occurrence, 0);
+        assert_eq!(blocks[1].occurrence, 1);
+
+        let first = replace_branch_at(message, "count", 0, "other", "# found!").unwrap();
+        assert_eq!(
+            first,
+            "{count, plural, other {# found!}} and {count, plural, other {# sold}}"
+        );
+        let second = replace_branch_at(message, "count", 1, "other", "# sold!").unwrap();
+        assert_eq!(
+            second,
+            "{count, plural, other {# found}} and {count, plural, other {# sold!}}"
+        );
+        assert!(replace_branch_at(message, "count", 2, "other", "x").is_err());
+    }
+
+    #[test]
+    fn placeholder_projection_reads_branch_text_without_icu_syntax() {
+        let segments = translatable_segments(
+            "You found {count, plural, one {# lantern for {name}} other {# lanterns}}!",
+        )
+        .unwrap();
+        let texts: Vec<&str> = segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            ["You found ", "# lantern for {name}", "# lanterns", "!"]
+        );
+        assert!(!segments[0].hash_is_placeholder);
+        assert!(segments[1].hash_is_placeholder);
+        assert!(segments[2].hash_is_placeholder);
+        assert!(!segments[3].hash_is_placeholder);
+        assert_eq!(count_markers(&segments[1].text), 1);
+        assert!(translatable_segments("plain {name}").is_none());
+    }
+
+    #[test]
+    fn nested_icu_is_validated_recursively() {
+        let source = "{count, plural, one {{gender, select, male {He} other {They}}} other {{gender, select, male {He} other {They}}}}";
+        let target = "{count, plural, one {{gender, select, male {Il}}} other {{gender, select, male {Il} other {Iel}}}}";
+        let syntax = validate_syntax(target);
+        assert!(
+            syntax
+                .iter()
+                .any(|finding| finding.contains("gender") && finding.contains("other")),
+            "{syntax:?}"
+        );
+        let findings = validate_icu(source, target, rule_for("en"));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("gender") && finding.contains("other")),
+            "{findings:?}"
+        );
+
+        let source_bad = "{count, plural, other {{gender, select, male {He}}}}";
+        let findings = validate_icu(source_bad, source_bad, rule_for("en"));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("source") && finding.contains("gender")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn exact_count_branches_must_be_present_and_filled() {
+        let en = rule_for("en").unwrap();
+        let source = "{count, plural, =0 {Nobody} =1 {Just you} one {# person} other {# people}}";
+        let findings = validate_icu(
+            source,
+            "{count, plural, =0 {} one {# person} other {# people}}",
+            Some(en),
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("=0") && finding.contains("empty")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("=1") && finding.contains("missing")),
+            "{findings:?}"
+        );
+        assert!(validate_icu(source, source, Some(en)).is_empty());
     }
 }

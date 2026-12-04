@@ -315,6 +315,77 @@ fn icu_branches_are_checked_and_edited_on_their_own() {
 }
 
 #[test]
+fn repeated_icu_arguments_are_edited_by_occurrence() {
+    let w = world("en");
+    let (file_id, segment_id) = import_json(
+        &w,
+        "repeated.json",
+        r#"{"line":"{count, plural, other {# found}} and {count, plural, other {# sold}}"}"#,
+    );
+
+    let report = run(&w, "file_plural_check", json!({ "file_id": file_id })).unwrap();
+    let forms = report["units"][0]["forms"].as_array().unwrap();
+    let occurrences: Vec<u64> = forms
+        .iter()
+        .map(|form| form["icu_occurrence"].as_u64().unwrap())
+        .collect();
+    assert_eq!(occurrences, [0, 0, 1, 1], "{forms:?}");
+
+    let ambiguous = run(
+        &w,
+        "segment_icu_branch_edit",
+        json!({
+            "segment_id": segment_id,
+            "argument": "count",
+            "selector": "other",
+            "text": "# trouvés",
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .unwrap_err();
+    assert!(ambiguous.error.contains("ambiguous"), "{ambiguous:?}");
+    assert!(ambiguous.next.contains("occurrence"), "{ambiguous:?}");
+
+    let second = run(
+        &w,
+        "segment_icu_branch_edit",
+        json!({
+            "segment_id": segment_id,
+            "argument": "count",
+            "selector": "other",
+            "text": "# vendus",
+            "occurrence": 1,
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(second["occurrence"], 1, "{second}");
+    assert_eq!(
+        stored_segment(&w, segment_id).target,
+        "{count, plural, one {} other {}} and {count, plural, one {} other {# vendus}}"
+    );
+
+    let first = run(
+        &w,
+        "segment_icu_branch_edit",
+        json!({
+            "segment_id": segment_id,
+            "argument": "count",
+            "selector": "other",
+            "text": "# trouvés",
+            "occurrence": 0,
+            "operation_id": Uuid::new_v4(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(first["occurrence"], 0, "{first}");
+    assert_eq!(
+        stored_segment(&w, segment_id).target,
+        "{count, plural, one {} other {# trouvés}} and {count, plural, one {} other {# vendus}}"
+    );
+}
+
+#[test]
 fn icu_select_branches_seed_every_source_option() {
     let w = world("fr");
     let (file_id, segment_id) = import_json(
