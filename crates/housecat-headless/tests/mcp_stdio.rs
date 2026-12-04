@@ -121,6 +121,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "segment_variants",
     "segment_variant_edit",
     "file_plural_check",
+    "segment_icu_branch_edit",
     "file_export_preserved",
     "project_backup",
     "project_restore",
@@ -288,7 +289,11 @@ impl McpServer {
 
     /// Read the next protocol frame, failing loudly on non-JSON output.
     async fn read_frame(&mut self) -> Value {
-        let limit = scaled(if self.answered { REQUEST_TIMEOUT } else { STARTUP_TIMEOUT });
+        let limit = scaled(if self.answered {
+            REQUEST_TIMEOUT
+        } else {
+            STARTUP_TIMEOUT
+        });
         let line = match tokio::time::timeout(limit, self.stdout.next_line()).await {
             Ok(line) => line,
             Err(_) => {
@@ -300,7 +305,11 @@ impl McpServer {
                 panic!(
                     "timed out after {limit:?} waiting for the reply to {} ({}); {state}",
                     self.waiting_for,
-                    if self.answered { "a request" } else { "start-up: nothing has been answered yet" },
+                    if self.answered {
+                        "a request"
+                    } else {
+                        "start-up: nothing has been answered yet"
+                    },
                 );
             }
         }
@@ -355,13 +364,17 @@ impl McpServer {
     }
 
     async fn notify(&mut self, method: &str) {
-        self.send(json!({ "jsonrpc": "2.0", "method": method })).await;
+        self.send(json!({ "jsonrpc": "2.0", "method": method }))
+            .await;
     }
 
     /// Call a tool and decode its JSON text content.
     async fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
         let result = self
-            .request("tools/call", json!({ "name": name, "arguments": arguments }))
+            .request(
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            )
             .await;
 
         let text = result["content"][0]["text"]
@@ -383,7 +396,10 @@ impl McpServer {
     /// its outcome.
     async fn call_tool_outcome(&mut self, name: &str, arguments: Value) -> (bool, Value) {
         let result = self
-            .request("tools/call", json!({ "name": name, "arguments": arguments }))
+            .request(
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            )
             .await;
         let text = result["content"][0]["text"]
             .as_str()
@@ -396,7 +412,10 @@ impl McpServer {
             "text and structured content must agree: {result}"
         );
         (
-            result.get("isError").and_then(Value::as_bool).unwrap_or(false),
+            result
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             body,
         )
     }
@@ -486,7 +505,10 @@ async fn stdio_handshake_lists_tools_and_honors_the_session_project() {
             }),
         )
         .await;
-    let project_id = project["id"].as_str().expect("created project id").to_string();
+    let project_id = project["id"]
+        .as_str()
+        .expect("created project id")
+        .to_string();
 
     // The project must be visible through a second tool, i.e. it really hit
     // the temp database.
@@ -505,10 +527,15 @@ async fn stdio_handshake_lists_tools_and_honors_the_session_project() {
     // to resolve, so the call is refused rather than guessed at: a tool
     // result with `isError` that says what to pass, not a protocol error.
     let (failed, rejected) = server.call_tool_outcome("segment_list", json!({})).await;
-    assert!(failed, "segment_list should fail before project_open: {rejected}");
+    assert!(
+        failed,
+        "segment_list should fail before project_open: {rejected}"
+    );
     assert_eq!(rejected["error"], "`segment_list` needs `project_id`.");
     assert!(
-        rejected["next"].as_str().is_some_and(|next| next.contains("project_list")),
+        rejected["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("project_list")),
         "{rejected}"
     );
 
@@ -525,7 +552,10 @@ async fn stdio_handshake_lists_tools_and_honors_the_session_project() {
         "a freshly created project should have no segments: {segments}"
     );
     assert!(
-        segments["segments"].as_array().expect("segments array").is_empty(),
+        segments["segments"]
+            .as_array()
+            .expect("segments array")
+            .is_empty(),
         "expected an empty segment list: {segments}"
     );
 
@@ -595,7 +625,9 @@ async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
         "expected_revision": 0,
         "patch": { "target": { "set": "" } },
     });
-    let (failed, applied) = server.call_tool_outcome("segment_edit_v2", args.clone()).await;
+    let (failed, applied) = server
+        .call_tool_outcome("segment_edit_v2", args.clone())
+        .await;
     assert!(!failed, "{applied}");
     assert_eq!(applied["operation_id"], operation_id);
     let snapshot = &applied["outcome"]["applied"]["value"]["segment"];
@@ -619,11 +651,16 @@ async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
             }),
         )
         .await;
-    assert!(failed, "a stale edit is a structured tool error: {conflict}");
+    assert!(
+        failed,
+        "a stale edit is a structured tool error: {conflict}"
+    );
     assert_eq!(conflict["outcome"]["conflict"]["entity_ids"][0], first);
     // ...that also says what to do about it.
     assert!(
-        conflict["next"].as_str().is_some_and(|next| next.contains("segment_get")),
+        conflict["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("segment_get")),
         "{conflict}"
     );
 
@@ -642,7 +679,12 @@ async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
         )
         .await;
     assert!(failed, "forged actor_id must be rejected: {forged}");
-    assert!(forged["error"].as_str().is_some_and(|error| error.contains("`actor_id`")), "{forged}");
+    assert!(
+        forged["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("`actor_id`")),
+        "{forged}"
+    );
 
     // A dry run of an edit says what it would do, writes nothing, and leaves
     // its operation id free for the real call.
@@ -658,14 +700,25 @@ async fn stdio_segment_edit_v2_returns_the_outcome_and_v1_stays_v1() {
     let (failed, preview) = server.call_tool_outcome("segment_edit_v2", dry).await;
     assert!(!failed, "{preview}");
     assert_eq!(preview["changed"], false, "{preview}");
-    assert_eq!(preview["outcome"]["applied"]["value"]["segment"]["target"], "Hello again");
-    let unchanged = server.call_tool("segment_get", json!({ "id": first })).await;
-    assert_eq!(unchanged["current"]["revision"], 1, "a dry run wrote the segment");
+    assert_eq!(
+        preview["outcome"]["applied"]["value"]["segment"]["target"],
+        "Hello again"
+    );
+    let unchanged = server
+        .call_tool("segment_get", json!({ "id": first }))
+        .await;
+    assert_eq!(
+        unchanged["current"]["revision"], 1,
+        "a dry run wrote the segment"
+    );
     assert_eq!(unchanged["current"]["target"], "");
     let (failed, real) = server.call_tool_outcome("segment_edit_v2", dry_args).await;
     assert!(!failed, "the dry run used up the operation id: {real}");
     assert_eq!(real["changed"], true);
-    assert_eq!(real["outcome"]["applied"]["value"]["segment"]["revision"], 2);
+    assert_eq!(
+        real["outcome"]["applied"]["value"]["segment"]["revision"],
+        2
+    );
 
     // The V1 tool name still runs V1 and its receipt carries no presence.
     let (failed, v1) = server
@@ -764,27 +817,43 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
         )
         .await;
     let project_id = project["id"].as_str().expect("project id").to_string();
-    server.call_tool("project_open", json!({ "project_id": project_id })).await;
+    server
+        .call_tool("project_open", json!({ "project_id": project_id }))
+        .await;
 
-    let tm_request = json!({ "name": "H-40 project memory", "source_lang": "ja", "target_lang": "en" });
+    let tm_request =
+        json!({ "name": "H-40 project memory", "source_lang": "ja", "target_lang": "en" });
     let mut tm_dry = tm_request.clone();
     tm_dry["dry_run"] = json!(true);
     let (failed, preview) = server.call_tool_outcome("tm_create", tm_dry).await;
     assert!(!failed, "{preview}");
-    assert_eq!(preview["changed"], false, "a dry run creates nothing: {preview}");
+    assert_eq!(
+        preview["changed"], false,
+        "a dry run creates nothing: {preview}"
+    );
     let memories = server.call_tool("tm_list", json!({})).await;
     assert_eq!(memories.as_array().map(Vec::len), Some(0), "{memories}");
-    let (_, tm) = server.call_tool_outcome("tm_create", tm_request.clone()).await;
+    let (_, tm) = server
+        .call_tool_outcome("tm_create", tm_request.clone())
+        .await;
     assert_eq!(tm["changed"], true, "{tm}");
     let tm_id = tm["id"].as_str().expect("tm id").to_string();
     let (_, tm_again) = server.call_tool_outcome("tm_create", tm_request).await;
-    assert_eq!(tm_again["changed"], false, "a retried create makes no second memory");
+    assert_eq!(
+        tm_again["changed"], false,
+        "a retried create makes no second memory"
+    );
     assert_eq!(tm_again["id"], tm_id.as_str());
 
-    let linked = server.call_tool("project_tm_link", json!({ "tm_id": tm_id })).await;
+    let linked = server
+        .call_tool("project_tm_link", json!({ "tm_id": tm_id }))
+        .await;
     assert_eq!(linked["links"][0]["tm_id"], tm_id.as_str(), "{linked}");
     let imported = server
-        .call_tool("tm_import_tmx", json!({ "tm_id": tm_id, "file_path": tmx.to_string_lossy() }))
+        .call_tool(
+            "tm_import_tmx",
+            json!({ "tm_id": tm_id, "file_path": tmx.to_string_lossy() }),
+        )
         .await;
     assert_eq!(imported["imported"], 1, "{imported}");
 
@@ -802,11 +871,19 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
         )
         .await;
     assert_eq!(terms["imported"], 1, "{terms}");
-    server.call_tool("project_glossary_link", json!({ "glossary_id": glossary_id })).await;
+    server
+        .call_tool(
+            "project_glossary_link",
+            json!({ "glossary_id": glossary_id }),
+        )
+        .await;
 
     // --- import the file ---------------------------------------------------
     let file = server
-        .call_tool("file_import", json!({ "file_path": scene.to_string_lossy() }))
+        .call_tool(
+            "file_import",
+            json!({ "file_path": scene.to_string_lossy() }),
+        )
         .await;
     assert_eq!(file["segment_count"], 3, "{file}");
     let file_id = file["file_id"].as_str().expect("file id").to_string();
@@ -815,11 +892,15 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
     let segments = listed["segments"].as_array().expect("segments").clone();
     assert_eq!(segments.len(), 3);
     let id = |index: usize| segments[index]["id"].as_str().unwrap().to_string();
-    assert!(segments.iter().all(|segment| segment["target_present"] == false));
+    assert!(segments
+        .iter()
+        .all(|segment| segment["target_present"] == false));
 
     // The first segment of a file has no previous segment (it used to be
     // returned as its own predecessor).
-    let context = server.call_tool("segment_get", json!({ "id": id(0) })).await;
+    let context = server
+        .call_tool("segment_get", json!({ "id": id(0) }))
+        .await;
     assert!(context["previous"].is_null(), "{context}");
     assert_eq!(context["current"]["id"], id(0).as_str());
     assert_eq!(context["next"]["id"], id(1).as_str());
@@ -832,7 +913,10 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
         )
         .await;
     assert_eq!(matches[0]["match_percentage"], 100, "{matches}");
-    let remembered = matches[0]["tu"]["target"].as_str().expect("match target").to_string();
+    let remembered = matches[0]["tu"]["target"]
+        .as_str()
+        .expect("match target")
+        .to_string();
     assert_eq!(remembered, "Good morning");
 
     let edit = |segment_id: String, revision: i64, text: &str| {
@@ -843,18 +927,32 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
             "patch": { "target": { "set": text } },
         })
     };
-    let (failed, first) = server.call_tool_outcome("segment_edit_v2", edit(id(0), 0, &remembered)).await;
+    let (failed, first) = server
+        .call_tool_outcome("segment_edit_v2", edit(id(0), 0, &remembered))
+        .await;
     assert!(!failed, "{first}");
-    assert_eq!(first["outcome"]["applied"]["value"]["segment"]["revision"], 1);
+    assert_eq!(
+        first["outcome"]["applied"]["value"]["segment"]["revision"],
+        1
+    );
 
     // --- line 2: the glossary has a term, and QA catches ignoring it -------
-    let recognised = server.call_tool("glossary_match", json!({ "text": "猫が好きです" })).await;
-    assert_eq!(recognised["source_hits"][0]["matched_text"], "猫", "{recognised}");
+    let recognised = server
+        .call_tool("glossary_match", json!({ "text": "猫が好きです" }))
+        .await;
+    assert_eq!(
+        recognised["source_hits"][0]["matched_text"], "猫",
+        "{recognised}"
+    );
     assert_eq!(recognised["entries"][0]["target_term"], "cat");
 
-    let (failed, wrong) = server.call_tool_outcome("segment_edit_v2", edit(id(1), 0, "I love my dog")).await;
+    let (failed, wrong) = server
+        .call_tool_outcome("segment_edit_v2", edit(id(1), 0, "I love my dog"))
+        .await;
     assert!(!failed, "{wrong}");
-    let finding = server.call_tool("qa_check", json!({ "segment_id": id(1) })).await;
+    let finding = server
+        .call_tool("qa_check", json!({ "segment_id": id(1) }))
+        .await;
     let issue = finding["issues"]
         .as_array()
         .expect("issues")
@@ -864,11 +962,20 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
     assert_eq!(issue["suggestion"], "cat");
 
     // A stale write is refused as a tool result that carries the conflict.
-    let (failed, stale) = server.call_tool_outcome("segment_edit_v2", edit(id(1), 0, "I love my cat")).await;
-    assert!(failed, "an edit against an old revision must not apply: {stale}");
-    let (failed, fixed) = server.call_tool_outcome("segment_edit_v2", edit(id(1), 1, "I love my cat")).await;
+    let (failed, stale) = server
+        .call_tool_outcome("segment_edit_v2", edit(id(1), 0, "I love my cat"))
+        .await;
+    assert!(
+        failed,
+        "an edit against an old revision must not apply: {stale}"
+    );
+    let (failed, fixed) = server
+        .call_tool_outcome("segment_edit_v2", edit(id(1), 1, "I love my cat"))
+        .await;
     assert!(!failed, "{fixed}");
-    let finding = server.call_tool("qa_check", json!({ "segment_id": id(1) })).await;
+    let finding = server
+        .call_tool("qa_check", json!({ "segment_id": id(1) }))
+        .await;
     assert!(
         finding["issues"]
             .as_array()
@@ -886,7 +993,9 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
         )
         .await;
     assert_eq!(unknown.as_array().map(Vec::len), Some(0), "{unknown}");
-    let (failed, third) = server.call_tool_outcome("segment_edit_v2", edit(id(2), 0, "See you")).await;
+    let (failed, third) = server
+        .call_tool_outcome("segment_edit_v2", edit(id(2), 0, "See you"))
+        .await;
     assert!(!failed, "{third}");
 
     // --- confirm: each line becomes one unit of the project memory ---------
@@ -896,7 +1005,9 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
             "expected_revision": revision,
             "operation_id": uuid::Uuid::new_v4().to_string(),
         });
-        let (failed, receipt) = server.call_tool_outcome("segment_confirm", confirm.clone()).await;
+        let (failed, receipt) = server
+            .call_tool_outcome("segment_confirm", confirm.clone())
+            .await;
         assert!(!failed, "{receipt}");
         assert_eq!(receipt["status"], "reviewed", "{receipt}");
         assert_eq!(receipt["learned"], true, "{receipt}");
@@ -904,7 +1015,10 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
         // The same confirm retried replays its receipt and files nothing new.
         let (failed, replay) = server.call_tool_outcome("segment_confirm", confirm).await;
         assert!(!failed, "{replay}");
-        assert_eq!(replay, receipt, "a retried confirm must return the receipt it returned the first time");
+        assert_eq!(
+            replay, receipt,
+            "a retried confirm must return the receipt it returned the first time"
+        );
     }
     let learned = server
         .call_tool(
@@ -928,7 +1042,9 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
     assert!(!failed, "{preview}");
     assert_eq!(preview["segment_count"], 3);
     assert!(!delivered.exists(), "a dry run wrote the file");
-    let (failed, exported) = server.call_tool_outcome("file_export", export.clone()).await;
+    let (failed, exported) = server
+        .call_tool_outcome("file_export", export.clone())
+        .await;
     assert!(!failed, "{exported}");
     assert_eq!(exported["changed"], true);
     let (_, exported_again) = server.call_tool_outcome("file_export", export).await;
@@ -944,37 +1060,58 @@ async fn h_40_an_agent_translates_a_file_through_mcp() {
         .replace("<target>Good morning</target>", "")
         .replace("<target>I love my cat</target>", "")
         .replace("<target>See you</target>", "");
-    assert_eq!(stripped, H40_SCENE, "the export changed something other than translations");
+    assert_eq!(
+        stripped, H40_SCENE,
+        "the export changed something other than translations"
+    );
 
     // --- the same services as the desktop ----------------------------------
-    let db = housecat_core::db::Database::new(db_path.clone()).expect("reopen the scratch database");
+    let db =
+        housecat_core::db::Database::new(db_path.clone()).expect("reopen the scratch database");
     let file_uuid = uuid::Uuid::parse_str(&file_id).unwrap();
     let by_core = dir.join("by-core.xlf");
     housecat_core::services::file_io::export_file(&db, file_uuid, &by_core, "xliff")
         .expect("core export");
-    assert_eq!(std::fs::read(&by_core).unwrap(), bytes, "MCP and the core export service disagree");
+    assert_eq!(
+        std::fs::read(&by_core).unwrap(),
+        bytes,
+        "MCP and the core export service disagree"
+    );
 
     let conn = db.get().expect("connection");
     let actors: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT DISTINCT actor_id FROM operations ORDER BY 1").unwrap();
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT actor_id FROM operations ORDER BY 1")
+            .unwrap();
         let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
         rows.map(Result::unwrap).collect()
     };
-    assert_eq!(actors, ["mcp:local"], "every write is a ledger operation by the MCP actor");
-    let operations: i64 =
-        conn.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0)).unwrap();
+    assert_eq!(
+        actors,
+        ["mcp:local"],
+        "every write is a ledger operation by the MCP actor"
+    );
+    let operations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
+        .unwrap();
     // Four applied edits, the stale edit (a refused write is journalled too,
     // with its conflict as the outcome) and three confirms. The three
     // replayed confirms add nothing.
     assert_eq!(operations, 8);
     let reviewed: i64 = conn
-        .query_row("SELECT COUNT(*) FROM segments WHERE status = 'reviewed' AND target_present = 1", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM segments WHERE status = 'reviewed' AND target_present = 1",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(reviewed, 3);
     let units: i64 = conn
-        .query_row("SELECT COUNT(*) FROM translation_units WHERE tm_id = ?1", [tm_id.as_str()], |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM translation_units WHERE tm_id = ?1",
+            [tm_id.as_str()],
+            |row| row.get(0),
+        )
         .unwrap();
     // The imported unit for line 1 plus what confirming taught.
     assert!((3..=4).contains(&units), "unexpected unit count {units}");

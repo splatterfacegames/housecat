@@ -97,8 +97,9 @@ fn opt_str(params: &JsonObject, key: &str) -> Option<String> {
 }
 
 fn req_str(params: &JsonObject, key: &str) -> Result<String, ErrorData> {
-    opt_str(params, key)
-        .ok_or_else(|| ErrorData::invalid_params(format!("missing required argument `{key}`"), None))
+    opt_str(params, key).ok_or_else(|| {
+        ErrorData::invalid_params(format!("missing required argument `{key}`"), None)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -142,11 +143,13 @@ impl HousecatMcp {
         if let Some(param) = session_project_param(spec) {
             // Absent, null and the empty string all mean "not given", under
             // the parameter's own name or any older spelling of it.
-            let given = std::iter::once(param.name).chain(param.aliases.iter().copied()).any(|name| {
-                arguments
-                    .get(name)
-                    .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
-            });
+            let given = std::iter::once(param.name)
+                .chain(param.aliases.iter().copied())
+                .any(|name| {
+                    arguments
+                        .get(name)
+                        .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+                });
             if !given {
                 if let Some(project_id) = self.session.read().await.project_id {
                     arguments.insert(param.name.into(), Value::String(project_id.to_string()));
@@ -157,12 +160,11 @@ impl HousecatMcp {
         // import), so it runs off the async workers.
         let db = Arc::clone(&self.rt.db);
         let id = spec.id;
-        let outcome =
-            tokio::task::spawn_blocking(move || {
-                actions::run_with_host(&db, id, &arguments, "mcp:local", &crate::keys::StoredKeys)
-            })
-                .await
-                .map_err(internal)?;
+        let outcome = tokio::task::spawn_blocking(move || {
+            actions::run_with_host(&db, id, &arguments, "mcp:local", &crate::keys::StoredKeys)
+        })
+        .await
+        .map_err(internal)?;
         match outcome {
             Ok(value) => Self::json_response(value),
             Err(failure) => Ok(CallToolResult::structured_error(
@@ -194,7 +196,11 @@ fn tools() -> Vec<Tool> {
     // Everything in the action registry is a tool, described by the registry.
     for action in housecat_core::services::actions::all() {
         let spec = &action.spec;
-        tools.push(Tool::new(spec.id, spec.about, Arc::new(action_schema(spec))));
+        tools.push(Tool::new(
+            spec.id,
+            spec.about,
+            Arc::new(action_schema(spec)),
+        ));
     }
     tools
 }
@@ -224,7 +230,9 @@ fn session_project_param(
     spec: &housecat_core::services::actions::Spec,
 ) -> Option<&'static housecat_core::services::actions::Param> {
     use housecat_core::services::actions::Context;
-    spec.params.iter().find(|param| param.context == Some(Context::Project))
+    spec.params
+        .iter()
+        .find(|param| param.context == Some(Context::Project))
 }
 
 /// The one session-state tool that lives on the MCP server itself; every
@@ -332,8 +340,8 @@ impl ServerHandler for HousecatMcp {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use super::*;
+    use std::path::PathBuf;
 
     /// Every tool the CLI-facing surface promises, and nothing renamed by
     /// accident.
@@ -428,8 +436,9 @@ mod tests {
         // L08-04: a plural form is an editable thing with an identity.
         "segment_variants",
         "segment_variant_edit",
-        // H-10: the plural check.
+        // H-10: the plural check and one ICU branch edit.
         "file_plural_check",
+        "segment_icu_branch_edit",
         // H-42: editor settings; never a key.
         "settings_get",
         "settings_set",
@@ -528,13 +537,14 @@ mod tests {
     /// of H-20, H-21 and H-24: 98; `segment_mt_draft` (H-17): 99; the fifteen
     /// batch, checkpoint, recovery and project-start actions of H-01, H-02,
     /// H-13, H-14, H-26 and H-30: 114; H-10's `file_plural_check`: 115; H-42's
-    /// `settings_get`, `settings_set` and `settings_test_provider`: 118.
+    /// `settings_get`, `settings_set` and `settings_test_provider`: 118. H-10's
+    /// `segment_icu_branch_edit`: 145 registry actions (146 tools).
     #[test]
     fn tool_catalogue_count_is_recorded() {
-        assert_eq!(tools().len(), 145);
-        assert_eq!(EXPECTED.len(), 145);
+        assert_eq!(tools().len(), 146);
+        assert_eq!(EXPECTED.len(), 146);
         assert_eq!(hand_written_tools().len(), 1);
-        assert_eq!(housecat_core::services::actions::all().len(), 144);
+        assert_eq!(housecat_core::services::actions::all().len(), 145);
     }
 
     /// A tool is described in exactly one place: nothing the registry holds
@@ -665,12 +675,21 @@ mod tests {
         let mcp = tmx_server();
         let id = Uuid::new_v4().to_string();
         let mut params = JsonObject::new();
-        for key in ["project_id", "character_id", "phase_id", "file_id", "from_segment_id"] {
+        for key in [
+            "project_id",
+            "character_id",
+            "phase_id",
+            "file_id",
+            "from_segment_id",
+        ] {
             params.insert(key.into(), json!(id));
         }
         params.insert("decided_by".into(), json!("human"));
         let refused = refusal(&mcp, "voice_mark_phase_boundary", &params).await;
-        assert!(refused["error"].as_str().unwrap().contains("`decided_by`"), "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("`decided_by`"),
+            "{refused}"
+        );
     }
 
     /// The anchor and the phase are what make a boundary a decision rather than
@@ -751,7 +770,10 @@ mod tests {
             assert!(matches.as_array().is_some_and(Vec::is_empty), "{matches}");
         }
         let refused = refusal(&mcp, "tm_find_matches", &call(json!([a, "nope"]))).await;
-        assert!(refused["error"].as_str().unwrap().contains("UUID"), "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("UUID"),
+            "{refused}"
+        );
     }
 
     // -----------------------------------------------------------------
@@ -966,16 +988,38 @@ mod tests {
         let existing = dir.path().join("existing.tmx");
         std::fs::write(&existing, b"sentinel").expect("write sentinel");
 
-        let refused = refusal(&mcp, "tm_export_tmx", &tmx_params(master.id, "output_path", &existing)).await;
-        assert!(refused["next"].as_str().unwrap().contains("`project` memory"), "{refused}");
+        let refused = refusal(
+            &mcp,
+            "tm_export_tmx",
+            &tmx_params(master.id, "output_path", &existing),
+        )
+        .await;
+        assert!(
+            refused["next"]
+                .as_str()
+                .unwrap()
+                .contains("`project` memory"),
+            "{refused}"
+        );
         assert_eq!(
             std::fs::read(&existing).expect("read sentinel"),
             b"sentinel"
         );
 
         let absent = dir.path().join("absent.tmx");
-        let refused = refusal(&mcp, "tm_export_tmx", &tmx_params(master.id, "output_path", &absent)).await;
-        assert!(refused["next"].as_str().unwrap().contains("`project` memory"), "{refused}");
+        let refused = refusal(
+            &mcp,
+            "tm_export_tmx",
+            &tmx_params(master.id, "output_path", &absent),
+        )
+        .await;
+        assert!(
+            refused["next"]
+                .as_str()
+                .unwrap()
+                .contains("`project` memory"),
+            "{refused}"
+        );
         assert!(!absent.exists());
     }
 
@@ -1013,7 +1057,10 @@ mod tests {
         ] {
             let params = params.as_object().expect("object").clone();
             let refused = refusal(&mcp, "tm_export_tmx", &params).await;
-            assert!(refused.get("exported").is_none(), "{label} exported something: {refused}");
+            assert!(
+                refused.get("exported").is_none(),
+                "{label} exported something: {refused}"
+            );
         }
         for name in ["bad-id.tmx", "unknown.tmx", "missing-id.tmx"] {
             assert!(!dir.path().join(name).exists(), "{name} was published");
@@ -1040,7 +1087,10 @@ mod tests {
         ] {
             let params = params.as_object().expect("object").clone();
             let refused = refusal(&mcp, "tm_import_tmx", &params).await;
-            assert!(refused.get("imported").is_none(), "{label} imported something: {refused}");
+            assert!(
+                refused.get("imported").is_none(),
+                "{label} imported something: {refused}"
+            );
         }
         let (_, units) = housecat_core::db::TmRepository::new(&mcp.rt.db)
             .export_snapshot(&destination.id)
@@ -1060,7 +1110,12 @@ mod tests {
         )
         .expect("write empty TMX");
 
-        refusal(&mcp, "tm_import_tmx", &tmx_params(Uuid::new_v4(), "file_path", &input)).await;
+        refusal(
+            &mcp,
+            "tm_import_tmx",
+            &tmx_params(Uuid::new_v4(), "file_path", &input),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1089,7 +1144,12 @@ mod tests {
         )
         .expect("write truncated TMX");
 
-        refusal(&mcp, "tm_import_tmx", &tmx_params(destination.id, "file_path", &truncated)).await;
+        refusal(
+            &mcp,
+            "tm_import_tmx",
+            &tmx_params(destination.id, "file_path", &truncated),
+        )
+        .await;
         let (tm, units) = repo
             .export_snapshot(&destination.id)
             .expect("destination snapshot")
@@ -1128,7 +1188,12 @@ mod tests {
         )
         .expect("write malformed TMX");
 
-        refusal(&mcp, "tm_import_tmx", &tmx_params(destination.id, "file_path", &malformed)).await;
+        refusal(
+            &mcp,
+            "tm_import_tmx",
+            &tmx_params(destination.id, "file_path", &malformed),
+        )
+        .await;
         let (tm, units) = repo
             .export_snapshot(&destination.id)
             .expect("destination snapshot")
@@ -1168,7 +1233,12 @@ mod tests {
         )
         .expect("write malformed TMX");
 
-        refusal(&mcp, "tm_import_tmx", &tmx_params(destination.id, "file_path", &malformed)).await;
+        refusal(
+            &mcp,
+            "tm_import_tmx",
+            &tmx_params(destination.id, "file_path", &malformed),
+        )
+        .await;
         let (tm, units) = repo
             .export_snapshot(&destination.id)
             .expect("destination snapshot")
@@ -1278,7 +1348,9 @@ mod tests {
         housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
         let file = dir.path().join("scene.vtt");
         std::fs::write(&file, VTT_WITH_SPEAKERS).unwrap();
-        mcp.dispatch("file_import", &import_params(&project_id, &file)).await.unwrap();
+        mcp.dispatch("file_import", &import_params(&project_id, &file))
+            .await
+            .unwrap();
         let segment_id = imported_segments(&mcp, &project_id)[0].id;
         (dir, mcp, project_id, segment_id)
     }
@@ -1547,12 +1619,9 @@ mod tests {
             panic!("expected completed tool")
         };
         let wire = serde_json::to_value(result).expect("response JSON");
-        let body: Value = serde_json::from_str(
-            wire["content"][0]["text"]
-                .as_str()
-                .expect("text response"),
-        )
-        .expect("QA JSON");
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().expect("text response"))
+                .expect("QA JSON");
 
         assert_eq!(body["issues"][0]["rule_id"], "missing_terminology");
         assert_eq!(body["issues"][0]["severity"], "error");
@@ -1602,8 +1671,7 @@ mod tests {
         glossary.id = glossary_id;
         let repo = GlossaryRepository::new(&mcp.rt.db);
         repo.create_glossary(&glossary).expect("glossary");
-        let mut entry =
-            GlossaryEntry::new(glossary_id, term.to_owned(), "target".to_owned());
+        let mut entry = GlossaryEntry::new(glossary_id, term.to_owned(), "target".to_owned());
         if let Some(synonym) = synonym {
             entry.source_synonyms = vec![synonym.to_owned()];
         }
@@ -1647,7 +1715,10 @@ mod tests {
             for text in corpus {
                 let core = serde_json::to_value(
                     housecat_core::services::terminology::recognize_project_text(
-                        &mcp.rt.db, &project_id, text, None,
+                        &mcp.rt.db,
+                        &project_id,
+                        text,
+                        None,
                     )
                     .expect("core recognition"),
                 )
@@ -1680,7 +1751,10 @@ mod tests {
 
         let body = mcp_recognition(&mcp, project_id, "the feline sleeps").await;
         assert_eq!(body["source_hits"][0]["matched_text"], "feline");
-        assert_eq!(body["source_hits"][0]["form"], json!({"synonym": {"index": 0}}));
+        assert_eq!(
+            body["source_hits"][0]["form"],
+            json!({"synonym": {"index": 0}})
+        );
     }
 
     #[tokio::test]
@@ -1700,22 +1774,30 @@ mod tests {
                 .len(),
             1
         );
-        assert!(mcp_recognition(&mcp, project_id, "黒猫").await["source_hits"]
-            .as_array()
-            .expect("array")
-            .is_empty());
+        assert!(
+            mcp_recognition(&mcp, project_id, "黒猫").await["source_hits"]
+                .as_array()
+                .expect("array")
+                .is_empty()
+        );
     }
 
     fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {
         json!({"id": segment_id, "target": "Updated translation", "status": "translated",
-            "operation_id": operation_id, "expected_revision": 0}).as_object().unwrap().clone()
+            "operation_id": operation_id, "expected_revision": 0})
+        .as_object()
+        .unwrap()
+        .clone()
     }
 
     async fn edit_result(mcp: &HousecatMcp, params: &JsonObject) -> (bool, Value) {
         let response = mcp.dispatch("segment_update", params).await.unwrap();
-        let CallToolResponse::Complete(result) = response else { panic!("expected completed tool") };
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
         let wire = serde_json::to_value(&result).unwrap();
-        let body: Value = serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(result.structured_content.as_ref(), Some(&body));
         (result.is_error.unwrap_or(false), body)
     }
@@ -1731,13 +1813,22 @@ mod tests {
         let mut forged = params.clone();
         forged.insert("actor_id".into(), json!("untrusted-caller"));
         let refused = refusal(&mcp, "segment_update", &forged).await;
-        assert!(refused["error"].as_str().unwrap().contains("`actor_id`"), "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("`actor_id`"),
+            "{refused}"
+        );
         assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 0);
         let (failed, first) = edit_result(&mcp, &params).await;
         assert!(!failed);
         assert_eq!(first["operation_id"], json!(operation_id));
-        assert_eq!(first["outcome"]["applied"]["value"]["segment"]["revision"], 1);
-        assert_eq!(first["outcome"]["applied"]["value"]["segment"]["modified_by"], "mcp:local");
+        assert_eq!(
+            first["outcome"]["applied"]["value"]["segment"]["revision"],
+            1
+        );
+        assert_eq!(
+            first["outcome"]["applied"]["value"]["segment"]["modified_by"],
+            "mcp:local"
+        );
         assert_eq!(edit_result(&mcp, &params).await, (false, first));
         assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
     }
@@ -1754,13 +1845,19 @@ mod tests {
         let (failed, conflict) = edit_result(&mcp, &stale).await;
         assert!(failed);
         assert_eq!(conflict["operation_id"], json!(stale_id));
-        assert_eq!(conflict["outcome"]["conflict"]["entity_ids"], json!([segment_id]));
+        assert_eq!(
+            conflict["outcome"]["conflict"]["entity_ids"],
+            json!([segment_id])
+        );
         assert_eq!(edit_result(&mcp, &stale).await, (true, conflict));
         stale.insert("operation_id".into(), json!(operation_id));
         let (failed, rejected) = edit_result(&mcp, &stale).await;
         assert!(failed);
         assert_eq!(rejected["operation_id"], json!(operation_id));
-        assert_eq!(rejected["outcome"]["rejected"]["code"], "operation_id_reused");
+        assert_eq!(
+            rejected["outcome"]["rejected"]["code"],
+            "operation_id_reused"
+        );
         assert_eq!(edit_result(&mcp, &params).await, (false, applied));
         let segments = imported_segments(&mcp, &project_id);
         assert_eq!(segments[0].target, "Updated translation");
@@ -1792,11 +1889,17 @@ mod tests {
     #[test]
     fn mcp_edit_schema_requires_caller_revision_and_operation_identity() {
         let catalogue = tools();
-        let tool = catalogue.iter().find(|t| t.name == "segment_update").unwrap();
+        let tool = catalogue
+            .iter()
+            .find(|t| t.name == "segment_update")
+            .unwrap();
         let required = tool.input_schema["required"].as_array().unwrap();
         assert!(required.contains(&json!("expected_revision")));
         assert!(required.contains(&json!("operation_id")));
-        assert_eq!(tool.input_schema["properties"]["expected_revision"]["type"], "integer");
+        assert_eq!(
+            tool.input_schema["properties"]["expected_revision"]["type"],
+            "integer"
+        );
     }
 
     /// `file_import` used to build its segments inline, dropping `speaker` and
@@ -1836,10 +1939,7 @@ mod tests {
             vec![Some("Miyako"), None, Some("Miyako")],
         );
         assert_eq!(
-            segments
-                .iter()
-                .map(|s| s.speaker_id)
-                .collect::<Vec<_>>(),
+            segments.iter().map(|s| s.speaker_id).collect::<Vec<_>>(),
             vec![Some(miyako.id), None, Some(miyako.id)],
             "the agent-facing import never ran alias resolution",
         );
@@ -1961,7 +2061,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         std::fs::write(&source, V2).unwrap();
         let mut params = JsonObject::new();
         params.insert("file_id".into(), json!(file_id.to_string()));
-        let response = mcp.dispatch("file_reimport", &params).await.expect("file_reimport");
+        let response = mcp
+            .dispatch("file_reimport", &params)
+            .await
+            .expect("file_reimport");
         let receipt = successful_body(response);
         assert_eq!(receipt["preserved"], 2);
         assert_eq!(receipt["added"], 1);
@@ -1974,7 +2077,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             .into_iter()
             .find(|segment| segment.metadata.original_id.as_deref() == Some("key.a"))
             .expect("key.a survives");
-        assert_eq!(after.id, a.id, "the segment id survives a headless reimport");
+        assert_eq!(
+            after.id, a.id,
+            "the segment id survives a headless reimport"
+        );
         assert_eq!(after.target, "アルファ");
         assert!(after.target_present);
         assert_eq!(after.status, SegmentStatus::Approved);
@@ -1985,8 +2091,17 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let mut unknown = JsonObject::new();
         unknown.insert("file_id".into(), json!(Uuid::new_v4().to_string()));
         let refused = refusal(&mcp, "file_reimport", &unknown).await;
-        assert!(refused["error"].as_str().unwrap().starts_with("file_not_found: "), "{refused}");
-        assert!(refused["next"].as_str().unwrap().contains("project_files"), "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("file_not_found: "),
+            "{refused}"
+        );
+        assert!(
+            refused["next"].as_str().unwrap().contains("project_files"),
+            "{refused}"
+        );
         refusal(&mcp, "file_reimport", &JsonObject::new()).await;
     }
 
@@ -2010,7 +2125,9 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         // A project imported before preserved delivery: the legacy string
         // parser's rows, seeded directly. `file_import` no longer produces
         // them (L00-02, item 2); the scenario it proved is unchanged.
-        let parsed = housecat_core::parser::DocxParser::new().parse_bytes(DOCX).unwrap();
+        let parsed = housecat_core::parser::DocxParser::new()
+            .parse_bytes(DOCX)
+            .unwrap();
         let project_file = ProjectFile {
             id: Uuid::new_v4(),
             project_id,
@@ -2022,9 +2139,15 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             stats: FileStats::default(),
             metadata: parsed.metadata.properties.clone(),
         };
-        ProjectRepository::new(&mcp.rt.db).add_file(&project_file).unwrap();
+        ProjectRepository::new(&mcp.rt.db)
+            .add_file(&project_file)
+            .unwrap();
         SegmentRepository::new(&mcp.rt.db)
-            .bulk_insert_segments(&crate::cli::file::parsed_to_segments(&parsed, project_file.id, project_id))
+            .bulk_insert_segments(&crate::cli::file::parsed_to_segments(
+                &parsed,
+                project_file.id,
+                project_id,
+            ))
             .unwrap();
         let file_id = project_file.id;
         let out = tmp.path().join("out.docx");
@@ -2034,8 +2157,20 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
 
         let (is_error, body) = structured_result(&mcp, "file_export_preserved", &params).await;
         assert!(is_error, "{body}");
-        assert!(body["error"].as_str().unwrap().starts_with("legacy_project: "), "{body}");
-        assert!(body["error"].as_str().unwrap().contains("convert_legacy_docx_project"), "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("legacy_project: "),
+            "{body}"
+        );
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("convert_legacy_docx_project"),
+            "{body}"
+        );
         assert!(!out.exists());
 
         // `file_export` is a registry action: its refusal is a tool result
@@ -2044,8 +2179,20 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         assert!(is_error, "{body}");
         // A Word document goes to the same preserved engine, so a legacy one
         // is refused the same way, naming its conversion.
-        assert!(body["error"].as_str().unwrap().starts_with("legacy_project: "), "{body}");
-        assert!(body["error"].as_str().unwrap().contains("convert_legacy_docx_project"), "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("legacy_project: "),
+            "{body}"
+        );
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("convert_legacy_docx_project"),
+            "{body}"
+        );
         assert!(body["next"].as_str().unwrap().contains("xliff"), "{body}");
         assert!(!out.exists());
         // A required argument missing is refused with { error, next } before the service.
@@ -2053,7 +2200,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         incomplete.insert("file_id".into(), json!(file_id.to_string()));
         let (is_error, body) = structured_result(&mcp, "file_export_preserved", &incomplete).await;
         assert!(is_error, "{body}");
-        assert!(body["error"].as_str().unwrap().contains("output_path"), "{body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("output_path"),
+            "{body}"
+        );
     }
 
     // -- V2 (explicit target presence) ---------------------------------------
@@ -2094,7 +2244,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let (failed, body) = structured_result(mcp, name, params).await;
         assert!(failed, "{name} should have been refused: {body}");
         for key in ["error", "next"] {
-            assert!(body[key].as_str().is_some_and(|text| !text.is_empty()), "{name}: no `{key}` in {body}");
+            assert!(
+                body[key].as_str().is_some_and(|text| !text.is_empty()),
+                "{name}: no `{key}` in {body}"
+            );
         }
         body
     }
@@ -2147,19 +2300,39 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let a = memory("A");
         let b = memory("B");
 
-        text_body(&mcp, "project_tm_link", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": a.to_string(),
-        }))).await;
-        text_body(&mcp, "project_tm_link", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": b.to_string(),
-            "priority": 0, "read_only": true,
-        }))).await;
-        text_body(&mcp, "project_tm_relink", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": a.to_string(), "priority": 5,
-        }))).await;
-        text_body(&mcp, "project_tm_unlink", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": b.to_string(),
-        }))).await;
+        text_body(
+            &mcp,
+            "project_tm_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": a.to_string(),
+            })),
+        )
+        .await;
+        text_body(
+            &mcp,
+            "project_tm_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": b.to_string(),
+                "priority": 0, "read_only": true,
+            })),
+        )
+        .await;
+        text_body(
+            &mcp,
+            "project_tm_relink",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": a.to_string(), "priority": 5,
+            })),
+        )
+        .await;
+        text_body(
+            &mcp,
+            "project_tm_unlink",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": b.to_string(),
+            })),
+        )
+        .await;
 
         let conn = mcp.rt.db.get().unwrap();
         let mut stmt = conn
@@ -2192,9 +2365,14 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         drop(stmt);
         drop(conn);
 
-        let listed = text_body(&mcp, "project_tm_links", &object(json!({
-            "project_id": project_id.to_string(),
-        }))).await;
+        let listed = text_body(
+            &mcp,
+            "project_tm_links",
+            &object(json!({
+                "project_id": project_id.to_string(),
+            })),
+        )
+        .await;
         assert_eq!(listed["links"][0]["tm_id"], a.to_string());
         assert_eq!(listed["links"][0]["priority"], 5);
         assert_eq!(listed["links"][0]["read_only"], false);
@@ -2216,31 +2394,66 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         tm.tm_type = TmType::Project;
         TmRepository::new(&mcp.rt.db).create_tm(&tm).unwrap();
 
-        text_body(&mcp, "project_tm_link", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
-        }))).await;
+        text_body(
+            &mcp,
+            "project_tm_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
+            })),
+        )
+        .await;
 
         // The same link again is safe to repeat: the links as they are, and
         // nothing changed.
-        let (failed, repeat) = structured_result(&mcp, "project_tm_link", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
-        }))).await;
+        let (failed, repeat) = structured_result(
+            &mcp,
+            "project_tm_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": tm.id.to_string(),
+            })),
+        )
+        .await;
         assert!(!failed, "{repeat}");
         assert_eq!(repeat["changed"], false, "{repeat}");
         assert_eq!(repeat["links"].as_array().unwrap().len(), 1, "{repeat}");
 
         // Linking it again differently would discard what the link says, so
         // it is still refused by name, with the tool that changes a link.
-        let different = refusal(&mcp, "project_tm_link", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": tm.id.to_string(), "priority": 9,
-        }))).await;
-        assert!(different["error"].as_str().unwrap().contains("already linked"), "{different}");
-        assert!(different["next"].as_str().unwrap().contains("project_tm_relink"), "{different}");
+        let different = refusal(
+            &mcp,
+            "project_tm_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": tm.id.to_string(), "priority": 9,
+            })),
+        )
+        .await;
+        assert!(
+            different["error"]
+                .as_str()
+                .unwrap()
+                .contains("already linked"),
+            "{different}"
+        );
+        assert!(
+            different["next"]
+                .as_str()
+                .unwrap()
+                .contains("project_tm_relink"),
+            "{different}"
+        );
 
-        let ghost = refusal(&mcp, "project_tm_link", &object(json!({
-            "project_id": project_id.to_string(), "tm_id": Uuid::new_v4().to_string(),
-        }))).await;
-        assert!(ghost["error"].as_str().unwrap().contains("not found"), "{ghost}");
+        let ghost = refusal(
+            &mcp,
+            "project_tm_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "tm_id": Uuid::new_v4().to_string(),
+            })),
+        )
+        .await;
+        assert!(
+            ghost["error"].as_str().unwrap().contains("not found"),
+            "{ghost}"
+        );
     }
 
     // ====================================================================
@@ -2274,18 +2487,38 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let a = glossary("A");
         let b = glossary("B");
 
-        text_body(&mcp, "project_glossary_link", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": a.to_string(),
-        }))).await;
-        text_body(&mcp, "project_glossary_link", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": b.to_string(), "priority": 0,
-        }))).await;
-        text_body(&mcp, "project_glossary_reprioritise", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": a.to_string(), "priority": 5,
-        }))).await;
-        text_body(&mcp, "project_glossary_unlink", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": b.to_string(),
-        }))).await;
+        text_body(
+            &mcp,
+            "project_glossary_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": a.to_string(),
+            })),
+        )
+        .await;
+        text_body(
+            &mcp,
+            "project_glossary_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": b.to_string(), "priority": 0,
+            })),
+        )
+        .await;
+        text_body(
+            &mcp,
+            "project_glossary_reprioritise",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": a.to_string(), "priority": 5,
+            })),
+        )
+        .await;
+        text_body(
+            &mcp,
+            "project_glossary_unlink",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": b.to_string(),
+            })),
+        )
+        .await;
 
         let conn = mcp.rt.db.get().unwrap();
         let mut stmt = conn
@@ -2318,9 +2551,14 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         drop(stmt);
         drop(conn);
 
-        let listed = text_body(&mcp, "project_glossary_links", &object(json!({
-            "project_id": project_id.to_string(),
-        }))).await;
+        let listed = text_body(
+            &mcp,
+            "project_glossary_links",
+            &object(json!({
+                "project_id": project_id.to_string(),
+            })),
+        )
+        .await;
         assert_eq!(listed["links"][0]["glossary_id"], a.to_string());
         assert_eq!(listed["links"][0]["priority"], 5);
         assert_eq!(listed["links"][0]["name"], "A");
@@ -2343,15 +2581,25 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             .create_glossary(&glossary)
             .unwrap();
 
-        text_body(&mcp, "project_glossary_link", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
-        }))).await;
+        text_body(
+            &mcp,
+            "project_glossary_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
+            })),
+        )
+        .await;
 
         // The same link again is safe to repeat: the links as they are, and
         // nothing changed.
-        let (failed, repeat) = structured_result(&mcp, "project_glossary_link", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
-        }))).await;
+        let (failed, repeat) = structured_result(
+            &mcp,
+            "project_glossary_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(),
+            })),
+        )
+        .await;
         assert!(!failed, "{repeat}");
         assert_eq!(repeat["changed"], false, "{repeat}");
         assert_eq!(repeat["links"].as_array().unwrap().len(), 1, "{repeat}");
@@ -2361,13 +2609,33 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let different = refusal(&mcp, "project_glossary_link", &object(json!({
             "project_id": project_id.to_string(), "glossary_id": glossary.id.to_string(), "priority": 9,
         }))).await;
-        assert!(different["error"].as_str().unwrap().contains("already linked"), "{different}");
-        assert!(different["next"].as_str().unwrap().contains("project_glossary_reprioritise"), "{different}");
+        assert!(
+            different["error"]
+                .as_str()
+                .unwrap()
+                .contains("already linked"),
+            "{different}"
+        );
+        assert!(
+            different["next"]
+                .as_str()
+                .unwrap()
+                .contains("project_glossary_reprioritise"),
+            "{different}"
+        );
 
-        let ghost = refusal(&mcp, "project_glossary_link", &object(json!({
-            "project_id": project_id.to_string(), "glossary_id": Uuid::new_v4().to_string(),
-        }))).await;
-        assert!(ghost["error"].as_str().unwrap().contains("not found"), "{ghost}");
+        let ghost = refusal(
+            &mcp,
+            "project_glossary_link",
+            &object(json!({
+                "project_id": project_id.to_string(), "glossary_id": Uuid::new_v4().to_string(),
+            })),
+        )
+        .await;
+        assert!(
+            ghost["error"].as_str().unwrap().contains("not found"),
+            "{ghost}"
+        );
     }
 
     /// A project with one file and three segments sharing a source, all absent.
@@ -2417,7 +2685,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
-            assert!(required.contains(&"operation_id"), "{name} must require operation_id");
+            assert!(
+                required.contains(&"operation_id"),
+                "{name} must require operation_id"
+            );
             assert!(
                 !properties(&tool).contains_key("actor_id"),
                 "{name} must not expose actor_id"
@@ -2427,27 +2698,41 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let required = edit.input_schema["required"].as_array().unwrap();
         assert!(required.contains(&json!("expected_revision")));
         assert!(required.contains(&json!("patch")));
-        assert_eq!(edit.input_schema["properties"]["expected_revision"]["type"], "integer");
+        assert_eq!(
+            edit.input_schema["properties"]["expected_revision"]["type"],
+            "integer"
+        );
     }
 
     /// Packet L00-02, item 2: `file_import` of a `.docx` reaches the
     /// preserved service; the rows say so.
     #[tokio::test]
     async fn mcp_file_import_routes_docx_to_the_preserved_service() {
-        const DOCX: &[u8] = include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
+        const DOCX: &[u8] =
+            include_bytes!("../../../../tests/fixtures/docx-target-graph/target-graph.docx");
         let dir = TempDir::new("docx-import");
         let (mcp, project_id) = server_with_project(dir.path());
         let source = dir.path().join("doc.docx");
         std::fs::write(&source, DOCX).unwrap();
-        let response = mcp.dispatch("file_import", &import_params(&project_id, &source)).await.unwrap();
-        let CallToolResponse::Complete(result) = response else { panic!("expected completed tool") };
+        let response = mcp
+            .dispatch("file_import", &import_params(&project_id, &source))
+            .await
+            .unwrap();
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
         assert!(!result.is_error.unwrap_or(false));
         let wire = serde_json::to_value(&result).unwrap();
-        let body: Value = serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
         let file_id = body["file_id"].as_str().unwrap().to_string();
         let conn = mcp.rt.db.get().unwrap();
         let current: i64 = conn
-            .query_row("SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'", [&file_id], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM preserved_documents WHERE file_id = ? AND role = 'current'",
+                [&file_id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(current, 1);
         let unbound_or_present: i64 = conn
@@ -2457,12 +2742,33 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(unbound_or_present, 0, "every segment is absent and bound; no legacy row");
-        assert_eq!(body["unit_count"].as_i64().unwrap(), conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM segments WHERE file_id = ?", [&file_id], |r| r.get(0)).unwrap());
+        assert_eq!(
+            unbound_or_present, 0,
+            "every segment is absent and bound; no legacy row"
+        );
+        assert_eq!(
+            body["unit_count"].as_i64().unwrap(),
+            conn.query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM segments WHERE file_id = ?",
+                [&file_id],
+                |r| r.get(0)
+            )
+            .unwrap()
+        );
         drop(conn);
         let refused = refusal(&mcp, "file_import", &import_params(&project_id, &source)).await;
-        assert!(refused["error"].as_str().unwrap().contains("already_imported"), "{refused}");
-        assert_eq!(refused["file_id"], file_id.as_str(), "the refusal names the file it already is");
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("already_imported"),
+            "{refused}"
+        );
+        assert_eq!(
+            refused["file_id"],
+            file_id.as_str(),
+            "the refusal names the file it already is"
+        );
     }
 
     /// Packet L00-02, item 1: `segment_find` with `replace` persists the
@@ -2502,7 +2808,11 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
             .unwrap();
         assert_eq!(
             rows,
-            vec![(0, String::new(), 1, 1), (1, String::new(), 0, 0), (2, String::new(), 0, 0)]
+            vec![
+                (0, String::new(), 1, 1),
+                (1, String::new(), 0, 0),
+                (2, String::new(), 0, 0)
+            ]
         );
         let (count, actor, schema): (i64, String, i64) = conn
             .query_row(
@@ -2542,7 +2852,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let (failed, conflict) = structured_result(&mcp, "segment_edit_v2", &stale).await;
         assert!(failed);
         assert_eq!(conflict["operation_id"], json!(stale_id));
-        assert_eq!(conflict["outcome"]["conflict"]["entity_ids"], json!([ids[0]]));
+        assert_eq!(
+            conflict["outcome"]["conflict"]["entity_ids"],
+            json!([ids[0]])
+        );
 
         // A forged actor and a missing revision are refused before any write.
         let mut forged = params.clone();
@@ -2557,8 +2870,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
 
         // The V1 name still runs V1: a V1 receipt carries no presence field.
-        let v1 = object(json!({"id": ids[1], "target": "V1 text", "status": "translated",
-            "operation_id": Uuid::new_v4(), "expected_revision": 0}));
+        let v1 = object(
+            json!({"id": ids[1], "target": "V1 text", "status": "translated",
+            "operation_id": Uuid::new_v4(), "expected_revision": 0}),
+        );
         let (failed, body) = edit_result(&mcp, &v1).await;
         assert!(!failed);
         let snapshot = &body["outcome"]["applied"]["value"]["segment"];
@@ -2609,7 +2924,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let mut forged = batch.clone();
         forged.insert("actor_id".into(), json!("mcp:forged"));
         let refused = refusal(&mcp, "segment_batch_v2", &forged).await;
-        assert!(refused["error"].as_str().unwrap().contains("`actor_id`"), "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("`actor_id`"),
+            "{refused}"
+        );
 
         let grid_id = Uuid::new_v4();
         let grid = object(json!({
@@ -2648,7 +2966,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         let (failed, conflict) = structured_result(&mcp, "segment_grid_v2", &stale).await;
         assert!(failed);
         assert!(conflict["outcome"]["conflict"].is_object(), "{conflict}");
-        assert!(conflict["next"].as_str().unwrap().contains("segment_get"), "{conflict}");
+        assert!(
+            conflict["next"].as_str().unwrap().contains("segment_get"),
+            "{conflict}"
+        );
 
         let segments = imported_segments(&mcp, &project_id);
         assert!(segments[1].target_present);
@@ -2663,7 +2984,10 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         };
         (
             result.is_error.unwrap_or(false),
-            result.structured_content.clone().expect("structured content"),
+            result
+                .structured_content
+                .clone()
+                .expect("structured content"),
         )
     }
 
@@ -2684,10 +3008,17 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
                 .params
                 .iter()
                 .find(|param| param.context == Some(actions::Context::Project));
-            if let (Some(param), Some(required)) = (session_backed, expected["required"].as_array_mut()) {
+            if let (Some(param), Some(required)) =
+                (session_backed, expected["required"].as_array_mut())
+            {
                 required.retain(|name| name != param.name);
             }
-            assert_eq!(Value::Object((*tool.input_schema).clone()), expected, "{}", action.spec.id);
+            assert_eq!(
+                Value::Object((*tool.input_schema).clone()),
+                expected,
+                "{}",
+                action.spec.id
+            );
             assert_eq!(tool.description.as_deref(), Some(action.spec.about));
         }
     }
@@ -2700,24 +3031,37 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         // A refusal is a tool result, not a protocol error.
         let mut params = JsonObject::new();
         params.insert("project_id".into(), json!(project_id.to_string()));
-        let (is_error, body) =
-            structured(mcp.dispatch("kit_import", &params).await.expect("a tool result"));
+        let (is_error, body) = structured(
+            mcp.dispatch("kit_import", &params)
+                .await
+                .expect("a tool result"),
+        );
         assert!(is_error);
         assert_eq!(body["error"], "`kit_import` needs `path`.");
-        assert!(body["next"].as_str().unwrap().starts_with("Add `path`"), "{body}");
+        assert!(
+            body["next"].as_str().unwrap().starts_with("Add `path`"),
+            "{body}"
+        );
 
         let mut params = JsonObject::new();
         params.insert("file_id".into(), json!(Uuid::new_v4().to_string()));
         params.insert("dry_run".into(), json!(true));
         let (is_error, body) = structured(
-            mcp.dispatch("file_restore_removed", &params).await.expect("a tool result"),
+            mcp.dispatch("file_restore_removed", &params)
+                .await
+                .expect("a tool result"),
         );
         assert!(is_error);
-        assert!(body["next"].as_str().unwrap().contains("project_files"), "{body}");
+        assert!(
+            body["next"].as_str().unwrap().contains("project_files"),
+            "{body}"
+        );
 
         // With no project_id and no session project, the registry says so...
         let (is_error, body) = structured(
-            mcp.dispatch("kit_list", &JsonObject::new()).await.expect("a tool result"),
+            mcp.dispatch("kit_list", &JsonObject::new())
+                .await
+                .expect("a tool result"),
         );
         assert!(is_error);
         assert_eq!(body["error"], "`kit_list` needs `project_id`.");
@@ -2725,9 +3069,13 @@ msgctxt \"key.c\"\nmsgid \"Charlie\"\nmsgstr \"\"\n";
         // ...and after project_open the session project stands in.
         let mut open = JsonObject::new();
         open.insert("project_id".into(), json!(project_id.to_string()));
-        mcp.dispatch("project_open", &open).await.expect("project_open");
+        mcp.dispatch("project_open", &open)
+            .await
+            .expect("project_open");
         let (is_error, body) = structured(
-            mcp.dispatch("kit_list", &JsonObject::new()).await.expect("a tool result"),
+            mcp.dispatch("kit_list", &JsonObject::new())
+                .await
+                .expect("a tool result"),
         );
         assert!(!is_error, "{body}");
         assert_eq!(body["count"], 0);

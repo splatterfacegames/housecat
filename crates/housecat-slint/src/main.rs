@@ -974,8 +974,16 @@ impl App {
     fn refresh_plurals(&self, row: usize) {
         let workspace = self.workspace.borrow();
         let id = workspace.segments.get(row).map(|segment| segment.id);
-        let loaded = plurals::Plurals::load(&workspace, id);
+        let mut loaded = plurals::Plurals::load(&workspace, id);
         drop(workspace);
+        {
+            let previous = self.plurals.borrow();
+            let same_segment = previous.unit.as_ref().map(|unit| unit.segment_id)
+                == loaded.unit.as_ref().map(|unit| unit.segment_id);
+            if same_segment {
+                loaded.carry_dirty_from(&previous);
+            }
+        }
         let forms: Vec<PluralFormView> = (0..loaded.drafts.len())
             .map(|index| PluralFormView {
                 label: loaded.label(index).into(),
@@ -994,6 +1002,19 @@ impl App {
     /// its forms again: form 0 is also the segment's target in the grid.
     pub fn save_plural_form(&self, index: usize) {
         let Some(row) = self.current_real_row() else { return };
+        // An ICU branch lives in the whole-message target. The target editor
+        // may hold a draft that has not autosaved yet; write it first, since
+        // flushing it after the branch is saved would overwrite the branch.
+        let is_icu = self
+            .plurals
+            .borrow()
+            .unit
+            .as_ref()
+            .and_then(|unit| unit.forms.get(index))
+            .is_some_and(|form| form.kind == "icu");
+        if is_icu && !self.flush() {
+            return;
+        }
         let result = self.plurals.borrow().save(&self.workspace.borrow(), index);
         match result {
             Ok(said) => {
@@ -1003,8 +1024,12 @@ impl App {
                 }
                 if let Some(display) = self.model.display_index(row) {
                     self.model.notify.row_changed(display);
+                    // The target is the whole ICU message: the editor must
+                    // show the branch just saved, not the stale text.
+                    self.show_row(display);
+                } else {
+                    self.refresh_plurals(row);
                 }
-                self.refresh_plurals(row);
                 self.window.set_current_announcement(said.as_str().into());
                 drop(self.toasts.success(said));
             }
